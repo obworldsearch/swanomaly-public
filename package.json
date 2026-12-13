@@ -1,0 +1,6 @@
+{
+  "name": "swanomaly-public",
+  "private": true,
+  "description": "Public packages of the Swanomaly project",
+  "license": "Apache-2.0"
+}

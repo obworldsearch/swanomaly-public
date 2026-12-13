@@ -1,0 +1,23 @@
+{
+  "name": "@swanomaly/sdk",
+  "version": "0.1.0",
+  "private": false,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Typed client of the Swanomaly public API: types generated from api/openapi.json, a fetch client and the WebSocket block stream.",
+  "//": "TypeScript 5.9.3, the latest 5.x: openapi-typescript 7.13.0 needs the TypeScript 5 compiler API, which TypeScript 7 no longer exposes.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "openapi-typescript ../../api/openapi.json -o src/schema.ts",
+    "check-generated": "openapi-typescript ../../api/openapi.json -o ../../.sdk-schema.check.ts && diff ../../.sdk-schema.check.ts src/schema.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}
