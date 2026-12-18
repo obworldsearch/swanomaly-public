@@ -1,0 +1,9 @@
+{
+  "name": "@sentry/node",
+  "version": "0.0.0-swanomaly-stub",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Empty stand-in for Lighthouse's optional error reporting (ADR 0045): the real package pulls sentry under FSL-1.1, outside the §22.3 allowlist, and reports to a third party. Lighthouse imports it only when error reporting is enabled, which the acceptance suite never does.",
+  "type": "module",
+  "main": "index.js"
+}

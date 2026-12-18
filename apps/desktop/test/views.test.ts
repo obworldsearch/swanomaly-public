@@ -1,0 +1,102 @@
+// Device health, the table's family colour, earnings (unknown is not zero) and the block-found celebration.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { EarningsData } from "../src/commands.ts";
+import { DEFAULT_PREFS, detectBlock, effects, parsePrefs } from "../src/celebration.ts";
+import { GPU_MISSING, HEAT_MARGIN_C, cpuHealth, gpuHealth, threadsText } from "../src/devices-view.ts";
+import { paidSince, startOfDay, summarise } from "../src/earnings-view.ts";
+import { GROUPS, familyColor, familyOfTable, tableInfo } from "../src/table-view.ts";
+
+test("the processor card: mining, near the limit, paused for heat, idle, and a sensor that is not reported", () => {
+  const base = { mining: true, pausedForHeat: false, temperatureC: 60, limitC: 85 };
+  assert.equal(cpuHealth(base).state, "mining");
+  assert.equal(cpuHealth({ ...base, temperatureC: 85 - HEAT_MARGIN_C }).state, "near-limit");
+  assert.equal(cpuHealth({ ...base, temperatureC: 79 }).state, "mining");
+  const hot = cpuHealth({ ...base, pausedForHeat: true });
+  assert.equal(hot.state, "paused-heat");
+  assert.equal(hot.tone, "warning");
+  assert.match(hot.detail, /resumes at 80 °C/);
+  assert.equal(cpuHealth({ ...base, mining: false }).state, "idle");
+  const blind = cpuHealth({ ...base, temperatureC: null });
+  assert.equal(blind.state, "mining");
+  assert.match(blind.detail, /does not report/);
+});
+
+test("the graphics card: turned off, no engine yet, near the limit, mining, and not found at all", () => {
+  const g = { engine: null, temperature_c: 50 };
+  const i = { enabled: true, mining: true, limitC: 85 };
+  assert.equal(gpuHealth(g, { ...i, enabled: false }).state, "turned-off");
+  assert.equal(gpuHealth(g, i).state, "no-engine");
+  assert.match(gpuHealth(g, i).detail, /processor keeps mining/);
+  assert.equal(gpuHealth({ engine: "cuda", temperature_c: 82 }, i).state, "near-limit");
+  assert.equal(gpuHealth({ engine: "cuda", temperature_c: 60 }, i).state, "mining");
+  assert.equal(gpuHealth({ engine: "cuda", temperature_c: 60 }, { ...i, mining: false }).state, "idle");
+  assert.equal(GPU_MISSING.state, "missing");
+  assert.equal(GPU_MISSING.tone, "neutral", "a missing card is not an error");
+  assert.equal(threadsText({ threads: 8, cores: 16 }), "8 of 16 threads");
+});
+
+test("the 29 table ids map to a family, and the eight groups to a colour token", () => {
+  assert.equal(familyOfTable(1011)?.code, "ATM");
+  assert.equal(familyOfTable(3011)?.code, "HYD");
+  assert.equal(familyOfTable(29_001)?.code, "ALF");
+  assert.equal(familyOfTable(0), null);
+  assert.equal(familyOfTable(99_000), null);
+  const info = tableInfo([3011, 2])!;
+  assert.equal(info.name, "Hydrology and water");
+  assert.equal(info.code, "HYD · table 3011");
+  assert.equal(info.version, 2);
+  assert.equal(tableInfo([99_000, 1])!.name, "Table 99000");
+  assert.equal(tableInfo(null), null);
+  assert.equal(GROUPS.length, 8);
+  assert.equal(familyColor("infrastructure"), "var(--theme-family-infra)");
+  assert.equal(familyColor("water"), "var(--theme-family-water)");
+});
+
+const DATA: EarningsData = {
+  address: "dswnm1x",
+  rewards: {
+    blocks: [{ height: 10, hash: "aa", timestamp: 1_800_000_100, table_id: 1011, reward: 270_000_000, fees: 0 }],
+    shares: [{ height: 9, timestamp: 1_799_000_000, shares: 2, paid: 4, per_share: 1_000, amount: 2_000 }],
+  },
+  txs: [],
+  tables: [],
+};
+
+test("earnings that could not be read are unknown, those that were read and are empty are a real zero", () => {
+  const now = 1_800_000_500;
+  const unknown = summarise(null, now);
+  assert.deepEqual(unknown, { today: null, week: null, total: null, blocks: null });
+  const empty = summarise({ ...DATA, rewards: { blocks: [], shares: [] } }, now);
+  assert.equal(empty.today, 0n);
+  assert.equal(empty.blocks, 0);
+  const some = summarise(DATA, now);
+  assert.equal(some.today, 270_000_000n, "only today's block, in cygnets");
+  assert.equal(some.total, 270_002_000n);
+  assert.equal(some.blocks, 1);
+  assert.equal(paidSince(null, 0), null);
+  assert.equal(startOfDay(1_800_000_500) % 86_400, 0);
+});
+
+const MINER = { blocks: 2, last_block_height: 77, last_block_hash: "cd".repeat(32), last_block_table: 3011, last_block_unix: 1_800_000_000 };
+
+test("a new block is celebrated once; the first reading only sets the baseline", () => {
+  assert.equal(detectBlock(null, MINER), null);
+  assert.equal(detectBlock(2, MINER), null);
+  const e = detectBlock(1, MINER)!;
+  assert.deepEqual([e.height, e.tableId, e.count], [77, 3011, 2]);
+  assert.equal(detectBlock(1, { ...MINER, last_block_hash: null }), null, "details not known yet");
+  assert.equal(detectBlock(3, MINER), null, "a count that went down");
+});
+
+test("preferences default to a quiet celebration, survive garbage, and reduced motion removes the sweep", () => {
+  assert.deepEqual(parsePrefs(null), DEFAULT_PREFS);
+  assert.deepEqual(parsePrefs("not json"), DEFAULT_PREFS);
+  assert.deepEqual(parsePrefs('{"celebrate":false,"chime":"yes"}'), { celebrate: false, chime: false });
+  assert.equal(DEFAULT_PREFS.chime, false, "no sound by default");
+  assert.deepEqual(effects(DEFAULT_PREFS, false), { sweep: true, chime: false });
+  assert.deepEqual(effects(DEFAULT_PREFS, true), { sweep: false, chime: false });
+  assert.deepEqual(effects({ celebrate: true, chime: true }, true), { sweep: false, chime: true });
+  assert.deepEqual(effects({ celebrate: false, chime: true }, false), { sweep: false, chime: false });
+});

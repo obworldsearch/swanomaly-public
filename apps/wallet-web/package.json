@@ -1,0 +1,35 @@
+{
+  "name": "@swanomaly/wallet-web",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "The Swanomaly web wallet (§17.2, ADR 0041): non-custodial, keys and signing in the browser only.",
+  "//": "TypeScript 5.9.3: Next.js type-checks through the TypeScript 5 compiler API, which TypeScript 7 no longer exposes.",
+  "scripts": {
+    "dev": "next dev -p 3300",
+    "build": "next build",
+    "start": "next start -p 3300",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@swanomaly/design-tokens": "workspace:*",
+    "@swanomaly/i18n": "workspace:*",
+    "@swanomaly/ui": "workspace:*",
+    "@swanomaly/wallet": "workspace:*",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "uqr": "0.1.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "postcss": "8.5.33",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3"
+  }
+}

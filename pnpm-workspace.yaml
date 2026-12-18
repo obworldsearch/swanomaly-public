@@ -1,2 +1,16 @@
 packages:
+  - "apps/*"
   - "packages/*"
+  - "workflows"
+  - "tools/acceptance"
+  - "tools/release"
+# Install scripts are disabled except for this allowlist (§20.4).
+onlyBuiltDependencies: []
+# sharp (Next.js image optimisation, unused: images are unoptimized) pulls libvips under
+# LGPL-3.0-or-later, outside the §22.3 allowlist (ADR 0004).
+ignoredOptionalDependencies:
+  - sharp
+# Lighthouse's optional error reporting is replaced by an empty local package (ADR 0045): the real
+# @sentry/node pulls sentry under FSL-1.1 (outside section 22.3) and reports to a third party.
+overrides:
+  "@sentry/node": "link:./tools/stubs/sentry-node"

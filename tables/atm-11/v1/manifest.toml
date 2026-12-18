@@ -1,0 +1,65 @@
+# ATM-11 v1 manifest (Appendix B.7). RESTRICTED: only [table] and [public] go into the
+# distributed package as manifest.public.toml (§9.12).
+
+[table]
+id = 1011                      # ATM-11
+code = "ATM-11"
+version = 1
+family = "ATM"
+sigil = 11
+cost_class = "S"
+safety_class = "P"
+
+[public]
+name = "Lorenz-96 extremes"
+validation = ["CA"]
+base_weight = 100
+alpha = 0.75
+cal_min_bits = 8.0
+cal_max_bits = 40.0
+
+[budgets]
+cycles_max = 20_000_000
+memory_max_mib = 16
+checkpoints = 64
+descriptor_len = 10
+
+[measurement]
+# Master brief §2 check 2, measured 2026-12-14 on the development machine (AMD Ryzen AI 9 HX 475, 24 threads, Linux container
+# on Windows 11): `swanomaly-conformance bench --table atm-11` (calibration seeds, release build, one thread), host load about 2 of 24 threads
+# (rounds 2 and 3 of three, averaged; round 1 ran while another job was ending and is not used). Wall time x the nominal clock
+# of 1,996 MHz that /proc/cpuinfo reports, the convention of the other manifests: not a count of hardware cycles, and the
+# figure moves by tens of percent from one session to the next on this laptop. Record: docs/analysis/tables-mainnet-readiness-2026-12.md.
+method = "wall time x nominal clock, one thread"
+attempts = 200
+mean_us = 19606
+p95_us = 22805
+clock_mhz = 1996
+cycles_mean = 39_132_977
+cycles_p95 = 45_518_580
+measured_class = "M"        # S <= 2e7, M <= 1e8 cycles (master brief §2 check 5)
+catalogue_class = "S"
+work_offset_bits = -1.9375      # round16(log2(1e7 / cycles_mean)), ADR 0118; a proposal, the genesis file still carries 0
+
+[private]
+tdd = "docs/tdd/ATM-11-v1.md"   # Appendix C of the specification
+calibration_hash = ""           # filled by the 10^8-attempt campaign (§9.7)
+descriptor_schema = "descriptor.toml"
+
+[robustness]
+# Dynamics type and Validation Lab rule (master brief §3, ADR 0048); TDD §7, option B, signed
+# by the founder on 2026-11-23.
+dynamics = "chaotic"
+variants = 8
+persistence = 6
+perturbation = "±8e-6 (1e-6 of F) on every X_k, just before step n* − L"
+checkpoint = true
+checkpoint_lead_steps = 158
+
+[review]
+# Every value of the TDD is a proposal until these are signed (§0, §9.10, D-22, D-23).
+# Until then the table runs on devnet only.
+srb_record = ""
+domain_reviewer = ""
+safety_reviewer = ""
+founder_delegate = ""

@@ -1,0 +1,47 @@
+[package]
+name = "swanomaly-desktop-core"
+description = "GUI-free core of the miner desktop app (§17.3, ADR 0043): configuration, wallet and vault, chain reads, miner control, and the command dispatcher behind the Tauri shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "swanomaly-link"
+path = "src/bin/link.rs"
+
+[[bin]]
+name = "swanomaly-desktop-bridge"
+path = "src/bin/bridge.rs"
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-crypto = { path = "../swanomaly-crypto" }
+swanomaly-consensus.workspace = true
+swanomaly-miner = { path = "../swanomaly-miner" }
+swanomaly-rpc = { path = "../swanomaly-rpc" }
+tonic = { workspace = true, features = ["transport", "channel", "codegen"] }
+miner-core = { path = "../miner-core" }
+aes-gcm = "0.10.3"
+base64 = "0.22.1"
+argon2 = "0.6.0"
+axum = { workspace = true, features = ["http1", "tokio", "json"] }
+bip39 = { version = "3.0.0", default-features = false, features = ["std"] }
+hmac = "0.12.1"
+sha2 = "0.10.9"
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+hex = { workspace = true, features = ["std"] }
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring"] }
+rustls-native-certs = "0.8.5"
+zeroize = "1.9.2"
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

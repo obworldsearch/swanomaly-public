@@ -1,0 +1,20 @@
+[package]
+name = "swanomaly-mempool"
+description = "Transaction pool: relay fee floor, replace-by-fee, fee-rate eviction and template ordering (§6.14)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-consensus.workspace = true
+swanomaly-state.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+swanomaly-crypto.workspace = true
+
+[lints]
+workspace = true

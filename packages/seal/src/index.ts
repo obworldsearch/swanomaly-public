@@ -1,10 +1,10 @@
-// @swanomaly/seal: the Generative Wax Seal of a block.
+// @swanomaly/seal — the Generative Wax Seal of §16.8 (ADR 0040).
 //
-// seed = BLAKE3("swanomaly/v1/seal", block hash) in key-derivation mode, the protocol's tagged hash.
-// Lobes = 7 + (seed[0] mod 6). Outline irregularity at
+// seed = BLAKE3("swanomaly/v1/seal", block hash) in key-derivation mode, the protocol's tagged hash
+// (`swanomaly_primitives::hash::tagged_hash`). Lobes = 7 + (seed[0] mod 6). Outline irregularity at
 // most 6 % from seed[1..8]. Guilloche rosettes from seed[9..24]. Wax colour from the table's domain
 // group with a lightness jitter of at most ±4 % (seed[25]). A double rim carries the height; the
-// centre carries the family.
+// centre carries the family (its sigil once the brand assets land, §16.2).
 //
 // `sealParams` is the single source of truth: every renderer (SVG here, WebGL on the web, Skia on
 // mobile) draws the same integer parameters, so the same hash gives the same seal everywhere.
@@ -23,7 +23,7 @@ export const FAMILIES: ReadonlyArray<readonly [code: string, group: Group]> = [
 
 export type Group = "earth" | "water" | "space" | "infrastructure" | "energy" | "economy" | "life" | "science";
 
-/** Wax colours by domain group. */
+/** Wax colours by domain group (§16.3; design tokens `color.wax.*`). */
 export const WAX: Readonly<Record<Group, string>> = {
   earth: "#9E2B25",
   water: "#1F4E79",

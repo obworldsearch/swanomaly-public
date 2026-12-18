@@ -1,0 +1,25 @@
+[package]
+name = "swanomaly-mined-train"
+description = "Certification layer of mined training (ADR 0117, stage 3 reference): unit binding, Merkle commitment of per-run trace digests, unpredictable challenge, joint recomputation by the two committee members; no consensus, no private data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-tsf = { path = "../swanomaly-tsf" }
+table-atm-03-v1 = { path = "../../tables/atm-03/v1" }
+table-atm-04-v1 = { path = "../../tables/atm-04/v1" }
+table-swx-01-v1 = { path = "../../tables/swx-01/v1" }
+table-phy-12-v2 = { path = "../../tables/phy-12/v2" }
+table-fin-01-v1 = { path = "../../tables/fin-01/v1" }
+
+[dev-dependencies]
+serde_json.workspace = true
+swanomaly-prng = { path = "../swanomaly-prng" }
+swanomaly-fixmath.workspace = true
+
+[lints]
+workspace = true

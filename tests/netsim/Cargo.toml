@@ -1,0 +1,29 @@
+[package]
+name = "swanomaly-netsim"
+description = "Deterministic network simulation of Swanomaly nodes: latency, partitions, reorganisations, Byzantine peers (§21.1, §21.4)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "swanomaly-netsim"
+path = "src/main.rs"
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-consensus.workspace = true
+swanomaly-crypto.workspace = true
+swanomaly-fixmath.workspace = true
+swanomaly-state.workspace = true
+swanomaly-mempool.workspace = true
+swanomaly-node = { path = "../../crates/swanomaly-node" }
+swanomaly-prng = { path = "../../crates/swanomaly-prng" }
+ruint = { workspace = true, features = ["alloc"] }
+serde_json.workspace = true
+anyhow.workspace = true
+borsh.workspace = true
+
+[lints]
+workspace = true

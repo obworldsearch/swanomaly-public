@@ -1,0 +1,549 @@
+//! The pool's files: append-only JSON lines in the data directory, `std` only (no database).
+//!
+//! * `shares.jsonl`: one line per verified pool share (round, worker, attempt key). Written without a per-line `fsync` (the server syncs
+//!   it about once a second): a crash can lose the last second of shares, never corrupt the file.
+//! * `ledger.jsonl`: the money entries, each `fsync`ed before the call returns: credits booked from the chain ([`Settled`]), the scan
+//!   cursor, credits voided by a reorganisation, and payments sent ([`Paid`]). The books are the fold of this file; nothing else is state.
+//!
+//! A line cut short by a crash is ignored when it is the last one; a bad line anywhere else is an error, never skipped silently. The
+//! files only grow (no compaction in this reference implementation; a busy pool rotates them between rounds).
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use swanomaly_primitives::params::REWARD_MATURITY_BLOCKS;
+
+/// A round of the chain: the height of the block it competes for and the hex of that block's parent hash. Two rounds of the same height on
+/// different parents (a reorganisation) are different rounds.
+pub type RoundKey = (u64, String);
+
+/// Pool shares per worker address.
+pub type Counts = BTreeMap<String, u64>;
+
+/// Which reward a [`Settled`] entry books.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// The winner reward of a block the pool's workers found.
+    Winner,
+    /// The pay of the pool's paid shares of a round.
+    Shares,
+    /// A credit that could not be attributed to workers: it stays with the pool.
+    Unattributed,
+}
+
+/// What one worker is owed from one booked credit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    /// The worker's payout address.
+    pub worker: String,
+    /// Cygnets.
+    pub amount: u64,
+}
+
+/// One reward credited to the pool address by the chain, split among the workers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settled {
+    /// Height of the block that credited it; the reward matures 720 blocks later.
+    pub height: u64,
+    /// Hash (hex) of that block, to detect a reorganisation before maturity.
+    pub hash: String,
+    /// Which reward.
+    pub kind: Kind,
+    /// The round whose pool shares it was split by (its height).
+    pub round: u64,
+    /// The credit, cygnets.
+    pub amount: u64,
+    /// Fee kept by the pool.
+    pub fee: u64,
+    /// Rounding remainder kept by the pool.
+    pub remainder: u64,
+    /// What each worker is owed.
+    pub parts: Vec<Part>,
+}
+
+/// A payment sent to a worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paid {
+    /// The worker.
+    pub worker: String,
+    /// Cygnets sent (the network fee is paid by the pool on top).
+    pub amount: u64,
+    /// Nonce of the pool account used.
+    pub nonce: u64,
+    /// Transaction id (hex).
+    pub tx: String,
+    /// The signed transaction (hex), kept so an unconfirmed payment can be sent again.
+    pub raw: String,
+    /// The tip when it was sent.
+    pub tip: u64,
+}
+
+/// One line of `ledger.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Entry {
+    /// Blocks up to this height are booked.
+    Cursor {
+        /// Height.
+        height: u64,
+    },
+    /// A credit booked.
+    Settled(Settled),
+    /// A booked credit whose block left the chain in a reorganisation.
+    Void {
+        /// Height of the block.
+        height: u64,
+        /// Its hash (hex).
+        hash: String,
+    },
+    /// A payment sent.
+    Paid(Paid),
+}
+
+/// One line of `shares.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareEntry {
+    /// Round height.
+    pub h: u64,
+    /// Hex of the round's parent hash.
+    pub prev: String,
+    /// The worker.
+    pub worker: String,
+    /// The attempt key (hex): unique per template and nonce, so a share counts once.
+    pub key: String,
+}
+
+/// An append-only JSON-lines file.
+#[derive(Debug)]
+pub struct Journal {
+    file: Mutex<File>,
+}
+
+impl Journal {
+    /// Opens (or creates) the file for appending.
+    pub fn open(path: &Path) -> io::Result<Journal> {
+        Ok(Journal { file: Mutex::new(OpenOptions::new().create(true).append(true).open(path)?) })
+    }
+
+    /// Appends the items as lines in one write, under an exclusive file lock (the server and the payout command both append to the money
+    /// file). With `sync` the data is on disk before the call returns.
+    pub fn append<T: Serialize>(&self, items: &[T], sync: bool) -> io::Result<()> {
+        let mut buf = Vec::new();
+        for item in items {
+            serde_json::to_writer(&mut buf, item).map_err(io::Error::other)?;
+            buf.push(b'\n');
+        }
+        let mut file = self.file.lock().map_err(|_| io::Error::other("journal lock poisoned"))?;
+        file.lock()?;
+        let written = file.write_all(&buf).and_then(|()| if sync { file.sync_data() } else { Ok(()) });
+        let unlocked = file.unlock();
+        written.and(unlocked)
+    }
+
+    /// Flushes what was appended without `sync`.
+    pub fn sync(&self) -> io::Result<()> {
+        self.file.lock().map_err(|_| io::Error::other("journal lock poisoned"))?.sync_data()
+    }
+}
+
+/// Reads every line of a JSON-lines file. A last line cut short by a crash is dropped; any other bad line is an error.
+pub fn read_entries<T: DeserializeOwned>(path: &Path) -> io::Result<Vec<T>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let complete = text.ends_with('\n');
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut out = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        match serde_json::from_str(line) {
+            Ok(v) => out.push(v),
+            Err(_) if i + 1 == lines.len() && !complete => {
+                tracing::warn!(file = %path.display(), "ignoring a last line cut short by a crash");
+            }
+            Err(e) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: line {}: {e}", path.display(), i + 1),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What a worker has earned, has had matured and has been paid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Balance {
+    /// Everything booked for the worker, matured or not.
+    pub earned: u64,
+    /// The part of it whose credits are 720 blocks old.
+    pub matured: u64,
+    /// Everything sent to the worker.
+    pub paid: u64,
+}
+
+impl Balance {
+    /// Owed and matured: what a payout may send now.
+    #[must_use]
+    pub fn payable(&self) -> u64 {
+        self.matured.saturating_sub(self.paid)
+    }
+
+    /// Owed in all, matured or not.
+    #[must_use]
+    pub fn owed(&self) -> u64 {
+        self.earned.saturating_sub(self.paid)
+    }
+}
+
+/// What the pool kept rather than distributed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Retained {
+    /// Fees.
+    pub fee: u64,
+    /// Rounding remainders.
+    pub remainder: u64,
+    /// Credits that could not be attributed (included in `remainder` of their entries; shown here as a whole).
+    pub unattributed: u64,
+}
+
+/// The books: the fold of `ledger.jsonl`.
+#[derive(Debug, Default, Clone)]
+pub struct Books {
+    /// Blocks up to this height are booked.
+    pub cursor: Option<u64>,
+    /// The credits booked and not voided.
+    pub settled: Vec<Settled>,
+    /// The payments sent.
+    pub paid: Vec<Paid>,
+}
+
+impl Books {
+    /// Folds the entries in order.
+    #[must_use]
+    pub fn from_entries(entries: Vec<Entry>) -> Books {
+        let mut books = Books::default();
+        for entry in entries {
+            match entry {
+                Entry::Cursor { height } => books.cursor = Some(height),
+                Entry::Settled(s) => {
+                    // A credit torn from its cursor by a crash is booked again on restart: the same block and kind counts once.
+                    if !books.settled.iter().any(|b| (b.height, &b.hash, b.kind) == (s.height, &s.hash, s.kind)) {
+                        books.settled.push(s);
+                    }
+                }
+                Entry::Void { height, hash } => books.settled.retain(|s| !(s.height == height && s.hash == hash)),
+                Entry::Paid(p) => books.paid.push(p),
+            }
+        }
+        books
+    }
+
+    /// Per worker: earned, matured at `tip` (credit height + 720 <= tip) and paid.
+    #[must_use]
+    pub fn balances(&self, tip: u64) -> BTreeMap<String, Balance> {
+        let mut out: BTreeMap<String, Balance> = BTreeMap::new();
+        for s in &self.settled {
+            let mature = s.height.saturating_add(REWARD_MATURITY_BLOCKS) <= tip;
+            for p in &s.parts {
+                let b = out.entry(p.worker.clone()).or_default();
+                b.earned = b.earned.saturating_add(p.amount);
+                if mature {
+                    b.matured = b.matured.saturating_add(p.amount);
+                }
+            }
+        }
+        for p in &self.paid {
+            let b = out.entry(p.worker.clone()).or_default();
+            b.paid = b.paid.saturating_add(p.amount);
+        }
+        out
+    }
+
+    /// What the pool kept: fees, remainders and unattributed credits.
+    #[must_use]
+    pub fn retained(&self) -> Retained {
+        let mut r = Retained::default();
+        for s in &self.settled {
+            r.fee = r.fee.saturating_add(s.fee);
+            if s.kind == Kind::Unattributed {
+                r.unattributed = r.unattributed.saturating_add(s.amount);
+            } else {
+                r.remainder = r.remainder.saturating_add(s.remainder);
+            }
+        }
+        r
+    }
+
+    /// Payments whose nonce the account has not consumed yet: sent, not confirmed.
+    #[must_use]
+    pub fn unconfirmed(&self, account_nonce: u64) -> Vec<&Paid> {
+        self.paid.iter().filter(|p| p.nonce >= account_nonce).collect()
+    }
+}
+
+/// The pool shares of the rounds in memory: how many each worker has per round, and the attempt keys already seen.
+#[derive(Debug, Default)]
+pub struct ShareBook {
+    rounds: BTreeMap<RoundKey, RoundShares>,
+}
+
+#[derive(Debug, Default)]
+struct RoundShares {
+    counts: Counts,
+    keys: HashSet<[u8; 32]>,
+}
+
+impl ShareBook {
+    /// Rebuilds the book from `shares.jsonl` entries, dropping rounds under `min_height`.
+    #[must_use]
+    pub fn load(entries: Vec<ShareEntry>, min_height: u64) -> ShareBook {
+        let mut book = ShareBook::default();
+        for e in entries.into_iter().filter(|e| e.h >= min_height) {
+            let round = (e.h, e.prev);
+            if let Some(key) = hex::decode(&e.key).ok().and_then(|k| <[u8; 32]>::try_from(k).ok()) {
+                book.reserve(&round, key);
+            }
+            book.credit(&round, &e.worker);
+        }
+        book
+    }
+
+    /// Notes an attempt key of a round. False when it was already there: the share is a duplicate and counts once.
+    pub fn reserve(&mut self, round: &RoundKey, key: [u8; 32]) -> bool {
+        self.rounds.entry(round.clone()).or_default().keys.insert(key)
+    }
+
+    /// Forgets a key that was reserved for a share that then failed its replay.
+    pub fn release(&mut self, round: &RoundKey, key: &[u8; 32]) {
+        if let Some(r) = self.rounds.get_mut(round) {
+            r.keys.remove(key);
+        }
+    }
+
+    /// Counts one verified share for the worker.
+    pub fn credit(&mut self, round: &RoundKey, worker: &str) {
+        *self.rounds.entry(round.clone()).or_default().counts.entry(worker.to_string()).or_insert(0) += 1;
+    }
+
+    /// The worker counts of a round.
+    #[must_use]
+    pub fn counts(&self, round: &RoundKey) -> Counts {
+        self.rounds.get(round).map_or_else(Counts::new, |r| r.counts.clone())
+    }
+
+    /// Drops the rounds under `height`: they are booked and no longer needed in memory.
+    pub fn prune_before(&mut self, height: u64) {
+        self.rounds.retain(|(h, _), _| *h >= height);
+    }
+
+    /// Number of rounds held.
+    #[must_use]
+    pub fn rounds(&self) -> usize {
+        self.rounds.len()
+    }
+}
+
+/// A data directory.
+#[derive(Debug, Clone)]
+pub struct Ledger {
+    dir: PathBuf,
+}
+
+/// Held by a running payout; a second one is refused while it lives.
+#[derive(Debug)]
+pub struct PayoutLock {
+    _file: File,
+}
+
+impl Ledger {
+    /// Opens the directory, creating it when it is not there.
+    pub fn open(dir: &Path) -> io::Result<Ledger> {
+        std::fs::create_dir_all(dir)?;
+        Ok(Ledger { dir: dir.to_path_buf() })
+    }
+
+    /// `ledger.jsonl`.
+    #[must_use]
+    pub fn money_path(&self) -> PathBuf {
+        self.dir.join("ledger.jsonl")
+    }
+
+    /// `shares.jsonl`.
+    #[must_use]
+    pub fn shares_path(&self) -> PathBuf {
+        self.dir.join("shares.jsonl")
+    }
+
+    /// The books, read from disk now.
+    pub fn books(&self) -> io::Result<Books> {
+        Ok(Books::from_entries(read_entries(&self.money_path())?))
+    }
+
+    /// The money file, for appending.
+    pub fn money(&self) -> io::Result<Journal> {
+        Journal::open(&self.money_path())
+    }
+
+    /// The shares file, for appending.
+    pub fn shares(&self) -> io::Result<Journal> {
+        Journal::open(&self.shares_path())
+    }
+
+    /// The share book from disk, for the rounds at `min_height` and above.
+    pub fn load_shares(&self, min_height: u64) -> io::Result<ShareBook> {
+        Ok(ShareBook::load(read_entries(&self.shares_path())?, min_height))
+    }
+
+    /// Takes the payout lock, or says that another payout is running.
+    pub fn payout_lock(&self) -> io::Result<PayoutLock> {
+        let file = OpenOptions::new().create(true).append(true).open(self.dir.join("payout.lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(PayoutLock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "another payout is running on this data directory"))
+            }
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settled(height: u64, kind: Kind, parts: &[(&str, u64)]) -> Settled {
+        let parts: Vec<Part> = parts.iter().map(|(w, a)| Part { worker: (*w).into(), amount: *a }).collect();
+        let amount = parts.iter().map(|p| p.amount).sum::<u64>() + 1;
+        Settled { height, hash: format!("h{height}"), kind, round: height, amount, fee: 0, remainder: 1, parts }
+    }
+
+    #[test]
+    fn the_money_file_round_trips_and_folds_into_books() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(dir.path()).unwrap();
+        let journal = ledger.money().unwrap();
+        let entries = vec![
+            Entry::Settled(settled(10, Kind::Winner, &[("a", 70), ("b", 30)])),
+            Entry::Settled(settled(11, Kind::Shares, &[("a", 10)])),
+            Entry::Cursor { height: 11 },
+            Entry::Paid(Paid { worker: "a".into(), amount: 5, nonce: 0, tx: "aa".into(), raw: "bb".into(), tip: 800 }),
+        ];
+        journal.append(&entries, true).unwrap();
+        let books = ledger.books().unwrap();
+        assert_eq!(books.cursor, Some(11));
+        assert_eq!(books.settled.len(), 2);
+        assert_eq!(books.paid.len(), 1);
+        // Maturity: height + 720 <= tip.
+        let early = books.balances(729);
+        assert_eq!(early["a"], Balance { earned: 80, matured: 0, paid: 5 });
+        let mid = books.balances(730);
+        assert_eq!(mid["a"].matured, 70);
+        assert_eq!(mid["b"].payable(), 30);
+        let late = books.balances(731);
+        assert_eq!(late["a"].matured, 80);
+        assert_eq!(late["a"].payable(), 75);
+        assert_eq!(late["a"].owed(), 75);
+    }
+
+    #[test]
+    fn a_torn_last_line_is_ignored_and_a_bad_middle_line_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("l.jsonl");
+        std::fs::write(&path, "{\"t\":\"cursor\",\"height\":3}\n{\"t\":\"cursor\",\"hei").unwrap();
+        let v: Vec<Entry> = read_entries(&path).unwrap();
+        assert_eq!(v, vec![Entry::Cursor { height: 3 }]);
+        std::fs::write(&path, "{\"t\":\"cursor\",\"height\":3}\nnot json\n{\"t\":\"cursor\",\"height\":4}\n").unwrap();
+        assert!(read_entries::<Entry>(&path).is_err());
+        assert_eq!(read_entries::<Entry>(&dir.path().join("absent.jsonl")).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_void_removes_the_credit_and_a_duplicate_books_once() {
+        let s = settled(10, Kind::Winner, &[("a", 70)]);
+        let books = Books::from_entries(vec![
+            Entry::Settled(s.clone()),
+            Entry::Settled(s.clone()),
+            Entry::Settled(settled(12, Kind::Shares, &[("a", 5)])),
+        ]);
+        assert_eq!(books.settled.len(), 2);
+        let voided = Books::from_entries(vec![
+            Entry::Settled(s),
+            Entry::Void { height: 10, hash: "h10".into() },
+            Entry::Settled(settled(10, Kind::Winner, &[("b", 9)])),
+        ]);
+        // The new block at height 10 has the same test hash here, so it is booked again after the void.
+        assert_eq!(voided.settled.len(), 1);
+        assert_eq!(voided.balances(10_000)["b"].matured, 9);
+    }
+
+    #[test]
+    fn retained_counts_fees_remainders_and_unattributed() {
+        let mut a = settled(10, Kind::Winner, &[("a", 70)]);
+        a.fee = 4;
+        let mut u = settled(11, Kind::Unattributed, &[]);
+        u.amount = 40;
+        let r = Books::from_entries(vec![Entry::Settled(a), Entry::Settled(u)]).retained();
+        assert_eq!(r, Retained { fee: 4, remainder: 1, unattributed: 40 });
+    }
+
+    #[test]
+    fn unconfirmed_payments_are_the_ones_whose_nonce_is_not_consumed() {
+        let p = |n| Paid { worker: "a".into(), amount: 1, nonce: n, tx: String::new(), raw: String::new(), tip: 0 };
+        let books = Books { cursor: None, settled: vec![], paid: vec![p(0), p(1), p(2)] };
+        assert_eq!(books.unconfirmed(2).len(), 1);
+        assert_eq!(books.unconfirmed(3).len(), 0);
+        assert_eq!(books.unconfirmed(0).len(), 3);
+    }
+
+    #[test]
+    fn the_share_book_counts_once_per_attempt_and_prunes() {
+        let mut book = ShareBook::default();
+        let round: RoundKey = (5, "p".into());
+        assert!(book.reserve(&round, [1; 32]));
+        assert!(!book.reserve(&round, [1; 32]), "a duplicate is not a new share");
+        book.credit(&round, "a");
+        book.credit(&round, "a");
+        book.credit(&round, "b");
+        assert_eq!(book.counts(&round)["a"], 2);
+        book.release(&round, &[1; 32]);
+        assert!(book.reserve(&round, [1; 32]), "a released key may come again");
+        book.reserve(&(9, "q".into()), [2; 32]);
+        book.prune_before(6);
+        assert_eq!(book.rounds(), 1);
+        assert!(book.counts(&round).is_empty());
+    }
+
+    #[test]
+    fn the_share_book_loads_from_disk_for_the_rounds_still_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(dir.path()).unwrap();
+        let j = ledger.shares().unwrap();
+        let e =
+            |h: u64, w: &str, k: u8| ShareEntry { h, prev: "p".into(), worker: w.into(), key: hex::encode([k; 32]) };
+        j.append(&[e(4, "a", 1), e(5, "a", 2), e(5, "b", 3)], false).unwrap();
+        j.sync().unwrap();
+        let book = ledger.load_shares(5).unwrap();
+        assert_eq!(book.counts(&(5, "p".into())).len(), 2);
+        assert!(book.counts(&(4, "p".into())).is_empty());
+    }
+
+    #[test]
+    fn one_payout_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(dir.path()).unwrap();
+        let first = ledger.payout_lock().unwrap();
+        let second = ledger.payout_lock().unwrap_err();
+        assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+        drop(first);
+        assert!(ledger.payout_lock().is_ok());
+    }
+}

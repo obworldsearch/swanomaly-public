@@ -1,0 +1,78 @@
+# ATM-03 v1 manifest (Appendix B.7). RESTRICTED: only [table] and [public] go into the
+# distributed package as manifest.public.toml (§9.12).
+
+[table]
+id = 1003                      # ATM-03
+code = "ATM-03"
+version = 1
+family = "ATM"
+sigil = 3
+cost_class = "S"               # catalogue class; see [measurement]
+safety_class = "P"
+
+[public]
+name = "Extreme rainfall"
+validation = ["CA"]
+base_weight = 100
+alpha = 0.75
+cal_min_bits = 8.0
+cal_max_bits = 40.0
+
+[budgets]
+cycles_max = 20_000_000
+memory_max_mib = 16
+checkpoints = 64
+descriptor_len = 8
+
+[measurement]
+# Master brief §2 check 2. `swanomaly-conformance bench --table atm-03` (200 attempts), one core,
+# release build, dev container capped at 3 CPUs, 2026-11-25: wall time × nominal clock (1,996 MHz
+# from /proc/cpuinfo). The same method gives ATM-11 v1 a mean of 24,195,306 (its catalogue
+# estimate is 1.4 × 10^7), so both tables read above the class S budget of 2 × 10^7 with it; the
+# class question is on the founder's list, the catalogue class is unchanged.
+method = "wall time x nominal clock, one core"
+status = "measured above S under load; class unchanged until a quiet-machine reference measurement (ADR 0085)"
+cycles_mean = 26_966_574
+cycles_median = 26_482_646
+cycles_p99 = 44_178_873
+cycles_max = 47_103_540
+relative_to_atm11 = "1.11 (mean)"
+memory_mib = 4                 # hourly bins 768 h x 1,024 points x i32 = 3 MiB, plus storms and cells
+
+[measurement_2026_12_14]
+# Master brief §2 check 2, measured 2026-12-14 on the development machine (AMD Ryzen AI 9 HX 475, 24 threads, Linux container
+# on Windows 11): `swanomaly-conformance bench --table atm-03` (calibration seeds, release build, one thread), host load about 2 of 24 threads
+# (rounds 2 and 3 of three, averaged; round 1 ran while another job was ending and is not used). Wall time x the nominal clock
+# of 1,996 MHz that /proc/cpuinfo reports, the convention of the other manifests: not a count of hardware cycles, and the
+# figure moves by tens of percent from one session to the next on this laptop. Record: docs/analysis/tables-mainnet-readiness-2026-12.md.
+method = "wall time x nominal clock, one thread"
+attempts = 200
+mean_us = 21829
+p95_us = 33921
+clock_mhz = 1996
+cycles_mean = 43_571_482
+cycles_p95 = 67_706_715
+measured_class = "M"        # S <= 2e7, M <= 1e8 cycles (master brief §2 check 5)
+catalogue_class = "S"
+work_offset_bits = -2.125      # round16(log2(1e7 / cycles_mean)), ADR 0118; a proposal, the genesis file still carries 0
+
+[private]
+tdd = "docs/tdd/ATM-03-v1.md"
+calibration_hash = ""           # filled by the 10^8-attempt campaign (§9.7)
+descriptor_schema = "descriptor.toml"
+
+[robustness]
+# Dynamics type and Validation Lab rule (master brief §3, ADR 0048); TDD §7 (founder decision 2):
+# the rain process is the forcing.
+dynamics = "noise-driven"
+variants = 8
+persistence = 6
+perturbation = "every cell intensity x (1 + 0.05 xi), xi standard normal from substream 16 + j, truncated at +-3"
+
+[review]
+# TDD signed under the founder's delegation (ADR 0055). Every adopted proposal stays a proposal;
+# the table runs on devnet only until the whole §2 check list passes and the founder activates it.
+srb_record = ""
+domain_reviewer = ""
+safety_reviewer = ""
+founder_delegate = ""

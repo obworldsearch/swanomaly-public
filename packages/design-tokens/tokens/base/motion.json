@@ -1,0 +1,22 @@
+{
+  "motion": {
+    "duration": {
+      "120": { "$value": "120ms", "$type": "duration", "$description": "Controls: hover, press" },
+      "180": { "$value": "180ms", "$type": "duration" },
+      "240": { "$value": "240ms", "$type": "duration" },
+      "400": { "$value": "400ms", "$type": "duration" },
+      "700": { "$value": "700ms", "$type": "duration" },
+      "stagger": { "$value": "40ms", "$type": "duration", "$description": "Delay between siblings entering" },
+      "reveal": { "$value": "900ms", "$type": "duration", "$description": "Scroll reveals of signature moments" },
+      "hero": { "$value": "1400ms", "$type": "duration", "$description": "First-load hero sequence" },
+      "drift-min": { "$value": "30s", "$type": "duration", "$description": "Constellation drift, slowest cycle bounds" },
+      "drift-max": { "$value": "90s", "$type": "duration" }
+    },
+    "easing": {
+      "enter": { "$value": [0.2, 0, 0, 1], "$type": "cubicBezier" },
+      "emphasized": { "$value": [0.05, 0.7, 0.1, 1], "$type": "cubicBezier", "$description": "Signature moments: fast start, long settle" },
+      "spring": { "$value": [0.34, 1.4, 0.64, 1], "$type": "cubicBezier", "$description": "Small overshoot for toggles and magnetic buttons (reduced motion: none)" },
+      "exit": { "$value": [0.4, 0, 1, 1], "$type": "cubicBezier" }
+    }
+  }
+}

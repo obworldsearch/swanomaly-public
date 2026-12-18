@@ -1,0 +1,18 @@
+[package]
+name = "table-swx-01-v2"
+description = "SWX-01 v2, geomagnetic superstorm: O'Brien-McPherron ring current driven by stochastic ICMEs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swanomaly-fixmath.workspace = true
+swanomaly-primitives = { workspace = true, default-features = false }
+swanomaly-prng = { path = "../../../crates/swanomaly-prng" }
+swanomaly-tsf = { path = "../../../crates/swanomaly-tsf" }
+swanomaly-engines = { path = "../../../crates/swanomaly-engines" }
+
+[lints]
+workspace = true

@@ -367,7 +367,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Supply at the node's tip, in cygnets: cap, mined, created, total, circulating, burned, vesting amounts and protocol pools */
+        /** Supply at the node's tip, in cygnets: cap, mined, created, total, circulating (ADR 0106), burned, vesting amounts and protocol pools */
         get: {
             parameters: {
                 query?: never;
@@ -384,6 +384,42 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Supply"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ai": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The AI model of every table that has one and its public held-out score by window of 720 blocks: mean squared error (Brier) of the model and of a constant baseline on runs the model never trained on (ADR 0142). A measurement only: it changes nothing that is accepted or paid. No window is scored before block 720. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description AI models */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Ai"];
                     };
                 };
             };
@@ -677,7 +713,7 @@ export interface components {
             multisig: boolean;
             policy?: components["schemas"]["Policy"];
         };
-        /** @description Policy of a multisig account; a hybrid-key account has a one-key policy. */
+        /** @description Policy of a multisig account; a hybrid-key account (ADR 0134) has a one-key policy. */
         Policy: {
             /** @description Signatures needed to move funds. */
             needed: number;
@@ -735,6 +771,7 @@ export interface components {
             mean_block_time_ms: number;
             difficulty_bits: string;
             mean_difficulty_bits: string;
+            addresses_seen: number;
             reorgs_seen: number;
             reorgs_since: number;
             series: {
@@ -794,6 +831,33 @@ export interface components {
             candidates: number;
             confirmed: number;
             days: components["schemas"]["ContributionDay"][];
+        };
+        AiWindow: {
+            window: number;
+            first_version: number;
+            model_version: number;
+            scored_runs: number;
+            brier: string | null;
+            baseline_brier: string | null;
+            skill: string | null;
+        };
+        AiModel: {
+            table_id: number;
+            code: string;
+            version: number;
+            task_version: number;
+            k: number;
+            h: number;
+            model_hash: string;
+            open_window: null | components["schemas"]["AiWindow"];
+            last_frozen: null | components["schemas"]["AiWindow"];
+        };
+        Ai: {
+            height: number;
+            training_start_height: number;
+            window_blocks: number;
+            first_scored_height: number;
+            models: components["schemas"]["AiModel"][];
         };
     };
     responses: {

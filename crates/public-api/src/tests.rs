@@ -1,0 +1,506 @@
+//! The public API over a real HTTP server: REST, broadcast, `OpenAPI`,
+//! GraphQL limits, the rate limit and the WebSocket stream.
+
+use std::time::Duration;
+
+use futures::StreamExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use swanomaly_indexer::MemoryStore;
+
+use super::*;
+
+struct FakeNode;
+
+#[tonic::async_trait]
+impl NodeApi for FakeNode {
+    async fn account(&self, address: &str) -> Result<AccountView, String> {
+        if address.starts_with("dswnm1") {
+            Ok(AccountView {
+                address: address.into(),
+                balance: 7,
+                spendable: 5,
+                nonce: 2,
+                multisig: false,
+                policy: None,
+            })
+        } else {
+            Err("not an address of this network".into())
+        }
+    }
+    async fn send(&self, raw: Vec<u8>) -> Result<String, String> {
+        Ok(hex::encode(&raw[..4]))
+    }
+    async fn tables(&self) -> Result<Vec<TableView>, String> {
+        Ok(vec![TableView {
+            table_id: 1011,
+            code: "ATM-11".into(),
+            name: "Mid-latitude blocking".into(),
+            family: "ATM".into(),
+            version: 1,
+            status: "active".into(),
+            cost_class: "S".into(),
+            weight: 100,
+            sponsored_weight: 0,
+            sigil: 1,
+            activation_height: 0,
+        }])
+    }
+    async fn network(&self) -> Result<NodeNetwork, String> {
+        Ok(NodeNetwork { chain_id: 3, network: "dswnm".into(), peers: 2, mempool_transactions: 1, protocol_version: 1 })
+    }
+    async fn models(&self) -> Result<AiView, String> {
+        let window = AiWindow {
+            window: 0,
+            first_version: 1,
+            model_version: 0,
+            scored_runs: 4,
+            brier: Some("0.081000".into()),
+            baseline_brier: Some("0.090000".into()),
+            skill: Some("0.100000".into()),
+        };
+        Ok(AiView {
+            height: 42,
+            training_start_height: 0,
+            window_blocks: 0,
+            first_scored_height: 0,
+            models: vec![AiModelView {
+                table_id: 1011,
+                code: String::new(),
+                version: 7,
+                task_version: 1,
+                k: 32,
+                h: 8,
+                model_hash: "ab".repeat(32),
+                open_window: Some(window),
+                last_frozen: None,
+            }],
+        })
+    }
+}
+
+fn indexed(height: u64, prev: &str) -> Indexed {
+    let hash = format!("{height:064x}");
+    let sponsor = TxRow {
+        id: format!("b{height}"),
+        height,
+        position: 1,
+        sender: "dswnm1pool".into(),
+        nonce: height,
+        fee: 10,
+        kind: "sponsor_table".into(),
+        recipient: Some("dswnm1miner".into()),
+        amount: Some(500_000_000),
+        table_id: Some(1011),
+        memo: None,
+    };
+    let transfer = TxRow { id: format!("t{height}"), kind: "transfer".into(), position: 0, ..sponsor.clone() };
+    Indexed {
+        block: BlockRow {
+            height,
+            hash,
+            prev_hash: prev.into(),
+            timestamp: 1_800_000_000 + height,
+            table_id: 1011,
+            table_version: 1,
+            difficulty_bits: 16 * BIT_UNIT + BIT_UNIT / 4,
+            rarity_bits: 8 * BIT_UNIT,
+            miner: "dswnm1miner".into(),
+            trace_digest: "d".repeat(64),
+            nonce: "n".repeat(64),
+            tx_count: 2,
+            share_count: 1,
+        },
+        txs: vec![transfer, sponsor],
+        shares: vec![ShareRow { height, position: 0, miner: "dswnm1sharer".into(), commitment: "c".repeat(64) }],
+    }
+}
+
+fn store(n: u64) -> Arc<dyn Store> {
+    let s = MemoryStore::default();
+    let mut prev = "0".repeat(64);
+    for h in 0..n {
+        let x = indexed(h, &prev);
+        prev.clone_from(&x.block.hash);
+        s.append(&x).unwrap();
+    }
+    Arc::new(s)
+}
+
+async fn serve(api: Arc<Api>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router(api).into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+    });
+    addr
+}
+
+/// A minimal HTTP/1.1 client: (status, body).
+async fn http(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    let status = out[9..12].parse().unwrap();
+    let body = out.split_once("\r\n\r\n").map_or_else(String::new, |(_, b)| b.to_string());
+    // Chunked bodies: keep the JSON part.
+    let body = body
+        .find(['{', '['])
+        .map_or(body.clone(), |i| body[i..=body.rfind(['}', ']']).unwrap_or(body.len() - 1)].to_string());
+    (status, body)
+}
+
+fn json(s: &str) -> serde_json::Value {
+    serde_json::from_str(s).unwrap_or_else(|e| panic!("{e}: {s}"))
+}
+
+/// A node that serves empty blocks and counts how often it is read.
+#[derive(Default)]
+struct ProofNode {
+    blocks: std::sync::Mutex<std::collections::BTreeMap<u64, Vec<u8>>>,
+    reads: std::sync::atomic::AtomicU32,
+    refuse_next: std::sync::atomic::AtomicBool,
+}
+
+#[tonic::async_trait]
+impl NodeApi for ProofNode {
+    async fn account(&self, address: &str) -> Result<AccountView, String> {
+        FakeNode.account(address).await
+    }
+    async fn send(&self, raw: Vec<u8>) -> Result<String, String> {
+        FakeNode.send(raw).await
+    }
+    async fn tables(&self) -> Result<Vec<TableView>, String> {
+        FakeNode.tables().await
+    }
+    async fn network(&self) -> Result<NodeNetwork, String> {
+        FakeNode.network().await
+    }
+    async fn raw_block(&self, height: u64) -> Result<Vec<u8>, String> {
+        use std::sync::atomic::Ordering;
+        if self.refuse_next.swap(false, Ordering::SeqCst) {
+            return Err("rate limited".into());
+        }
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        self.blocks.lock().unwrap().get(&height).cloned().ok_or_else(|| "not found".into())
+    }
+}
+
+/// A block with nothing in it but its height and a timestamp: its hash and its encoding.
+fn empty_block(height: u64, timestamp: u64) -> (String, Vec<u8>) {
+    use swanomaly_primitives::block::{Block, BlockBody, BlockHeader};
+    let block = Block {
+        header: BlockHeader {
+            version: 1,
+            chain_id: 3,
+            height,
+            prev_hash: [1; 32],
+            timestamp,
+            table_id: 1011,
+            table_version: 1,
+            difficulty_bits: 16 * BIT_UNIT,
+            rarity_bits: 8 * BIT_UNIT,
+            flags: 0,
+            tx_root: [0; 32],
+            share_root: [0; 32],
+            state_root: [0; 32],
+            miner: swanomaly_primitives::Address([9; 21]),
+            trace_digest: [0; 32],
+            nonce: [0; 32],
+        },
+        body: BlockBody { transactions: Vec::new(), share_payouts: Vec::new() },
+    };
+    (hex::encode(block.header.hash().unwrap()), swanomaly_primitives::hash::encode(&block).unwrap())
+}
+
+/// An indexed chain of `n` such blocks and the node that holds them.
+fn proof_chain(n: u64) -> (Arc<MemoryStore>, Arc<ProofNode>) {
+    let (store, node) = (Arc::new(MemoryStore::default()), Arc::new(ProofNode::default()));
+    let mut prev = "0".repeat(64);
+    for height in 0..n {
+        let (hash, raw) = empty_block(height, 1_800_000_000 + height);
+        let mut x = indexed(height, &prev);
+        x.block.hash.clone_from(&hash);
+        prev = hash;
+        store.append(&x).unwrap();
+        node.blocks.lock().unwrap().insert(height, raw);
+    }
+    (store, node)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn several_visitors_verifying_the_chain_read_each_block_from_the_node_once() {
+    use std::sync::atomic::Ordering;
+    let (store, node) = proof_chain(75);
+    let addr = serve(Api::new(store, Arc::clone(&node) as Arc<dyn NodeApi>, 1_000, 1_000)).await;
+    let visitors: Vec<_> = (0..8)
+        .map(|_| {
+            tokio::spawn(async move {
+                for from in [0, 25, 50] {
+                    let (code, body) = http(addr, "GET", &format!("/v1/proofs?from={from}&limit=25"), "").await;
+                    assert_eq!(code, 200, "{body}");
+                    let list = json(&body);
+                    assert_eq!(list.as_array().unwrap().len(), 25);
+                    assert_eq!(list[0]["height"].as_u64(), Some(from));
+                }
+            })
+        })
+        .collect();
+    for v in visitors {
+        v.await.unwrap();
+    }
+    assert_eq!(node.reads.load(Ordering::SeqCst), 75, "600 proofs served");
+}
+
+#[tokio::test]
+async fn a_node_refusal_is_a_retry_and_a_replaced_block_is_read_again() {
+    use std::sync::atomic::Ordering;
+    let (store, node) = proof_chain(3);
+    let api = Api::new(Arc::clone(&store) as Arc<dyn Store>, Arc::clone(&node) as Arc<dyn NodeApi>, 100, 100);
+    let addr = serve(api).await;
+    node.refuse_next.store(true, Ordering::SeqCst);
+    assert_eq!(http(addr, "GET", "/v1/proofs?from=2", "").await.0, 429);
+    let (code, body) = http(addr, "GET", "/v1/proofs?from=2", "").await;
+    assert_eq!(code, 200);
+    let first = json(&body)[0]["hash"].as_str().unwrap().to_string();
+    assert_eq!(http(addr, "GET", "/v1/proofs?from=2", "").await.0, 200);
+    assert_eq!(node.reads.load(Ordering::SeqCst), 1);
+    // A reorganisation replaces block 2: the node has it first, then the indexer.
+    let (second, raw) = empty_block(2, 1_900_000_000);
+    node.blocks.lock().unwrap().insert(2, raw);
+    // Until the indexer follows, the visitor gets the block of the chain the API shows.
+    let (_, body) = http(addr, "GET", "/v1/proofs?from=2", "").await;
+    assert_eq!(json(&body)[0]["hash"].as_str(), Some(first.as_str()));
+    let parent = store.hash_at(1).unwrap().unwrap();
+    store.rollback_to(1).unwrap();
+    let mut x = indexed(2, &parent);
+    x.block.hash.clone_from(&second);
+    store.append(&x).unwrap();
+    let (_, body) = http(addr, "GET", "/v1/proofs?from=2", "").await;
+    assert_eq!(json(&body)[0]["hash"].as_str(), Some(second.as_str()));
+    assert_eq!(node.reads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn rest_serves_public_chain_data() {
+    let addr = serve(Api::new(store(5), Arc::new(FakeNode), 1_000, 1_000)).await;
+    let (code, body) = http(addr, "GET", "/v1/status", "").await;
+    assert_eq!((code, json(&body)["height"].as_u64()), (200, Some(4)));
+    let (_, body) = http(addr, "GET", "/v1/blocks?limit=2", "").await;
+    let list = json(&body);
+    assert_eq!(list.as_array().unwrap().iter().map(|b| b["height"].as_u64().unwrap()).collect::<Vec<_>>(), vec![4, 3]);
+    assert_eq!(list[0]["rarity_bits"], "8.00");
+    assert_eq!(list[0]["difficulty_bits"], "16.25");
+    assert_eq!(list[1]["confirmations"], 2);
+    let (_, by_height) = http(addr, "GET", "/v1/blocks/2", "").await;
+    let (_, by_hash) = http(addr, "GET", &format!("/v1/blocks/{:064x}", 2), "").await;
+    assert_eq!(json(&by_height), json(&by_hash));
+    assert_eq!(json(&by_height)["shares"][0]["miner"], "dswnm1sharer");
+    assert_eq!(http(addr, "GET", "/v1/blocks/99", "").await.0, 404);
+    assert_eq!(http(addr, "GET", "/v1/blocks/zz", "").await.0, 400);
+    let (_, t) = http(addr, "GET", "/v1/tx/b3", "").await;
+    let t = json(&t);
+    assert_eq!((t["kind"].as_str(), t["amount"].as_u64()), (Some("sponsor_table"), Some(500_000_000)));
+    // A removed listing is gone.
+    assert_eq!(http(addr, "GET", "/v1/discoveries", "").await.0, 404);
+    let (_, txs) = http(addr, "GET", "/v1/address/dswnm1miner/txs?limit=3", "").await;
+    assert_eq!(json(&txs).as_array().unwrap().len(), 3);
+    let (code, tables) = http(addr, "GET", "/v1/tables", "").await;
+    assert_eq!((code, json(&tables)[0]["code"].as_str()), (200, Some("ATM-11")));
+    assert!(!tables.contains("cal"), "no calibration field is public");
+    let (code, acct) = http(addr, "GET", "/v1/address/dswnm1miner", "").await;
+    assert_eq!((code, json(&acct)["spendable"].as_u64()), (200, Some(5)));
+    assert_eq!(http(addr, "GET", "/v1/address/nonsense", "").await.0, 400);
+}
+
+#[tokio::test]
+async fn rewards_and_network() {
+    use swanomaly_primitives::Network;
+    let chain = Network::Devnet.chain_id();
+    let addr = serve(Api::new(store(5), Arc::new(FakeNode), 1_000, 1_000)).await;
+    // Blocks won: every block of the fake chain pays "dswnm1miner"; each holds 20 cygnets of fees.
+    let (code, body) = http(addr, "GET", "/v1/address/dswnm1miner/rewards?limit=3", "").await;
+    let r = json(&body);
+    assert_eq!(code, 200);
+    let heights: Vec<u64> = r["blocks"].as_array().unwrap().iter().map(|b| b["height"].as_u64().unwrap()).collect();
+    assert_eq!(heights, vec![4, 3, 2]);
+    assert_eq!(r["blocks"][0]["fees"], 20);
+    assert_eq!(r["blocks"][0]["reward"].as_u64(), Some(winner_reward(chain, 4, 20)));
+    // Devnet pays the full subsidy from block 1: 30% of 90% of 10 SWNM plus half the fees, for life
+    // (ADR 0128: the Development Fund is 10% before and after block 131,401).
+    assert_eq!(winner_reward(chain, 4, 20), 270_000_000 + 10);
+    assert_eq!(winner_reward(chain, 131_401, 20), 270_000_000 + 10);
+    assert_eq!(r["shares"].as_array().map(Vec::len), Some(0), "the winner holds no share here");
+    let (_, body) = http(addr, "GET", "/v1/address/dswnm1sharer/rewards?before=4", "").await;
+    let r = json(&body);
+    assert_eq!(r["blocks"].as_array().map(Vec::len), Some(0));
+    assert_eq!(r["shares"][0]["height"], 3);
+    assert_eq!((r["shares"][0]["shares"].as_u64(), r["shares"][0]["paid"].as_u64()), (Some(1), Some(1)));
+    // The single paid share takes the whole round pool of the previous block (70% of the miners' part).
+    assert_eq!(r["shares"][0]["amount"].as_u64(), Some(630_000_000));
+    assert_eq!(per_share_reward(chain, 0, 1), 0, "genesis pays no share");
+
+    let (code, body) = http(addr, "GET", "/v1/network", "").await;
+    let n = json(&body);
+    assert_eq!((code, n["height"].as_u64(), n["window_blocks"].as_u64()), (200, Some(4), Some(5)));
+    assert_eq!((n["window_seconds"].as_u64(), n["mean_block_time_ms"].as_u64()), (Some(4), Some(1_000)));
+    assert_eq!(n["window_shares"].as_u64(), Some(5));
+    assert_eq!(n["difficulty_bits"], "16.25");
+    assert_eq!(n["node"]["peers"], 2);
+    // At least the miner and the share holder of the indexed blocks have been seen.
+    assert!(n["addresses_seen"].as_u64().unwrap() >= 2, "wallets seen: {}", n["addresses_seen"]);
+    assert_eq!(n["series"].as_array().unwrap().len(), 5);
+
+    let (code, _) = http(addr, "GET", "/v1/committee", "").await;
+    assert_eq!(code, 404, "there is no committee");
+    assert_eq!(http(addr, "GET", "/v1/bounties", "").await.0, 404, "ADR 0143: no bounty endpoint");
+}
+
+#[tokio::test]
+async fn broadcast_accepts_only_signed_transactions() {
+    use swanomaly_primitives::transaction::{KeySignature, SignedTransaction, Transaction, TxKind};
+    let addr = serve(Api::new(store(1), Arc::new(FakeNode), 1_000, 1_000)).await;
+    assert_eq!(http(addr, "POST", "/v1/tx", r#"{"raw":"zz"}"#).await.0, 400);
+    assert_eq!(http(addr, "POST", "/v1/tx", r#"{"raw":"0011"}"#).await.0, 400);
+    let a = swanomaly_primitives::Address::from_ed25519_public_key(&[1; 32]);
+    let stx = SignedTransaction {
+        tx: Transaction {
+            chain_id: 3,
+            sender: a,
+            nonce: 0,
+            fee: 1,
+            kind: TxKind::Transfer { to: a, amount: 1, memo: vec![] },
+        },
+        signatures: vec![KeySignature::ed25519(0, [1; 32], [0; 64])],
+    };
+    let raw = hex::encode(borsh::to_vec(&stx).unwrap());
+    let (code, body) = http(addr, "POST", "/v1/tx", &format!(r#"{{"raw":"{raw}"}}"#)).await;
+    assert_eq!((code, json(&body)["id"].as_str().unwrap()), (200, &raw[..8]));
+    let huge = format!(r#"{{"raw":"{}"}}"#, "00".repeat(MAX_TX_BYTES));
+    assert_eq!(http(addr, "POST", "/v1/tx", &huge).await.0, 413);
+    // A body holding the 16 hybrid signers of a multisig (about 90 KB of transaction, 180 KB of hex) is
+    // not refused for its size: the limit leaves room for ADR 0134 (it fails later, as bytes that are not a transaction).
+    let sixteen = format!(r#"{{"raw":"{}"}}"#, "00".repeat(100_000));
+    assert_ne!(http(addr, "POST", "/v1/tx", &sixteen).await.0, 413);
+}
+
+#[tokio::test]
+async fn the_ai_route_names_the_tables_and_states_the_score_windows() {
+    let addr = serve(Api::new(store(3), Arc::new(FakeNode), 1_000, 1_000)).await;
+    let (code, body) = http(addr, "GET", "/v1/ai", "").await;
+    assert_eq!(code, 200);
+    let v = json(&body);
+    assert_eq!(v["window_blocks"], 720);
+    // Nothing is scored before block 720, whatever the training start.
+    assert_eq!(v["first_scored_height"], 720);
+    let m = &v["models"][0];
+    assert_eq!(m["code"], "ATM-11");
+    assert_eq!(m["version"], 7);
+    assert_eq!(m["open_window"]["skill"], "0.100000");
+    assert!(m["last_frozen"].is_null());
+}
+
+#[test]
+fn six_digit_decimals() {
+    assert_eq!(micro_decimal(0), "0.000000");
+    assert_eq!(micro_decimal(1_500), "0.001500");
+    assert_eq!(micro_decimal(-1_500_000), "-1.500000");
+}
+
+#[tokio::test]
+async fn openapi_documents_every_route_and_graphql_is_bounded() {
+    let doc = json(OPENAPI);
+    assert_eq!(doc["openapi"], "3.1.0");
+    for (method, path) in ROUTES {
+        assert!(doc["paths"][path][method].is_object(), "{method} {path} undocumented");
+    }
+    assert_eq!(
+        doc["paths"].as_object().unwrap().len(),
+        ROUTES.iter().map(|(_, p)| p).collect::<std::collections::BTreeSet<_>>().len()
+    );
+    let addr = serve(Api::new(store(3), Arc::new(FakeNode), 1_000, 1_000)).await;
+    let (_, body) = http(addr, "GET", "/v1/openapi.json", "").await;
+    assert_eq!(json(&body), doc);
+    let q = r#"{"query":"{ blocks(limit: 2) { height rarityBits } transaction(id: \"b1\") { kind } }"}"#;
+    let (_, body) = http(addr, "POST", "/v1/graphql", q).await;
+    let r = json(&body);
+    assert_eq!(r["data"]["blocks"][0]["height"], 2);
+    assert_eq!(r["data"]["transaction"]["kind"], "sponsor_table");
+    let deep = r#"{"query":"{ block(height: 1) { block { height } transactions { id } shares { miner } } __schema { types { fields { type { ofType { ofType { name } } } } } } }"}"#;
+    let (_, body) = http(addr, "POST", "/v1/graphql", deep).await;
+    assert!(json(&body)["errors"].is_array(), "depth limit");
+    // No mutation exists.
+    let (_, body) = http(addr, "POST", "/v1/graphql", r#"{"query":"mutation { x }"}"#).await;
+    assert!(json(&body)["errors"].is_array());
+}
+
+#[tokio::test]
+async fn the_rate_limit_answers_429() {
+    let api = Api::new(store(1), Arc::new(FakeNode), 3, 1);
+    let addr = serve(Arc::clone(&api)).await;
+    let codes: Vec<u16> = futures::future::join_all((0..5).map(|_| http(addr, "GET", "/v1/status", "")))
+        .await
+        .iter()
+        .map(|(c, _)| *c)
+        .collect();
+    assert_eq!(codes.iter().filter(|c| **c == 200).count(), 3);
+    assert_eq!(codes.iter().filter(|c| **c == 429).count(), 2);
+    // Metrics: route templates and status classes only, never a raw path (deploy/monitoring).
+    let text = api.metrics_text();
+    assert!(
+        text.contains("swanomaly_api_requests_total{method=\"get\",route=\"/v1/status\",class=\"2xx\"} 3\n"),
+        "{text}"
+    );
+    assert!(text.contains("swanomaly_api_rate_limited_total 2\n"), "{text}");
+    assert!(text.contains("swanomaly_api_request_seconds_count 3\n"), "{text}");
+}
+
+#[tokio::test]
+async fn the_stream_replays_from_a_height_then_goes_live() {
+    let s = MemoryStore::default();
+    let mut prev = "0".repeat(64);
+    for h in 0..3 {
+        let x = indexed(h, &prev);
+        prev.clone_from(&x.block.hash);
+        s.append(&x).unwrap();
+    }
+    let s = Arc::new(s);
+    let api = Api::new(Arc::clone(&s) as Arc<dyn Store>, Arc::new(FakeNode), 1_000, 1_000);
+    spawn_tip_watcher(Arc::clone(&api), Duration::from_millis(20));
+    let addr = serve(api).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/v1/stream?from=1")).await.unwrap();
+    let mut heights = Vec::new();
+    for _ in 0..2 {
+        let m = ws.next().await.unwrap().unwrap();
+        heights.push(json(m.to_text().unwrap())["height"].as_u64().unwrap());
+    }
+    assert_eq!(heights, vec![1, 2]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    s.append(&indexed(3, &prev)).unwrap();
+    let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+    assert_eq!(json(m.to_text().unwrap())["height"], 3);
+}
+
+#[test]
+fn a_hybrid_account_policy_is_shown_without_the_large_key() {
+    use swanomaly_primitives::transaction::{AuthKey, MultisigPolicy};
+    let hybrid = AuthKey::Hybrid { ed25519: [7; 32], ml_dsa_65: Box::new([9; 1952]) };
+    let view = PolicyView::of(&MultisigPolicy { threshold: 1, keys: vec![hybrid.clone()], required: vec![] });
+    assert_eq!(view.needed, 1);
+    assert_eq!(view.keys.len(), 1);
+    assert_eq!(view.keys[0].scheme, "hybrid");
+    assert_eq!(view.keys[0].ed25519, hex::encode([7; 32]));
+    // the known hybrid address of this key (swanomaly-primitives address tests), version byte 0x01
+    assert_eq!(view.keys[0].key_id, "01dcc19f3eb74d84b491dc77bc81aca2c49cd9d77f");
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(json.len() < 400, "the 1,952-byte ML-DSA key is not repeated: {} bytes", json.len());
+    let plain =
+        PolicyView::of(&MultisigPolicy { threshold: 2, keys: vec![AuthKey::Ed25519([1; 32]); 3], required: vec![0] });
+    assert_eq!((plain.needed, plain.required.clone(), plain.keys[1].scheme.as_str()), (2, vec![0], "ed25519"));
+}

@@ -1,0 +1,103 @@
+{
+  "showcase": {
+    "title": "Placeholder layout: not a result",
+    "summary": "This is the page's template with placeholder content, used to test the layout. No candidate has been chosen and nothing here describes a scenario.",
+    "criteria": {
+      "plausible": {
+        "passed": false,
+        "basis": "Placeholder text. It shows where the reasoning goes and says nothing about any model or event."
+      },
+      "novel": {
+        "passed": false,
+        "basis": "Placeholder text. It shows where the reasoning goes and says nothing about any model or event."
+      },
+      "reproduced": {
+        "passed": false,
+        "basis": "Placeholder text. It shows where the reasoning goes and says nothing about any model or event."
+      },
+      "expert": {
+        "passed": false,
+        "basis": "Placeholder text. It shows where the reasoning goes and says nothing about any model or event."
+      }
+    },
+    "charts": [
+      {
+        "title": "Placeholder chart",
+        "x_label": "Placeholder x",
+        "y_label": "Placeholder y",
+        "series": {
+          "name": "Placeholder series",
+          "points": [
+            {
+              "x": 1,
+              "y": 10
+            },
+            {
+              "x": 2,
+              "y": 13
+            },
+            {
+              "x": 4,
+              "y": 16
+            },
+            {
+              "x": 8,
+              "y": 19
+            },
+            {
+              "x": 16,
+              "y": 22
+            },
+            {
+              "x": 32,
+              "y": 25
+            }
+          ]
+        },
+        "reference": {
+          "name": "Placeholder reference",
+          "points": [
+            {
+              "x": 1,
+              "y": 10
+            },
+            {
+              "x": 2,
+              "y": 12
+            },
+            {
+              "x": 4,
+              "y": 14
+            },
+            {
+              "x": 8,
+              "y": 16
+            },
+            {
+              "x": 16,
+              "y": 18
+            },
+            {
+              "x": 32,
+              "y": 20
+            }
+          ]
+        }
+      }
+    ],
+    "supports": [
+      "Placeholder text. It shows where the reasoning goes and says nothing about any model or event.",
+      "Second placeholder line for what supports the candidate."
+    ],
+    "against": [
+      "Placeholder text. It shows where the reasoning goes and says nothing about any model or event.",
+      "Second placeholder line for what argues against the candidate."
+    ],
+    "expert_view": null
+  },
+  "sign_off": {
+    "by": "Acceptance test (placeholder, not the founder)",
+    "date": "2026-11-28",
+    "sha256": "fca72f7791f1f2899b41a69184d07491098880ce47a784ba4a02582b7fb40233"
+  }
+}

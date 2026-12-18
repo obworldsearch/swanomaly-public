@@ -1,0 +1,89 @@
+{
+  "color": {
+    "ink": {
+      "950": { "$value": "#0B0B0F", "$type": "color", "$description": "Dark background" },
+      "900": { "$value": "#131318", "$type": "color", "$description": "Dark surface" },
+      "850": { "$value": "#17171D", "$type": "color", "$description": "Between surface and raised: nested panels, hovered rows (premium direction, phase 1)" },
+      "800": { "$value": "#1B1B22", "$type": "color", "$description": "Raised surface" },
+      "750": { "$value": "#22222A", "$type": "color", "$description": "Selected row and pressed state on dark" },
+      "700": { "$value": "#2A2A33", "$type": "color", "$description": "Hairlines on dark" },
+      "500": { "$value": "#80838E", "$type": "color", "$description": "Control borders on dark: at least 3:1 on every dark surface (WCAG 1.4.11)" },
+      "300": { "$value": "#A2A5AE", "$type": "color", "$description": "Secondary text on dark" },
+      "100": { "$value": "#F6F5F1", "$type": "color", "$description": "Primary text on dark" }
+    },
+    "paper": {
+      "50": { "$value": "#F6F5F1", "$type": "color", "$description": "Light background" },
+      "100": { "$value": "#EEEDE8", "$type": "color", "$description": "Light surface" },
+      "150": { "$value": "#E6E4DD", "$type": "color", "$description": "Between surface and hairline on light: hovered rows" },
+      "200": { "$value": "#DDDBD3", "$type": "color", "$description": "Hairlines on light" },
+      "300": { "$value": "#DEDCD4", "$type": "color", "$description": "Selected row and pressed state on light" },
+      "500": { "$value": "#7A7D87", "$type": "color", "$description": "Control borders on light: at least 3:1 on every light surface (WCAG 1.4.11)" },
+      "700": { "$value": "#5B5F6B", "$type": "color", "$description": "Secondary text on light" },
+      "900": { "$value": "#0B0B0F", "$type": "color", "$description": "Primary text on light" }
+    },
+    "signal": {
+      "300": { "$value": "#FF7A55", "$type": "color", "$description": "Gold highlight on dark" },
+      "500": { "$value": "#FF4A1C", "$type": "color", "$description": "Primary accent, focus rings" },
+      "700": { "$value": "#C8360F", "$type": "color", "$description": "Gold on light backgrounds" },
+      "800": { "$value": "#A72C0B", "$type": "color", "$description": "Derived (ADR 0012, proposed): small gold text on paper-100 surfaces, where signal-700 reaches only 4.36:1" }
+    },
+    "glow": {
+      "signal": { "$value": "rgba(255, 74, 28, 0.32)", "$type": "color", "$description": "Flare of the single anomaly; signature moments only" },
+      "aurora": { "$value": "rgba(111, 227, 200, 0.28)", "$type": "color", "$description": "Halo of live data; signature moments only" },
+      "scrim": { "$value": "rgba(5, 5, 8, 0.72)", "$type": "color", "$description": "Dark scrim behind dialogs" },
+      "scrim-light": { "$value": "rgba(11, 11, 15, 0.38)", "$type": "color", "$description": "Scrim behind dialogs on light" }
+    },
+    "family": {
+      "earth": { "$value": "#E8795C", "$type": "color", "$description": "Earth and climate on dark, with an icon or label (never colour alone)" },
+      "water": { "$value": "#5BA8E6", "$type": "color", "$description": "Water and ocean on dark" },
+      "space": { "$value": "#9B8CF0", "$type": "color", "$description": "Space on dark" },
+      "infra": { "$value": "#D99A5B", "$type": "color", "$description": "Infrastructure and mobility on dark" },
+      "energy": { "$value": "#E3C25A", "$type": "color", "$description": "Energy and industry on dark" },
+      "economy": { "$value": "#5CC49A", "$type": "color", "$description": "Economy and society on dark" },
+      "life": { "$value": "#E68AB0", "$type": "color", "$description": "Life and health on dark" },
+      "science": { "$value": "#9AA3B2", "$type": "color", "$description": "Science and emergence on dark" },
+      "earth-on-light": { "$value": "#B4472B", "$type": "color", "$description": "Earth on light" },
+      "water-on-light": { "$value": "#1C68AA", "$type": "color", "$description": "Water on light" },
+      "space-on-light": { "$value": "#5B4BC0", "$type": "color", "$description": "Space on light" },
+      "infra-on-light": { "$value": "#9A5B20", "$type": "color", "$description": "Infrastructure on light" },
+      "energy-on-light": { "$value": "#7F6309", "$type": "color", "$description": "Energy on light" },
+      "economy-on-light": { "$value": "#1F7A59", "$type": "color", "$description": "Economy on light" },
+      "life-on-light": { "$value": "#A83E70", "$type": "color", "$description": "Life on light" },
+      "science-on-light": { "$value": "#5B6270", "$type": "color", "$description": "Science on light" }
+    },
+    "seq": {
+      "dark-1": { "$value": "#1B2B2B", "$type": "color", "$description": "Sequential ramp on dark, lowest" },
+      "dark-2": { "$value": "#1F4A44", "$type": "color", "$description": "Sequential ramp on dark" },
+      "dark-3": { "$value": "#2A7A69", "$type": "color", "$description": "Sequential ramp on dark" },
+      "dark-4": { "$value": "#4DB89D", "$type": "color", "$description": "Sequential ramp on dark" },
+      "dark-5": { "$value": "#6FE3C8", "$type": "color", "$description": "Sequential ramp on dark, highest" },
+      "light-1": { "$value": "#E3EFEA", "$type": "color", "$description": "Sequential ramp on light, lowest" },
+      "light-2": { "$value": "#B8DCCF", "$type": "color", "$description": "Sequential ramp on light" },
+      "light-3": { "$value": "#78BBA2", "$type": "color", "$description": "Sequential ramp on light" },
+      "light-4": { "$value": "#3E8F72", "$type": "color", "$description": "Sequential ramp on light" },
+      "light-5": { "$value": "#1F5E48", "$type": "color", "$description": "Sequential ramp on light, highest" }
+    },
+    "aurora": {
+      "400": { "$value": "#6FE3C8", "$type": "color", "$description": "Live data only (pulses, current block)" }
+    },
+    "status": {
+      "success": { "$value": "#3FAF7F", "$type": "color", "$description": "Status" },
+      "warning": { "$value": "#D9A441", "$type": "color", "$description": "Status" },
+      "danger": { "$value": "#D2554B", "$type": "color", "$description": "Status" },
+      "success-on-light": { "$value": "#2B7656", "$type": "color", "$description": "Derived (ADR 0012, proposed): status text on Paper meeting WCAG 2.2 AA" },
+      "warning-on-light": { "$value": "#8A5A0E", "$type": "color", "$description": "Derived (ADR 0012, proposed): status text on Paper meeting WCAG 2.2 AA" },
+      "danger-on-dark": { "$value": "#D85C52", "$type": "color", "$description": "Derived (ADR 0012, proposed): danger text on ink-800 raised surfaces, where the spec danger reaches only 4.34:1" },
+      "danger-on-light": { "$value": "#A3352C", "$type": "color", "$description": "Derived (ADR 0012, proposed): status text on Paper meeting WCAG 2.2 AA" }
+    },
+    "wax": {
+      "vermilion": { "$value": "#9E2B25", "$type": "color", "$description": "Earth and climate: ATM, CLI, CRY, GEO, FIR. Seals and sigils only" },
+      "prussian": { "$value": "#1F4E79", "$type": "color", "$description": "Water and ocean: HYD, OCE. Seals and sigils only" },
+      "violet": { "$value": "#5B3F8C", "$type": "color", "$description": "Space: SPA, SWX. Seals and sigils only" },
+      "copper": { "$value": "#A4552C", "$type": "color", "$description": "Infrastructure and mobility: INF, TRN, URB, LOG, TEL, CYB. Seals and sigils only" },
+      "amber": { "$value": "#B8741A", "$type": "color", "$description": "Energy and industry: ENE, IND, MAT, CHE. Seals and sigils only" },
+      "emerald": { "$value": "#2E6B4F", "$type": "color", "$description": "Economy and society: FIN, SOC, INS. Seals and sigils only" },
+      "rose": { "$value": "#8E3B5B", "$type": "color", "$description": "Life and health: HEA, BIO, AGR. Seals and sigils only" },
+      "graphite": { "$value": "#4A4E57", "$type": "color", "$description": "Science and emergence: PHY, MTH, ALF, AIS. Seals and sigils only" }
+    }
+  }
+}

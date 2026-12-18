@@ -1,0 +1,28 @@
+[package]
+name = "engine-cuda-driver"
+description = "The NVIDIA CUDA driver API loaded at run time (nvcuda.dll / libcuda.so.1), and the generic runner of a table's device-only fat binary (crates/engine-cuda)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libloading = "0.8.9"
+thiserror.workspace = true
+
+# Crossing the driver boundary needs unsafe: allowed here only, every block documented (ADR 0021).
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+float_arithmetic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"

@@ -1,0 +1,18 @@
+[package]
+name = "swanomaly-tsf"
+description = "Table Specification Framework: simulator trait, outcome, checkpoints, calibration curves, engine interface (§9, B.8)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swanomaly-primitives = { workspace = true, default-features = false }
+swanomaly-fixmath.workspace = true
+borsh.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

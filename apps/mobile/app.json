@@ -1,0 +1,46 @@
+{
+  "expo": {
+    "name": "Swanomaly",
+    "slug": "swanomaly",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "example.swanomaly.app",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Unlock your Swanomaly wallet and confirm rig commands."
+      }
+    },
+    "android": {
+      "package": "example.swanomaly.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0B0B0F"
+      }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": "Unlock your Swanomaly wallet and confirm rig commands."
+        }
+      ],
+      "expo-local-authentication",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Swanomaly uses the camera only to read QR codes: addresses and rig pairing codes. Nothing is recorded or sent.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
+    ],
+    "icon": "./assets/icon.png"
+  }
+}

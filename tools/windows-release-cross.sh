@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Windows 64-bit downloads, cross-built on Linux with no Windows toolchain (MinGW-w64, target x86_64-pc-windows-gnu):
+#   swanomaly-desktop-<version>-setup.exe   the desktop app, NSIS per-user installer (no administrator rights)
+#   swanomaly-desktop.exe                    the same app, portable (needs WebView2Loader.dll beside it)
+#   WebView2Loader.dll                       Microsoft's WebView2 loader, as shipped by the webview2-com-sys crate
+#   swanomaly-miner-<version>-windows-x64.zip  the command-line miner and its README
+#   README.txt                               the desktop README, with what the founder must still do to publish
+# Run in the Windows cross-build image (tools/devcontainer/Dockerfile.windows, tag 2):
+#
+#   SWANOMALY_DEV_IMAGE=swanomaly-dev-win:2 tools/dev.sh tools/windows-release-cross.sh /work/.cargo-target/win-installer
+#
+# Why the gnu target: it needs no Microsoft SDK (cargo-xwin downloads one, which is not done here). The price is that the
+# MinGW build cannot link Microsoft's static WebView2 loader, so the app loads WebView2Loader.dll at start-up: the installer
+# puts the DLL next to the program. The WebView2 runtime itself is part of Windows 11; the installer uses Tauri's default
+# "downloadBootstrapper" mode, which fetches Microsoft's bootstrapper at install time only on a PC that lacks the runtime.
+#
+# Network use at build time (the Tauri bundler, once per cache): github.com/tauri-apps/binary-releases (the NSIS plugins
+# nsis_tauri_utils.dll and NSIS-ApplicationID.dll), kept in $XDG_CACHE_HOME/tauri (inside the cargo target volume), plus the
+# cargo and pnpm dependencies that are already in the image volumes. Nothing is signed and nothing is uploaded: the
+# engine packages and the Windows code signature are the founder's (see README.txt, part B).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="${1:-$ROOT/.cargo-target/win-installer}"
+TARGET="${CARGO_TARGET_DIR:-/target}"
+TRIPLE=x86_64-pc-windows-gnu
+cd "$ROOT"
+
+VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' apps/desktop/src-tauri/tauri.conf.json | head -1)"
+CARGO_VERSION="$(sed -n '/^\[workspace.package\]/,/^$/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+[ -n "$VERSION" ] && [ "$VERSION" = "$CARGO_VERSION" ] || { echo "tauri.conf.json ($VERSION) and Cargo.toml ($CARGO_VERSION) disagree on the version" >&2; exit 1; }
+
+# The testnet addresses and the package key come from the one place the app reads them, so the miner README cannot drift.
+const() { sed -n "s/^pub const $1: &str = \"\(.*\)\";/\1/p" crates/desktop-core/src/lib.rs | tr -d '\r'; }
+NODE="$(const TESTNET_NODE)"; PACKAGES="$(const TESTNET_PACKAGES)"; RELEASE_KEY="$(const TESTNET_RELEASE_KEY)"
+[ -n "$NODE" ] && [ -n "$PACKAGES" ] && [ "${#RELEASE_KEY}" = 64 ] || { echo "cannot read the testnet constants" >&2; exit 1; }
+
+# Sources are not leaked into the programs: Rust writes source paths (panic and log locations) into them.
+SEP=$'\x1f'
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-/usr/local/cargo}=cargo${SEP}--remap-path-prefix=${RUSTUP_HOME:-/usr/local/rustup}=rustup${SEP}--remap-path-prefix=$ROOT=swanomaly"
+export XDG_CACHE_HOME="$TARGET/cache"
+mkdir -p "$OUT" "$XDG_CACHE_HOME"
+
+echo "== front end"
+pnpm --filter @swanomaly/design-tokens build >/dev/null
+pnpm --filter @swanomaly/desktop build >/dev/null
+
+echo "== miner and desktop app programs ($TRIPLE)"
+cargo build --release --locked --target "$TRIPLE" -p swanomaly-miner -p swanomaly-desktop
+
+# The WebView2 loader the gnu build links dynamically, from the crate the build used.
+LOADER="$(python3 - "$TRIPLE" <<'PY'
+import json, subprocess, sys, os
+meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", sys.argv[1]]))
+for p in meta["packages"]:
+    if p["name"] == "webview2-com-sys":
+        print(os.path.join(os.path.dirname(p["manifest_path"]), "x64", "WebView2Loader.dll"))
+        break
+PY
+)"
+[ -f "$LOADER" ] || { echo "WebView2Loader.dll not found ($LOADER)" >&2; exit 1; }
+mkdir -p "$TARGET/webview2"
+cp "$LOADER" "$TARGET/webview2/WebView2Loader.dll"
+# Extra Tauri configuration (merged by --config): the loader goes in the install folder, beside the program.
+cat >"$TARGET/webview2/tauri.windows-gnu.conf.json" <<JSON
+{ "bundle": { "resources": { "$TARGET/webview2/WebView2Loader.dll": "WebView2Loader.dll" },
+  "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" }, "nsis": { "installMode": "currentUser" } } } }
+JSON
+
+echo "== NSIS installer"
+(cd apps/desktop && pnpm exec tauri build --runner cargo --target "$TRIPLE" --bundles nsis --ci \
+    --config "$TARGET/webview2/tauri.windows-gnu.conf.json" -- --locked)
+SETUP="$(find "$TARGET/$TRIPLE/release/bundle/nsis" -name '*-setup.exe' -newer "$TARGET/webview2/tauri.windows-gnu.conf.json" | head -1)"
+[ -f "$SETUP" ] || { echo "the bundler wrote no setup .exe" >&2; exit 1; }
+echo "files the bundler cached (downloaded once):"; find "$XDG_CACHE_HOME/tauri" -type f 2>/dev/null | sort || true
+
+echo "== collect"
+INSTALLER="swanomaly-desktop-$VERSION-setup.exe"
+cp "$SETUP" "$OUT/$INSTALLER"
+cp "$TARGET/$TRIPLE/release/swanomaly-desktop.exe" "$OUT/swanomaly-desktop.exe"
+cp "$LOADER" "$OUT/WebView2Loader.dll"
+sed "s/@VERSION@/$VERSION/g" tools/windows/desktop-README.txt | sed 's/$/\r/' >"$OUT/README.txt"
+
+NAME="swanomaly-miner-$VERSION-windows-x64"
+STAGE="$(mktemp -d)"
+mkdir "$STAGE/$NAME"
+cp "$TARGET/$TRIPLE/release/swanomaly-miner.exe" "$STAGE/$NAME/"
+sed -e "s/@VERSION@/$VERSION/g" -e "s|@NODE@|$NODE|g" -e "s|@PACKAGES@|$PACKAGES|g" -e "s|@RELEASE_KEY@|$RELEASE_KEY|g" \
+    tools/windows/miner-README.txt | sed 's/$/\r/' >"$STAGE/$NAME/README.txt"
+rm -f "$OUT/$NAME.zip"
+(cd "$STAGE" && zip -q -r -X "$OUT/$NAME.zip" "$NAME")
+rm -rf "$STAGE"
+
+echo "== SHA-256"
+(cd "$OUT" && sha256sum "$INSTALLER" "swanomaly-desktop.exe" "WebView2Loader.dll" "$NAME.zip" && ls -l "$INSTALLER" "$NAME.zip")

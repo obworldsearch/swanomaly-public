@@ -1,0 +1,60 @@
+# ATM-04 v1 manifest (Appendix B.7). RESTRICTED: only [table] and [public] go into the
+# distributed package as manifest.public.toml (§9.12).
+
+[table]
+id = 1004                      # ATM-04
+code = "ATM-04"
+version = 1
+family = "ATM"
+sigil = 4
+cost_class = "S"               # measured 1.3e7 cycles mean (README), under 2e7
+safety_class = "P"
+
+[public]
+name = "Cyclone intensity"
+validation = ["CA"]
+base_weight = 100
+alpha = 0.75
+cal_min_bits = 8.0
+cal_max_bits = 40.0
+
+[budgets]
+cycles_max = 20_000_000
+memory_max_mib = 16
+checkpoints = 64
+descriptor_len = 8
+
+[measurement]
+# Master brief §2 check 2, measured 2026-12-14 on the development machine (AMD Ryzen AI 9 HX 475, 24 threads, Linux container
+# on Windows 11): `swanomaly-conformance table ATM-04 cycles` (calibration seeds, release build, one thread), host load about 2 of 24 threads
+# (rounds 2 and 3 of three, averaged; round 1 ran while another job was ending and is not used). Wall time x the nominal clock
+# of 1,996 MHz that /proc/cpuinfo reports, the convention of the other manifests: not a count of hardware cycles, and the
+# figure moves by tens of percent from one session to the next on this laptop. Record: docs/analysis/tables-mainnet-readiness-2026-12.md.
+method = "wall time x nominal clock, one thread"
+attempts = 200
+mean_us = 11048
+p95_us = 14074
+clock_mhz = 1996
+cycles_mean = 22_050_810
+cycles_p95 = 28_091_704
+measured_class = "M"        # S <= 2e7, M <= 1e8 cycles (master brief §2 check 5)
+catalogue_class = "M"         # the catalogue and the genesis entry say M while [table].cost_class of this manifest says S: open, see the readiness document
+work_offset_bits = -1.125      # round16(log2(1e7 / cycles_mean)), ADR 0118; a proposal, the genesis file still carries 0
+
+[private]
+tdd = "docs/tdd/ATM-04-v1.md"   # signed by delegation (ADR 0055), valid v1
+calibration_hash = ""
+descriptor_schema = "descriptor.toml"
+
+[robustness]
+# TDD §7.1 (ADR 0048): noise-driven (a forcing perturbation of the synthetic wind phases).
+dynamics = "noise-driven"
+variants = 8
+persistence = 6
+perturbation = "Shift of every wind phase by eps * v (v uniform in [-1, 1) from substream 16 + j), eps = 1e-3 provisional"
+
+[review]
+srb_record = ""
+domain_reviewer = ""
+safety_reviewer = ""
+founder_delegate = ""

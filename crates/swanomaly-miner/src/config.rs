@@ -1,0 +1,246 @@
+//! Miner configuration (§12.8). Every section of the example is accepted; settings that need a
+//! later gate (GPU engines, signed updates) are reported at start.
+
+use serde::Deserialize;
+
+/// The configuration file.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Node to take work from.
+    pub node: NodeSection,
+    /// Payout.
+    pub wallet: WalletSection,
+    /// Devices.
+    #[serde(default)]
+    pub devices: Devices,
+    /// Update channel.
+    #[serde(default)]
+    pub updates: Option<Updates>,
+    /// Table packages (ADR 0021).
+    #[serde(default)]
+    pub packages: Option<PackagesSection>,
+}
+
+/// `[packages]`: where table packages come from and who signs them (§9.12).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackagesSection {
+    /// Cache directory.
+    #[serde(default)]
+    pub cache: Option<std::path::PathBuf>,
+    /// Package CDN and mirrors (`https://…` or `file://…`).
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Release public key (hex), or `devnet`.
+    #[serde(default)]
+    pub release_key: Option<String>,
+    /// Fall back to the built-in reference engines.
+    #[serde(default = "yes")]
+    pub builtin: bool,
+}
+
+impl Default for PackagesSection {
+    fn default() -> Self {
+        PackagesSection { cache: None, sources: Vec::new(), release_key: None, builtin: true }
+    }
+}
+
+/// `[node]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeSection {
+    /// gRPC endpoint, for example `http://127.0.0.1:28546`.
+    pub endpoint: String,
+}
+
+/// `[wallet]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalletSection {
+    /// Bech32m payout address: a hybrid address (version 0x01, quantum-resistant, the default of the wallets) or a classical one (version
+    /// 0x00); the miner accepts both.
+    pub payout_address: String,
+    /// Pool address. Set, the miner works for that pool: it refuses templates that do not pay it, and `payout_address` is the address the
+    /// pool pays its part to (`--pool` on the command line).
+    #[serde(default)]
+    pub pool_address: Option<String>,
+}
+
+/// `[devices]`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Devices {
+    /// CPU engine.
+    #[serde(default)]
+    pub cpu: Cpu,
+    /// GPU engines.
+    #[serde(default)]
+    pub gpu: Option<Gpu>,
+}
+
+/// `cpu = { … }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cpu {
+    /// Mine on the CPU.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// `"auto"` (all cores) or a count.
+    #[serde(default)]
+    pub threads: Threads,
+}
+
+impl Default for Cpu {
+    fn default() -> Self {
+        Cpu { enabled: true, threads: Threads::default() }
+    }
+}
+
+const fn yes() -> bool {
+    true
+}
+
+/// Thread count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Threads {
+    /// One per logical core.
+    #[default]
+    Auto,
+    /// A fixed count.
+    Count(usize),
+}
+
+impl<'de> Deserialize<'de> for Threads {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Text(String),
+            Count(usize),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Text(t) if t == "auto" => Ok(Threads::Auto),
+            Raw::Text(t) => Err(serde::de::Error::custom(format!("threads must be \"auto\" or a number, not {t:?}"))),
+            Raw::Count(0) => Err(serde::de::Error::custom("threads must be at least 1")),
+            Raw::Count(n) => Ok(Threads::Count(n)),
+        }
+    }
+}
+
+impl Threads {
+    /// The number of worker threads.
+    #[must_use]
+    pub fn resolve(self) -> usize {
+        match self {
+            Threads::Auto => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+            Threads::Count(n) => n,
+        }
+    }
+}
+
+/// `gpu = { … }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gpu {
+    /// Mine on GPUs.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Power limit in watts.
+    #[serde(default)]
+    pub power_limit_w: Option<u32>,
+    /// Temperature limit in °C.
+    #[serde(default)]
+    pub temp_limit_c: Option<u32>,
+}
+
+/// `[updates]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Updates {
+    /// `stable`, `beta` or `nightly`.
+    pub channel: Channel,
+}
+
+/// Update channel (§12.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    /// Stable.
+    Stable,
+    /// Beta.
+    Beta,
+    /// Nightly.
+    Nightly,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_spec_example_parses() -> Result<(), toml::de::Error> {
+        let c: Config = toml::from_str(
+            r#"
+[node]
+endpoint = "https://node.example:9944"
+
+[wallet]
+# A hybrid address (the wallets create these by default); a classical address is accepted too.
+payout_address = "dswnm1q8c08zph7683rfnmxvvyflfft89gvfk9x52zhaxh"
+
+[devices]
+cpu = { enabled = true, threads = "auto" }
+gpu = { enabled = true, power_limit_w = 220, temp_limit_c = 78 }
+
+[updates]
+channel = "stable"
+"#,
+        )?;
+        assert_eq!(c.node.endpoint, "https://node.example:9944");
+        assert_eq!(c.wallet.payout_address, "dswnm1q8c08zph7683rfnmxvvyflfft89gvfk9x52zhaxh");
+        assert_eq!(c.devices.cpu.threads, Threads::Auto);
+        assert_eq!(c.devices.gpu.and_then(|g| g.power_limit_w), Some(220));
+        assert_eq!(c.updates.map(|u| u.channel), Some(Channel::Stable));
+        Ok(())
+    }
+
+    #[test]
+    fn minimal_and_invalid() {
+        let c: Config =
+            toml::from_str("[node]\nendpoint = \"http://127.0.0.1:28546\"\n[wallet]\npayout_address = \"x\"\n[devices]\ncpu = { threads = 3 }\n")
+                .expect("minimal config");
+        assert!(c.devices.cpu.enabled);
+        assert_eq!(c.devices.cpu.threads.resolve(), 3);
+        assert!(
+            toml::from_str::<Config>(
+                "[node]\nendpoint = \"x\"\n[wallet]\npayout_address = \"x\"\n[devices]\ncpu = { threads = 0 }\n"
+            )
+            .is_err()
+        );
+        assert!(
+            toml::from_str::<Config>("[node]\nendpoint = \"x\"\n[wallet]\npayout_address = \"x\"\n[extra]\n").is_err()
+        );
+        assert!(
+            toml::from_str::<Config>(
+                "[node]\nendpoint = \"x\"\n[wallet]\npayout_address = \"x\"\n[updates]\nchannel = \"alpha\"\n"
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn the_pool_address_is_optional_and_read_from_the_wallet_section() {
+        let solo: Config = toml::from_str("[node]\nendpoint = \"x\"\n[wallet]\npayout_address = \"a\"\n").unwrap();
+        assert_eq!(solo.wallet.pool_address, None);
+        let pooled: Config =
+            toml::from_str("[node]\nendpoint = \"x\"\n[wallet]\npayout_address = \"a\"\npool_address = \"p\"\n")
+                .unwrap();
+        assert_eq!(pooled.wallet.pool_address.as_deref(), Some("p"));
+    }
+}

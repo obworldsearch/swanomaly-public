@@ -1,6 +1,6 @@
-// @swanomaly/sdk: typed client of the Swanomaly public API. The types come from
-// api/openapi.json (`pnpm run generate`; `check-generated` keeps them in step).
-// Public data only: rarity is unitless bits, amounts are cygnets.
+// @swanomaly/sdk — typed client of the Swanomaly public API (§17.7, ADR 0040). The types come from
+// crates/public-api/openapi.json (`pnpm run generate`; `check-generated` keeps them in step).
+// Public data only (§7.2): rarity is unitless bits, amounts are cygnets.
 import type { components } from "./schema.ts";
 
 export type Block = components["schemas"]["Block"];
@@ -15,6 +15,9 @@ export type BlockReward = Rewards["blocks"][number];
 export type ShareReward = Rewards["shares"][number];
 export type Network = components["schemas"]["Network"];
 export type Supply = components["schemas"]["Supply"];
+export type Ai = components["schemas"]["Ai"];
+export type AiModel = components["schemas"]["AiModel"];
+export type AiWindow = components["schemas"]["AiWindow"];
 export type Proof = components["schemas"]["Proof"];
 export type Contribution = components["schemas"]["Contribution"];
 
@@ -29,7 +32,7 @@ export class ApiError extends Error {
 }
 
 export interface ClientOptions {
-  /** API origin, for example `https://api.swanomaly.example`. */
+  /** API origin, for example `https://api.swanomaly.example` (placeholder, §25). */
   baseUrl: string;
   /** Fetch implementation (defaults to the global one). */
   fetch?: typeof fetch;
@@ -50,15 +53,17 @@ export interface Client {
   transaction(id: string): Promise<Transaction>;
   account(address: string): Promise<Account>;
   addressTransactions(address: string, limit?: number): Promise<Transaction[]>;
-  /** Mining rewards of an address: blocks it won and shares paid to it. */
+  /** Mining rewards of an address: blocks it won and shares paid to it (§17.3 Earnings). */
   rewards(address: string, page?: Page): Promise<Rewards>;
   /** Network statistics over the latest blocks (explorer Network page). */
   network(): Promise<Network>;
-  /** Supply at the node's tip, in cygnets. */
+  /** Supply at the node's tip, in cygnets (ADR 0106). */
   supply(): Promise<Supply>;
-  /** Network contribution counts, if the founder publishes them. */
+  /** The AI model of every table that has one and its public held-out score by window of 720 blocks (ADR 0142). */
+  ai(): Promise<Ai>;
+  /** Network contribution counts, if the founder publishes them (ADR 0107). */
   contribution(): Promise<Contribution>;
-  /** Data to re-check up to 25 blocks from height `from`, oldest first: header, trace digest, nonce, paid shares, rewards. */
+  /** Data to re-check up to 25 blocks from height `from`, oldest first: header, trace digest, nonce, paid shares, rewards (ADR 0106, ADR 0139). */
   proofs(from: number, limit?: number): Promise<Proof[]>;
   /** The Table Registry, public fields only. */
   tables(): Promise<Table[]>;
@@ -109,6 +114,7 @@ export function createClient(options: ClientOptions): Client {
       call<Rewards>("GET", `/v1/address/${seg(address)}/rewards` + query({ before: page.before, limit: page.limit })),
     network: () => call<Network>("GET", "/v1/network"),
     supply: () => call<Supply>("GET", "/v1/supply"),
+    ai: () => call<Ai>("GET", "/v1/ai"),
     contribution: () => call<Contribution>("GET", "/v1/contribution"),
     proofs: (from, limit) => call<Proof[]>("GET", "/v1/proofs" + query({ from, limit })),
     tables: () => call<Table[]>("GET", "/v1/tables"),
@@ -124,7 +130,7 @@ export function parseStreamMessage(text: string): StreamMessage {
   return { kind: "block", block: v as Block };
 }
 
-/** "1 in 2^bits attempts" for a rarity or difficulty in bits. */
+/** "1 in 2^bits attempts" for a rarity or difficulty in bits (§17.1). */
 export function oneIn(bits: string): string {
   return `1 in 2^${bits} attempts`;
 }

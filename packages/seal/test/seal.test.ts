@@ -1,4 +1,4 @@
-// The Generative Wax Seal: the protocol seed, the rules, determinism and snapshots.
+// The Generative Wax Seal: the protocol seed, the §16.8 rules, determinism and snapshots.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ test("the seed is the protocol's tagged hash (same vector as swanomaly-primitive
   assert.equal(hex, "81af40b24bbb0350e42c20ffd690f9d0847a2c4c64bd2a51a9b8f4900000cb2c");
 });
 
-test("lobes, irregularity, rosettes and wax follow the rules", () => {
+test("lobes, irregularity, rosettes and wax follow §16.8", () => {
   for (let i = 0; i < 200; i++) {
     const hash = createHash("sha256").update(String(i)).digest("hex");
     const p = sealParams(hash, i, 1011);

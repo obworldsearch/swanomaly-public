@@ -1,0 +1,63 @@
+# SPA-06 v1 manifest (Appendix B.7). RESTRICTED: only [table] and [public] go into the
+# distributed package as manifest.public.toml (§9.12).
+
+[table]
+id = 8006                      # SPA-06
+code = "SPA-06"
+version = 1
+family = "SPA"
+sigil = 6
+cost_class = "S"               # catalogue class, confirmed by the measurement in [cost]
+safety_class = "P"             # TDD §12.1
+
+[public]
+name = "Superflare"
+validation = ["CA"]
+base_weight = 100
+alpha = 0.75
+cal_min_bits = 8.0
+cal_max_bits = 18.0            # capped (ADR 0155): the tail fit's largest S is met by the curve at 19.1 bits, see README, "The tail"
+
+[budgets]
+cycles_max = 20_000_000
+memory_max_mib = 16
+checkpoints = 64
+descriptor_len = 6
+
+[cost]
+# Master brief §2 check 2, measured 2026-11-29 by `swanomaly-conformance table SPA-06 cycles`
+# (release, one thread, golden seeds, dev container capped at 12 CPUs, no other job); ATM-11
+# measured the same way right after. TDD §9 estimate: 5 × 10^6 cycles.
+measured_class = "S"
+attempts = 1000
+mean_us = 2829
+p95_us = 3387
+cycles_mean_nominal = 5_648_003    # wall time × 1,996 MHz (cpuinfo clock)
+cycles_p95_nominal = 6_760_927
+atm11_mean_us = 11293
+cycles_mean_atm11_scaled = 3_507_000 # (mean / ATM-11 mean) × 1.4 × 10^7 (Appendix C.9)
+cycles_p95_atm11_scaled = 4_199_000
+
+[private]
+tdd = "docs/tdd/SPA-06-v1.md"
+calibration_hash = ""           # filled by the 10^8-attempt campaign (§9.7)
+
+[robustness]
+# Dynamics type and Validation Lab rule (master brief §3, ADR 0048, ADR 0072); TDD §7 and §7.1.
+dynamics = "noise-driven"
+variants = 8
+persistence = 6
+perturbation = "variant j shifts every uniform of substreams 1-3 by eps times a uniform of substream 16 + j, modulo 1; eps = 15134 / 2^32 (the shared default 0.05/sqrt(12) divided by 2^12: 163 of 256 events at 8 bits persist)"
+
+[activation]
+# ADR 0055 §2: devnet only until the whole §2 check list passes; off on every other network.
+# Row 27 of the TDD is to be read before any activation beyond devnet.
+networks = ["devnet"]
+
+[review]
+# Signed by delegation (ADR 0055, 2026-11-25); adopted proposals stay proposals. The named
+# reviewers of TDD §12 are still empty.
+srb_record = ""
+domain_reviewer = ""
+safety_reviewer = ""
+founder_delegate = "ADR 0055 (delegated signature, 2026-11-25)"

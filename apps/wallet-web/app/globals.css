@@ -1,0 +1,31 @@
+/* Wallet styles: Tailwind v4 fed by the design tokens (§17.7), the core component library, and the wallet's own
+   layout (wallet.css). Ink is the dark theme, Paper the light one; no one-off colours, fonts or spacing. */
+@import "tailwindcss";
+@import "@swanomaly/ui/fonts.css";
+@import "@swanomaly/design-tokens/css/base.css";
+@import "@swanomaly/design-tokens/css/theme-ink.css";
+@import "@swanomaly/design-tokens/css/theme-paper.css";
+@import "@swanomaly/design-tokens/tailwind.css";
+@import "@swanomaly/ui/cinema.css";
+@import "@swanomaly/ui/components.css";
+@import "./wallet.css";
+@source "../../../packages/ui/src";
+
+/* Fallback faces, as on the site: until the web fonts arrive the page is drawn in Arial, resized to the width and line
+   box of the face it stands in for, so the swap moves nothing. */
+@font-face { font-family: "Space Grotesk Fallback"; src: local("Arial"), local("ArialMT"); font-weight: 300 500; size-adjust: 107.9%; ascent-override: 91.2%; descent-override: 27.1%; line-gap-override: 0%; }
+@font-face { font-family: "Space Grotesk Fallback"; src: local("Arial Bold"), local("Arial-BoldMT"); font-weight: 600 700; size-adjust: 100.5%; ascent-override: 97.9%; descent-override: 29.1%; line-gap-override: 0%; }
+@font-face { font-family: "Inter Fallback"; src: local("Arial"), local("ArialMT"); font-weight: 300 500; size-adjust: 106.5%; ascent-override: 91%; descent-override: 22.6%; line-gap-override: 0%; }
+@font-face { font-family: "Inter Fallback"; src: local("Arial Bold"), local("Arial-BoldMT"); font-weight: 600 700; size-adjust: 101%; ascent-override: 95.9%; descent-override: 23.9%; line-gap-override: 0%; }
+:root:root {
+  --font-ui: "Inter Variable", Inter, "Inter Fallback", system-ui, sans-serif;
+  --font-display: "Space Grotesk Variable", "Space Grotesk", "Space Grotesk Fallback", system-ui, sans-serif;
+}
+
+@custom-variant dark (&:where([data-theme="ink"], [data-theme="ink"] *));
+
+html {
+  background: var(--theme-bg);
+  color: var(--theme-text);
+  font-family: var(--font-ui);
+}

@@ -1,0 +1,306 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/swanomaly-primitives",
+    "crates/swanomaly-fixmath",
+    "crates/swanomaly-prng",
+    "crates/swanomaly-crypto",
+    "crates/swanomaly-consensus",
+    "crates/swanomaly-state",
+    "crates/swanomaly-mempool",
+    "crates/swanomaly-rpc",
+    "crates/swanomaly-p2p",
+    "crates/swanomaly-node",
+    "tests/netsim",
+    "crates/swanomaly-tsf",
+    "crates/swanomaly-engines",
+    "tables/atm-11/v1",
+    "tables/atm-03/v1",
+    "tables/atm-03/v2",
+    "tables/swx-01/v1",
+    "tables/swx-01/v2",
+    "tables/fin-01/v1",
+    "tables/fin-01/v2",
+    "tables/phy-12/v1",
+    "tables/phy-12/v2",
+    "tables/atm-04/v1",
+    "tables/spa-06/v1",
+    "crates/miner-core",
+    "crates/swanomaly-miner",
+    "crates/swanomaly-pool",
+    "crates/engine-abi",
+    "tables/phy-12/v2/engine",
+    "tables/fin-01/v1/engine",
+    "tables/fin-01/v2/engine",
+    "tables/swx-01/v1/engine",
+    "tables/swx-01/v2/engine",
+    "tables/spa-06/v1/engine",
+    "tables/atm-04/v1/engine",
+    "tables/atm-03/v1/engine",
+    "tables/atm-03/v2/engine",
+    "crates/engine-export",
+    "crates/engine-cuda-driver",
+    "crates/engine-loader",
+    "crates/swanomaly-pkg",
+    "tables/atm-11/v1/engine",
+    "crates/swanomaly-metrics",
+    "crates/swanomaly-fuzz",
+    "crates/swanomaly-keystore",
+    "crates/swanomaly-mined-train",
+    "crates/indexer",
+    "crates/public-api",
+    "crates/device-relay",
+    "crates/desktop-core",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+# Dependency versions are the latest stable releases at build time (§5.3) and are
+# recorded in an internal working paper Cargo.lock pins them exactly.
+# The crates whose behaviour is part of the consensus (hashing, Borsh encoding, Ed25519, address encoding, the lottery's PRNG and
+# 256-bit arithmetic) are also pinned here with `=`, to the version of Cargo.lock, so that a lockfile regeneration cannot move them
+# silently (gate 4 of ADR 0144, finding S3). Raising one is a deliberate edit, with an ADR when it can change an outcome.
+[workspace.dependencies]
+swanomaly-primitives = { path = "crates/swanomaly-primitives" }
+swanomaly-fixmath = { path = "crates/swanomaly-fixmath" }
+swanomaly-crypto = { path = "crates/swanomaly-crypto" }
+swanomaly-consensus = { path = "crates/swanomaly-consensus" }
+swanomaly-state = { path = "crates/swanomaly-state" }
+swanomaly-mempool = { path = "crates/swanomaly-mempool" }
+swanomaly-rpc = { path = "crates/swanomaly-rpc" }
+swanomaly-p2p = { path = "crates/swanomaly-p2p" }
+
+blake3 = { version = "=1.8.7", default-features = false }
+borsh = { version = "=1.8.1", default-features = false, features = ["derive"] }
+bech32 = { version = "=0.12.0", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
+libcrux-ml-dsa = { version = "=0.0.12", default-features = false }
+# A second, independent ML-DSA implementation, used only by a test of swanomaly-crypto (ADR 0134).
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false }
+sha2 = { version = "=0.11.1", default-features = false }
+rand_chacha = { version = "=0.10.0", default-features = false }
+rand_core = { version = "=0.10.1", default-features = false }
+ruint = { version = "=1.21.1", default-features = false }
+thiserror = { version = "2.0.21", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["derive"] }
+subtle = { version = "2.6.1", default-features = false }
+hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
+
+# Node, RPC and networking (§6.17–§6.19, ADR 0014).
+tokio = { version = "1.54.1", default-features = false }
+rocksdb = { version = "0.25.0", default-features = false }
+libp2p = { version = "0.57.1", default-features = false }
+axum = { version = "0.8.9", default-features = false }
+clap = { version = "4.6.9", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+anyhow = "1.0.104"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+futures = "0.3.34"
+tonic = { version = "0.14.9", default-features = false }
+tonic-prost = "0.14.9"
+tonic-prost-build = "0.14.9"
+prost = "0.14.6"
+protox = "0.10.0"
+tokio-stream = { version = "0.1.19", default-features = false }
+
+# Test-only
+proptest = "1.12.0"
+rand = "0.10.4"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+float_arithmetic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+# Consensus safety first (§4): an overflow aborts instead of silently wrapping (ADR 0003).
+overflow-checks = true
+
+[profile.dev]
+overflow-checks = true
+
+[profile.test]
+overflow-checks = true
+
+# The simulator hot path stays fast in debug and test builds (real attempts run in tests).
+[profile.dev.package.table-atm-11-v1]
+opt-level = 3
+
+[profile.dev.package.table-cli-04-v1]
+opt-level = 3
+
+[profile.dev.package.table-phy-06-v1]
+opt-level = 3
+
+[profile.dev.package.table-phy-07-v1]
+
+[profile.dev.package.table-phy-02-v1]
+opt-level = 3
+
+[profile.dev.package.table-cli-05-v1]
+opt-level = 3
+
+[profile.dev.package.table-atm-03-v1]
+opt-level = 3
+
+[profile.dev.package.table-atm-03-v2]
+opt-level = 3
+
+[profile.dev.package.table-swx-03-v1]
+opt-level = 3
+
+[profile.dev.package.table-mth-01-v1]
+opt-level = 3
+
+
+[profile.dev.package.table-mth-04-v1]
+opt-level = 3
+
+[profile.dev.package.table-mth-05-v1]
+opt-level = 3
+
+[profile.dev.package.table-mth-08-v1]
+opt-level = 3
+
+[profile.dev.package.swanomaly-fixmath]
+opt-level = 3
+
+[profile.dev.package.swanomaly-prng]
+opt-level = 3
+
+[profile.dev.package.table-ind-02-v1]
+opt-level = 3
+
+[profile.dev.package.table-swx-04-v1]
+opt-level = 3
+
+[profile.dev.package.table-fin-01-v1]
+opt-level = 3
+
+[profile.dev.package.table-fin-01-v2]
+opt-level = 3
+
+[profile.dev.package.table-phy-12-v1]
+opt-level = 3
+
+[profile.dev.package.table-phy-12-v2]
+opt-level = 3
+
+
+
+
+
+[profile.dev.package.table-swx-01-v1]
+opt-level = 3
+
+[profile.dev.package.table-swx-01-v2]
+opt-level = 3
+
+
+[profile.dev.package.table-atm-04-v1]
+opt-level = 3
+
+[profile.dev.package.table-atm-06-v1]
+opt-level = 3
+
+[profile.dev.package.table-spa-05-v1]
+opt-level = 3
+
+[profile.dev.package.table-tel-01-v1]
+opt-level = 3
+
+[profile.dev.package.table-fin-04-v1]
+opt-level = 3
+
+[profile.dev.package.table-inf-08-v1]
+opt-level = 3
+
+[profile.dev.package.table-tel-06-v1]
+opt-level = 3
+
+[profile.dev.package.table-mat-03-v1]
+opt-level = 3
+
+[profile.dev.package.table-mat-09-v1]
+opt-level = 3
+
+[profile.dev.package.table-alf-03-v1]
+opt-level = 3
+
+[profile.dev.package.table-tel-04-v1]
+opt-level = 3
+
+[profile.dev.package.table-ais-06-v1]
+opt-level = 3
+
+[profile.dev.package.table-ais-03-v1]
+opt-level = 3
+
+[profile.dev.package.table-geo-10-v1]
+opt-level = 3
+
+[profile.dev.package.table-ind-01-v1]
+opt-level = 3
+
+[profile.dev.package.table-agr-03-v1]
+opt-level = 3
+
+[profile.dev.package.table-trn-06-v1]
+opt-level = 3
+
+[profile.dev.package.table-mth-07-v1]
+opt-level = 3
+
+[profile.dev.package.table-mth-10-v1]
+opt-level = 3
+
+[profile.dev.package.table-mth-06-v1]
+opt-level = 3
+
+[profile.dev.package.table-ins-01-v1]
+opt-level = 3
+
+[profile.dev.package.table-ins-02-v1]
+opt-level = 3
+
+[profile.dev.package.table-ais-04-v1]
+opt-level = 3
+
+[profile.dev.package.table-ind-03-v1]
+opt-level = 3
+
+[profile.dev.package.table-ind-06-v1]
+opt-level = 3
+
+[profile.dev.package.table-spa-06-v1]
+opt-level = 3
+
+[profile.dev.package.table-ais-01-v1]
+opt-level = 3
+
+[profile.dev.package.swanomaly-engines]
+opt-level = 3
+
+# Rare-event estimators are validated against exact values in tests (ADR 0067).

@@ -1,0 +1,24 @@
+{
+  "name": "@swanomaly/pairing",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Phone side of rig pairing (§17.4, ADR 0042, ADR 0044): Noise XXpsk3 byte-identical to swanomaly-device-relay, relay envelopes and client, rig messages, key pinning. Audited libraries only (§20.4).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  }
+}

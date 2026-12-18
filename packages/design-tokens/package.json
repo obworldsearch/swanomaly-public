@@ -1,0 +1,22 @@
+{
+  "name": "@swanomaly/design-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "The single token source of the Swanomaly design system (§16.13): Style Dictionary JSON generating CSS variables, the Tailwind v4 theme, JS/TS constants and the React Native theme.",
+  "exports": {
+    "./css/*": "./dist/css/*",
+    "./tailwind.css": "./dist/tailwind/theme.css",
+    "./native": "./dist/native/theme.js",
+    "./native/*": "./dist/native/*",
+    ".": { "types": "./dist/js/tokens.d.ts", "default": "./dist/js/tokens.js" }
+  },
+  "scripts": {
+    "build": "node scripts/check-contrast.mjs && node build.mjs",
+    "test": "node scripts/check-contrast.mjs"
+  },
+  "devDependencies": {
+    "style-dictionary": "5.8.0"
+  }
+}

@@ -1,0 +1,704 @@
+//! Chain selection (§6.9, §6.10, §6.18).
+//!
+//! The node keeps every valid header it has seen with its cumulative work, connects blocks on
+//! top of the tip after the full validity checks of §6.10, and switches to a side branch only
+//! when its cumulative work is strictly greater (ties go to the first seen). A switch disconnects
+//! blocks back to the fork point with their undo records, then validates and connects the
+//! branch; if a branch block is invalid the original chain is restored. Reorganisations deeper
+//! than 720 blocks need operator confirmation (§6.9) and are refused here with an alert.
+
+use std::collections::BTreeMap;
+
+use ruint::aliases::U256;
+
+use swanomaly_consensus::difficulty::work;
+use swanomaly_consensus::lottery::{ticket, ticket_wins_block};
+use swanomaly_primitives::block::{Block, BlockHeader};
+use swanomaly_primitives::hash::Hash;
+use swanomaly_primitives::params::{BEACON_DEPTH, DEEP_REORG_GUARD, HELDOUT_LAG_BLOCKS, MTP_WINDOW};
+use swanomaly_state::genesis::Genesis;
+use swanomaly_state::replay::AttemptReplay;
+use swanomaly_state::train::ModelTrainer;
+use swanomaly_state::transition::{self, Assembled, ChainView, TemplateRequest};
+use swanomaly_state::{BlockError, ChangeSet, StateError, Store};
+
+use crate::db::{ChainDb, ChainStore, DbError};
+
+/// Orphans kept while waiting for their parent.
+const MAX_ORPHANS: usize = 256;
+
+/// Chain failures.
+#[derive(Debug, thiserror::Error)]
+pub enum ChainError {
+    /// The block breaks a consensus rule.
+    #[error("invalid block: {0}")]
+    Invalid(#[from] BlockError),
+    /// The block descends from a block already found invalid.
+    #[error("block descends from an invalid block")]
+    InvalidAncestor,
+    /// Switching would disconnect more than 720 blocks; an operator must confirm (§6.9).
+    #[error("reorganisation of {depth} blocks needs operator confirmation")]
+    DeepReorg {
+        /// Blocks that would be disconnected.
+        depth: u64,
+    },
+    /// No refused reorganisation matches the confirmation.
+    #[error("no pending reorganisation to that block")]
+    NoPendingReorg,
+    /// The database belongs to another genesis.
+    #[error("database genesis differs from the configured genesis")]
+    GenesisMismatch,
+    /// The database is empty and no genesis was provided.
+    #[error("database not initialised; run `swanomaly-node init` first")]
+    NotInitialised,
+    /// Rebuilt state does not match the tip's `state_root`.
+    #[error("stored state does not match the tip state root")]
+    StateMismatch,
+    /// Database failure.
+    #[error("database: {0}")]
+    Db(#[from] DbError),
+    /// State failure.
+    #[error("state: {0}")]
+    State(#[from] StateError),
+}
+
+/// What happened to a submitted block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Accepted {
+    /// Connected on top of the previous tip.
+    Extended {
+        /// New tip.
+        hash: Hash,
+        /// Its height.
+        height: u64,
+    },
+    /// The chain switched to a heavier branch.
+    Reorganised {
+        /// New tip.
+        hash: Hash,
+        /// Its height.
+        height: u64,
+        /// Blocks disconnected from the old chain, newest first.
+        disconnected: Vec<Block>,
+    },
+    /// Stored on a lighter side branch.
+    SideChain {
+        /// Block hash.
+        hash: Hash,
+    },
+    /// Already known.
+    AlreadyKnown,
+    /// Parent unknown; kept until it arrives.
+    Orphan {
+        /// The missing parent.
+        parent: Hash,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct Meta {
+    header: BlockHeader,
+    total_work: U256,
+    invalid: bool,
+}
+
+/// The node's view of the chain: database, state at the tip and the header tree.
+pub struct Chain<S: ChainStore = ChainDb> {
+    db: S,
+    store: Store,
+    network_id: u32,
+    genesis_hash: Hash,
+    metas: BTreeMap<Hash, Meta>,
+    /// Best chain: hash by height.
+    best: Vec<Hash>,
+    orphans: BTreeMap<Hash, Vec<Block>>,
+    orphan_count: usize,
+    /// A heavier branch refused by the 720-block guard, waiting for the operator (§6.9).
+    pending_reorg: Option<(Hash, u64)>,
+    /// Deepest reorganisation accepted without the operator (policy, A.3; 720 by default).
+    reorg_guard: u64,
+    /// Replays the winning attempt of every block and every paid share (ADR 0139).
+    replay: std::sync::Arc<dyn AttemptReplay>,
+    /// Trains the model of the drawn table in every block (ADR 0142).
+    trainer: std::sync::Arc<dyn ModelTrainer>,
+    /// First height at which the stall relief applies (ADR 0151); `STALL_RELIEF_ACTIVATION_HEIGHT` unless a test changes it.
+    stall_relief_from: u64,
+    /// ASERT half-life of the network, in seconds (ADR 0153).
+    asert_half_life: i64,
+    /// First height at which the unlocked vesting founder coins move to `DEV_FUND` (ADR 0158).
+    founder_release_from: u64,
+}
+
+/// The ASERT half-life (seconds) and the first height of the stall relief of the network with this chain id (ADR 0151, ADR 0153): 1,200 s and
+/// height 1 on the mainnet, 3,600 s and height 1,618 on the testnet and the devnet; an unknown chain id reads the testnet's.
+#[must_use]
+pub fn network_difficulty_rules(chain_id: u32) -> (i64, u64, u64) {
+    use swanomaly_primitives::address::Network;
+    let network = Network::from_chain_id(chain_id).unwrap_or(Network::Testnet);
+    (network.asert_half_life(), network.stall_relief_from(), network.founder_release_from())
+}
+
+/// The state at start-up (ADR 0031): over the persisted tree when the database has one whose
+/// root is the tip's `state_root`; otherwise the tree is built from the values once and written,
+/// so the next start reads it from disk.
+fn load_store<S: ChainStore>(db: &mut S, state_root: &Hash) -> Result<Store, ChainError> {
+    if let Some((backing, version)) = db.tree()? {
+        if let Ok(store) = Store::from_persisted(db.state()?, backing, version, state_root) {
+            return Ok(store);
+        }
+        tracing::warn!("persisted state tree does not match the tip; rebuilding it");
+    }
+    let mut store = Store::from_values(db.state()?)?;
+    if store.root() != *state_root {
+        return Err(ChainError::StateMismatch);
+    }
+    if let Some(update) = store.last_update() {
+        db.write_tree(update)?;
+        if let Some((backing, _)) = db.tree()? {
+            store.attach(backing);
+        }
+    }
+    Ok(store)
+}
+
+/// The engines a chain replays with: the reference simulators, or the stand-in of the unit tests.
+fn default_replay() -> std::sync::Arc<dyn AttemptReplay> {
+    #[cfg(test)]
+    {
+        std::sync::Arc::new(crate::replay::TestReplay)
+    }
+    #[cfg(not(test))]
+    {
+        std::sync::Arc::new(crate::replay::MemoReplay::new(crate::replay::ReferenceReplay))
+    }
+}
+
+/// The trainer a chain uses: the integer model of the eight AI tables, or the stand-in of the unit tests.
+fn default_trainer() -> std::sync::Arc<dyn ModelTrainer> {
+    #[cfg(test)]
+    {
+        std::sync::Arc::new(swanomaly_state::train::StandInTrainer)
+    }
+    #[cfg(not(test))]
+    {
+        std::sync::Arc::new(crate::train::MemoTrainer::new(crate::train::ReferenceTrainer))
+    }
+}
+
+impl<S: ChainStore> Chain<S> {
+    /// Opens the chain. An empty database is initialised from `genesis`; a populated one must
+    /// match it when given.
+    pub fn open(mut db: S, genesis: Option<&Genesis>) -> Result<Chain<S>, ChainError> {
+        match (db.genesis()?, genesis) {
+            (None, None) => return Err(ChainError::NotInitialised),
+            (None, Some(g)) => {
+                let changes =
+                    ChangeSet { writes: g.store.entries().map(|(k, v)| (k.clone(), Some(v.clone()))).collect() };
+                db.init_genesis(&g.hash, &g.block, &changes)?;
+            }
+            (Some(stored), Some(g)) if stored != g.hash => return Err(ChainError::GenesisMismatch),
+            _ => {}
+        }
+        let genesis_hash = db.genesis()?.ok_or(ChainError::NotInitialised)?;
+        let tip = db.tip()?.ok_or(ChainError::NotInitialised)?;
+
+        // Header tree with cumulative work, in height order so parents come first.
+        let mut headers = db.headers()?;
+        headers.sort_by_key(|(_, h)| h.height);
+        let mut metas: BTreeMap<Hash, Meta> = BTreeMap::new();
+        for (hash, header) in headers {
+            let parent_work =
+                if header.height == 0 { Some(U256::ZERO) } else { metas.get(&header.prev_hash).map(|m| m.total_work) };
+            if let Some(pw) = parent_work {
+                let total_work = pw.saturating_add(work(header.difficulty_bits));
+                metas.insert(hash, Meta { header, total_work, invalid: false });
+            }
+        }
+        let tip_header = metas.get(&tip).map(|m| m.header.clone()).ok_or(ChainError::NotInitialised)?;
+        let mut best = Vec::with_capacity(usize::try_from(tip_header.height).unwrap_or(0) + 1);
+        let mut cur = tip;
+        loop {
+            best.push(cur);
+            let Some(m) = metas.get(&cur) else { return Err(ChainError::NotInitialised) };
+            if m.header.height == 0 {
+                break;
+            }
+            cur = m.header.prev_hash;
+        }
+        best.reverse();
+
+        let store = load_store(&mut db, &tip_header.state_root)?;
+        let chain_id = tip_header.chain_id;
+        let (asert_half_life, stall_relief_from, founder_release_from) = network_difficulty_rules(chain_id);
+        Ok(Chain {
+            db,
+            store,
+            network_id: chain_id,
+            genesis_hash,
+            metas,
+            best,
+            orphans: BTreeMap::new(),
+            orphan_count: 0,
+            pending_reorg: None,
+            reorg_guard: DEEP_REORG_GUARD,
+            replay: default_replay(),
+            trainer: default_trainer(),
+            stall_relief_from,
+            asert_half_life,
+            founder_release_from,
+        })
+    }
+
+    /// Chain id.
+    #[must_use]
+    pub fn chain_id(&self) -> u32 {
+        self.network_id
+    }
+
+    /// Genesis hash.
+    #[must_use]
+    pub fn genesis_hash(&self) -> Hash {
+        self.genesis_hash
+    }
+
+    /// Tip hash.
+    #[must_use]
+    pub fn tip_hash(&self) -> Hash {
+        self.best.last().copied().unwrap_or(self.genesis_hash)
+    }
+
+    /// Tip header.
+    #[must_use]
+    pub fn tip(&self) -> &BlockHeader {
+        &self.metas[&self.tip_hash()].header
+    }
+
+    /// Tip height.
+    #[must_use]
+    pub fn height(&self) -> u64 {
+        self.tip().height
+    }
+
+    /// Cumulative work of the tip.
+    #[must_use]
+    pub fn tip_work(&self) -> U256 {
+        self.metas[&self.tip_hash()].total_work
+    }
+
+    /// State at the tip.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// The underlying storage (pruning by the embedding program).
+    pub fn storage_mut(&mut self) -> &mut S {
+        &mut self.db
+    }
+
+    /// Drops state-tree versions older than the last `keep` commits (pruned mode, §6.18). Undo
+    /// records still roll back past that point: the tree is then rebuilt from the values.
+    pub fn prune_state(&mut self, keep: u64) {
+        if let Some(v) = self.store.version()
+            && v > keep
+        {
+            self.store.prune(v - keep);
+            if let Err(e) = self.db.prune_tree(v - keep) {
+                tracing::warn!(error = %e, "persisted tree not pruned");
+            }
+        }
+    }
+
+    /// Best-chain hash at a height.
+    #[must_use]
+    pub fn hash_at(&self, height: u64) -> Option<Hash> {
+        usize::try_from(height).ok().and_then(|h| self.best.get(h)).copied()
+    }
+
+    /// A known header.
+    #[must_use]
+    pub fn header(&self, hash: &Hash) -> Option<&BlockHeader> {
+        self.metas.get(hash).map(|m| &m.header)
+    }
+
+    /// Balance of `address` after the best-chain block at `height` (§13.6: the treasury measures
+    /// an account's inflow from it). Read from the undo record of the first later block
+    /// that wrote the account, or from the tip state; `None` above the tip or once the undo
+    /// records needed were pruned (§6.18).
+    pub fn balance_after(
+        &self,
+        address: &swanomaly_primitives::Address,
+        height: u64,
+    ) -> Result<Option<u64>, ChainError> {
+        if height > self.height() {
+            return Ok(None);
+        }
+        let key = swanomaly_state::StateKey::account(address);
+        for h in height + 1..=self.height() {
+            let Some(hash) = self.hash_at(h) else { return Ok(None) };
+            let Some(undo) = self.db.undo(&hash)? else { return Ok(None) };
+            if let Some((_, previous)) = undo.previous.iter().find(|(k, _)| *k == key) {
+                return Ok(Some(match previous {
+                    Some(bytes) => {
+                        borsh::from_slice::<swanomaly_primitives::state::Account>(bytes)
+                            .map_err(|_| DbError::Corrupt("undo account"))?
+                            .balance
+                    }
+                    None => 0,
+                }));
+            }
+        }
+        let account = swanomaly_state::Overlay::new(&self.store).account(address).map_err(ChainError::from)?;
+        Ok(Some(account.balance))
+    }
+
+    /// A stored block.
+    pub fn block(&self, hash: &Hash) -> Result<Option<Block>, ChainError> {
+        Ok(self.db.block(hash)?)
+    }
+
+    /// Ancestor hashes and timestamps of a child of `parent` (beacon and median time past).
+    fn parts(&self, parent: &Hash) -> (Vec<Hash>, Vec<u64>) {
+        let mut hashes = Vec::with_capacity(BEACON_DEPTH);
+        let mut times = Vec::with_capacity(MTP_WINDOW);
+        let mut cur = Some(*parent);
+        while let Some(h) = cur {
+            let Some(m) = self.metas.get(&h) else { break };
+            if hashes.len() < BEACON_DEPTH {
+                hashes.push(h);
+            }
+            times.push(m.header.timestamp);
+            if times.len() >= MTP_WINDOW || m.header.height == 0 {
+                break;
+            }
+            cur = Some(m.header.prev_hash);
+        }
+        (hashes, times)
+    }
+
+    /// Hash of the block 720 below the child of `parent` on the chain that ends at `parent` (the anchor of the held-out seeds, ADR 0142).
+    pub(crate) fn heldout_anchor(&self, parent: &Hash, parent_height: u64) -> Option<Hash> {
+        let lag = HELDOUT_LAG_BLOCKS;
+        let target = (parent_height + 1).checked_sub(lag)?;
+        if self.best.get(usize::try_from(parent_height).ok()?) == Some(parent) {
+            return self.best.get(usize::try_from(target).ok()?).copied();
+        }
+        // A side branch: walk its headers back to the height wanted.
+        let mut cur = *parent;
+        loop {
+            let header = &self.metas.get(&cur)?.header;
+            if header.height == target {
+                return Some(cur);
+            }
+            cur = header.prev_hash;
+        }
+    }
+
+    fn with_view<T>(&self, parent: &Hash, f: impl FnOnce(&ChainView<'_>) -> T) -> Option<T> {
+        let header = &self.metas.get(parent)?.header;
+        let (ancestors, timestamps) = self.parts(parent);
+        let view = ChainView {
+            chain_id: self.network_id,
+            genesis_hash: self.genesis_hash,
+            parent: header,
+            parent_hash: *parent,
+            ancestors: &ancestors,
+            timestamps: &timestamps,
+            heldout_anchor: self.heldout_anchor(parent, header.height),
+            stall_relief_from: self.stall_relief_from,
+            asert_half_life: self.asert_half_life,
+            founder_release_from: self.founder_release_from,
+        };
+        Some(f(&view))
+    }
+
+    /// The ASERT half-life this chain applies, in seconds (ADR 0153: 1,200 on the mainnet, 3,600 on the testnet and the devnet).
+    #[must_use]
+    pub fn asert_half_life(&self) -> i64 {
+        self.asert_half_life
+    }
+
+    /// The first height of the stall relief on this chain (ADR 0151, ADR 0153: 1 on the mainnet).
+    #[must_use]
+    pub fn stall_relief_from(&self) -> u64 {
+        self.stall_relief_from
+    }
+
+    /// Sets the first height of the stall relief (tests and tools only; a node uses the compiled activation height, ADR 0151).
+    pub fn set_stall_relief_from(&mut self, height: u64) {
+        self.stall_relief_from = height;
+    }
+
+    /// Replaces the engines that replay attempts (tests and tools only; the node uses the reference simulators).
+    pub fn set_replay(&mut self, replay: std::sync::Arc<dyn AttemptReplay>) {
+        self.replay = replay;
+    }
+
+    /// Replaces the trainer of the model step (tests and tools only; the node uses the integer model of the AI tables).
+    pub fn set_trainer(&mut self, trainer: std::sync::Arc<dyn ModelTrainer>) {
+        self.trainer = trainer;
+    }
+
+    /// The trainer of the model step.
+    #[must_use]
+    pub fn trainer(&self) -> std::sync::Arc<dyn ModelTrainer> {
+        std::sync::Arc::clone(&self.trainer)
+    }
+
+    /// The engines this chain replays attempts with (shared with the share pool).
+    #[must_use]
+    pub fn replay(&self) -> std::sync::Arc<dyn AttemptReplay> {
+        std::sync::Arc::clone(&self.replay)
+    }
+
+    /// Smallest valid timestamp for the next block: one second above the median time past.
+    #[must_use]
+    pub fn next_min_timestamp(&self) -> u64 {
+        let (_, times) = self.parts(&self.tip_hash());
+        swanomaly_consensus::rules::median_time_past(&times).map_or(0, |m| m + 1)
+    }
+
+    /// Consensus fields of the next block (difficulty, draw) on top of the tip, for a block inside the stall grace.
+    pub fn expected_next(&self) -> Result<transition::Expected, BlockError> {
+        let tip = self.tip_hash();
+        self.with_view(&tip, |v| transition::expected_fields(&self.store, v)).unwrap_or(Err(BlockError::Parent))
+    }
+
+    /// Consensus fields of the next block on top of the tip when its timestamp is `timestamp` (ADR 0151): after a long
+    /// stall the difficulty is lower than [`Chain::expected_next`] says.
+    pub fn expected_next_at(&self, timestamp: u64) -> Result<transition::Expected, BlockError> {
+        let tip = self.tip_hash();
+        self.with_view(&tip, |v| transition::expected_fields_at(&self.store, v, timestamp))
+            .unwrap_or(Err(BlockError::Parent))
+    }
+
+    /// A block template on top of the tip.
+    pub fn template(&self, req: &TemplateRequest) -> Result<Assembled, BlockError> {
+        let tip = self.tip_hash();
+        self.with_view(&tip, |v| transition::assemble(&self.store, v, req, self.replay.as_ref(), self.trainer.as_ref()))
+            .unwrap_or(Err(BlockError::Parent))
+    }
+
+    fn connect_tip(&mut self, hash: Hash, block: &Block, now: u64) -> Result<(), ChainError> {
+        let parent = self.tip_hash();
+        let executed = self
+            .with_view(&parent, |v| {
+                transition::validate_block(&self.store, v, block, now, self.replay.as_ref(), self.trainer.as_ref())
+            })
+            .unwrap_or(Err(BlockError::Parent))?;
+        let changes = executed.changes;
+        let undo = self.store.commit(changes.clone())?;
+        let tree = if self.store.rebuilt() { None } else { self.store.last_update().cloned() };
+        if let Err(e) = self.db.connect_with_tree(&hash, block, &changes, &undo, tree.as_ref()) {
+            self.store.revert(undo)?;
+            return Err(e.into());
+        }
+        // Persisted nodes are read back from disk when needed (ADR 0031).
+        if let Some(v) = self.store.version() {
+            self.store.evict_before(v);
+        }
+        self.best.push(hash);
+        Ok(())
+    }
+
+    /// Operator recovery tool: disconnects the last `blocks` blocks of the best chain, one by one, exactly as a reorganisation
+    /// would. The blocks stay in the database as a side branch. Never called by a running service on its own.
+    pub fn rewind(&mut self, blocks: u32) -> Result<(), ChainError> {
+        for _ in 0..blocks {
+            if self.height() == 0 {
+                break;
+            }
+            self.disconnect_tip()?;
+        }
+        Ok(())
+    }
+
+    fn disconnect_tip(&mut self) -> Result<Block, ChainError> {
+        let hash = self.tip_hash();
+        let header = self.tip().clone();
+        let undo = self.db.undo(&hash)?.ok_or(DbError::Corrupt("undo"))?;
+        let block = self.db.block(&hash)?.ok_or(DbError::Corrupt("bodies"))?;
+        self.store.revert(undo.clone())?;
+        self.db.disconnect(&hash, header.height, &undo, &header.prev_hash)?;
+        if self.store.rebuilt() {
+            // A rollback past the pruned history rebuilt the tree: the persisted one no longer
+            // matches; it is rebuilt and written again at the next start.
+            self.db.invalidate_tree()?;
+        }
+        self.best.pop();
+        Ok(block)
+    }
+
+    fn mark_invalid(&mut self, hash: &Hash) {
+        let mut stack = vec![*hash];
+        while let Some(h) = stack.pop() {
+            if let Some(m) = self.metas.get_mut(&h) {
+                m.invalid = true;
+            }
+            stack.extend(self.metas.iter().filter(|(_, m)| m.header.prev_hash == h && !m.invalid).map(|(k, _)| *k));
+        }
+    }
+
+    /// Submits a block. `now` is the node clock (Unix seconds), used only by the future-time rule.
+    pub fn submit(&mut self, block: Block, now: u64) -> Result<Accepted, ChainError> {
+        let first = self.submit_one(block, now)?;
+        // Connect orphans that were waiting for this block.
+        let mut queue: Vec<Hash> = match &first {
+            Accepted::Extended { hash, .. } | Accepted::Reorganised { hash, .. } | Accepted::SideChain { hash } => {
+                vec![*hash]
+            }
+            _ => Vec::new(),
+        };
+        let mut last = first;
+        while let Some(parent) = queue.pop() {
+            let Some(children) = self.orphans.remove(&parent) else { continue };
+            self.orphan_count = self.orphan_count.saturating_sub(children.len());
+            for child in children {
+                if let Ok(outcome) = self.submit_one(child, now) {
+                    if let Accepted::Extended { hash, .. }
+                    | Accepted::Reorganised { hash, .. }
+                    | Accepted::SideChain { hash } = &outcome
+                    {
+                        queue.push(*hash);
+                    }
+                    if matches!(outcome, Accepted::Extended { .. } | Accepted::Reorganised { .. }) {
+                        last = outcome;
+                    }
+                }
+            }
+        }
+        Ok(last)
+    }
+
+    fn submit_one(&mut self, block: Block, now: u64) -> Result<Accepted, ChainError> {
+        let hash = block.header.hash().map_err(|_| BlockError::Encoding)?;
+        if let Some(m) = self.metas.get(&hash) {
+            return if m.invalid { Err(ChainError::InvalidAncestor) } else { Ok(Accepted::AlreadyKnown) };
+        }
+        let header = &block.header;
+        let Some(parent) = self.metas.get(&header.prev_hash).cloned() else {
+            if self.orphan_count < MAX_ORPHANS {
+                self.orphans.entry(header.prev_hash).or_default().push(block.clone());
+                self.orphan_count += 1;
+            }
+            return Ok(Accepted::Orphan { parent: header.prev_hash });
+        };
+        if parent.invalid {
+            return Err(ChainError::InvalidAncestor);
+        }
+        if header.height != parent.header.height + 1 || header.chain_id != self.network_id {
+            return Err(BlockError::Parent.into());
+        }
+        // Cheap public check before storing anything: the ticket meets the header's own target.
+        let template_hash = header.template().hash().map_err(|_| BlockError::Encoding)?;
+        if !ticket_wins_block(&ticket(&header.trace_digest, &template_hash), header.difficulty_bits, header.rarity_bits)
+        {
+            return Err(BlockError::Ticket.into());
+        }
+        let total_work = parent.total_work.saturating_add(work(header.difficulty_bits));
+
+        if header.prev_hash == self.tip_hash() {
+            self.connect_tip(hash, &block, now)?;
+            let height = block.header.height;
+            self.metas.insert(hash, Meta { header: block.header, total_work, invalid: false });
+            return Ok(Accepted::Extended { hash, height });
+        }
+
+        self.db.put_block(&hash, &block)?;
+        self.metas.insert(hash, Meta { header: block.header.clone(), total_work, invalid: false });
+        if total_work <= self.tip_work() {
+            return Ok(Accepted::SideChain { hash });
+        }
+        self.reorganise(hash, now, false)
+    }
+
+    /// Pruned mode (§6.18): drops bodies and undo data more than `keep` blocks below the tip.
+    pub fn prune_bodies(&mut self, keep: u64) -> Result<(), ChainError> {
+        let h = self.height();
+        if h >= keep {
+            self.db.prune_below(h - keep + 1)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the reorganisation guard (policy value of A.3, 720 blocks by default).
+    pub fn set_reorg_guard(&mut self, blocks: u64) {
+        self.reorg_guard = blocks;
+    }
+
+    /// The heavier branch refused by the 720-block guard, with the blocks it would disconnect.
+    #[must_use]
+    pub fn pending_reorg(&self) -> Option<(Hash, u64)> {
+        self.pending_reorg
+    }
+
+    /// Operator confirmation of a refused deep reorganisation (§6.9): switches to `tip`, which
+    /// must be the pending branch, and validates every block of it as usual.
+    pub fn confirm_reorg(&mut self, tip: &Hash, now: u64) -> Result<Accepted, ChainError> {
+        match self.pending_reorg {
+            Some((pending, _)) if pending == *tip => self.reorganise(*tip, now, true),
+            _ => Err(ChainError::NoPendingReorg),
+        }
+    }
+
+    fn on_best(&self, hash: &Hash, height: u64) -> bool {
+        self.hash_at(height) == Some(*hash)
+    }
+
+    fn reorganise(&mut self, new_tip: Hash, now: u64, confirmed: bool) -> Result<Accepted, ChainError> {
+        let mut branch = Vec::new();
+        let mut cur = new_tip;
+        loop {
+            let m = self.metas.get(&cur).ok_or(DbError::Corrupt("headers"))?;
+            if self.on_best(&cur, m.header.height) {
+                break;
+            }
+            branch.push(cur);
+            cur = m.header.prev_hash;
+        }
+        let fork_height = self.metas[&cur].header.height;
+        let depth = self.height() - fork_height;
+        if depth > self.reorg_guard && !confirmed {
+            tracing::error!(depth, tip = %hex::encode(new_tip), "deep reorganisation refused: operator confirmation required (§6.9)");
+            self.pending_reorg = Some((new_tip, depth));
+            return Err(ChainError::DeepReorg { depth });
+        }
+        if confirmed {
+            tracing::warn!(depth, "deep reorganisation confirmed by the operator");
+        }
+        self.pending_reorg = None;
+
+        let mut disconnected = Vec::new();
+        while self.height() > fork_height {
+            disconnected.push(self.disconnect_tip()?);
+        }
+        for (i, h) in branch.iter().rev().enumerate() {
+            let block = self.db.block(h)?.ok_or(DbError::Corrupt("bodies"))?;
+            if let Err(e) = self.connect_tip(*h, &block, now) {
+                // Restore the original chain, which was valid. A block refused only because it is ahead of the
+                // local clock is not marked invalid: a wrong clock must not make the true chain unreachable until restart.
+                let clock_only = matches!(
+                    &e,
+                    ChainError::Invalid(BlockError::Timestamp(
+                        swanomaly_consensus::error::ConsensusError::TimestampTooFarAhead
+                    ))
+                );
+                if !clock_only {
+                    self.mark_invalid(h);
+                }
+                for _ in 0..i {
+                    self.disconnect_tip()?;
+                }
+                for old in disconnected.iter().rev() {
+                    let old_hash = old.header.hash().map_err(|_| BlockError::Encoding)?;
+                    // These blocks were accepted before: no clock rule applies when putting them back.
+                    self.connect_tip(old_hash, old, u64::MAX)?;
+                }
+                return Err(e);
+            }
+        }
+        let height = self.height();
+        tracing::warn!(depth, height, "chain reorganised");
+        Ok(Accepted::Reorganised { hash: new_tip, height, disconnected })
+    }
+}

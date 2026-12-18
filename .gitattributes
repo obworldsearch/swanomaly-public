@@ -1,0 +1,12 @@
+# Keep LF everywhere: scripts run inside the Linux dev image (ADR 0023).
+* text=auto eol=lf
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.bundle binary
+*.aurpkg binary
+*.snap binary
+*.so binary
+*.dll binary
+*.dylib binary
+*.pdf binary
+*.png binary

@@ -1,0 +1,9 @@
+// PDF export of a report, proxied with the caller's identity (metered by the API).
+import { download } from "@/lib/api";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
+  const { id } = await params;
+  return download(`/v1/reports/${encodeURIComponent(id)}/pdf`);
+}

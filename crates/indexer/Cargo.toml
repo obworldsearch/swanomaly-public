@@ -1,0 +1,29 @@
+[package]
+name = "swanomaly-indexer"
+description = "Indexer (§18.1): follows a node, rolls back on reorganisations, writes the public chain data (§7.2) to Postgres"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "swanomaly-indexer"
+path = "src/main.rs"
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-rpc = { path = "../swanomaly-rpc" }
+borsh.workspace = true
+hex = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+postgres = "0.19.14"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+tonic = { workspace = true, features = ["transport", "channel", "codegen"] }
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

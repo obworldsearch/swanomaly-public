@@ -1,0 +1,23 @@
+[package]
+name = "swanomaly-engines"
+description = "Shared, table-independent simulation engines: marked Poisson events, fibre bundles, network cascades, fixed-step RK4 (ADR 0057)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swanomaly-fixmath.workspace = true
+swanomaly-primitives = { workspace = true, default-features = false }
+swanomaly-prng = { path = "../swanomaly-prng" }
+swanomaly-tsf = { path = "../swanomaly-tsf" }
+
+[dev-dependencies]
+proptest.workspace = true
+hex.workspace = true
+# Bit-exactness test of the generic RK4 against the ATM-11 reference simulator.
+table-atm-11-v1 = { path = "../../tables/atm-11/v1" }
+
+[lints]
+workspace = true

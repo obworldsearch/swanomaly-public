@@ -1,0 +1,13 @@
+[package]
+name = "swanomaly-metrics"
+description = "Prometheus counters, gauges and histograms in integer arithmetic for Swanomaly services (deploy/monitoring)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,195 @@
+/* The cinematic layer of every Swanomaly web surface (§16.6–16.8, ADR 0046): "opening a rare archive
+   at night". Built on the design tokens; textures are CSS data URIs (CSP-safe); every motion has a
+   reduced-motion fade. No glassmorphism, no glows except the aurora pulse of live data. */
+
+/* ---- Type (§16.4) ---------------------------------------------------------------------------- */
+:root {
+  --font-display: var(--font-family-display);
+  --font-ui: var(--font-family-ui);
+  --font-mono: var(--font-family-mono);
+  --ease-enter: var(--motion-easing-enter);
+  --ease-exit: var(--motion-easing-exit);
+}
+body { font-family: var(--font-ui); font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
+.font-display, h1, h2, .display { font-family: var(--font-display); font-optical-sizing: auto; font-variation-settings: "SOFT" 30, "WONK" 0; }
+.caps { text-transform: uppercase; letter-spacing: 0.08em; font-size: 12px; }
+.tabular, td, .ledger { font-variant-numeric: tabular-nums; }
+.engraved { letter-spacing: 0.32em; text-transform: uppercase; font-family: var(--font-display); }
+
+/* ---- Focus (§16.10): visible 2 px signal rings ----------------------------------------------- */
+:where(a, button, input, select, textarea, [tabindex], summary):focus-visible {
+  outline: 2px solid var(--color-signal-500, #FF4A1C);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* ---- Texture and light (§16.6) --------------------------------------------------------------- */
+.grain { position: relative; isolation: isolate; }
+.grain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.03;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 0 0.5  0 0 0 1 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  mix-blend-mode: overlay;
+}
+:root[data-theme="paper"] .grain::after { opacity: 0.05; mix-blend-mode: multiply; }
+
+.vignette { position: relative; }
+.vignette::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(120% 90% at 50% 35%, transparent 45%, color-mix(in srgb, var(--theme-bg) 92%, black) 100%);
+  z-index: 0;
+}
+:root[data-theme="paper"] .vignette::before {
+  background: radial-gradient(120% 90% at 50% 35%, transparent 50%, color-mix(in srgb, var(--color-paper-200) 80%, transparent) 100%);
+}
+
+/* Guilloche divider: interlaced sine lines engraved across the page. */
+.guilloche {
+  height: 22px;
+  border: 0;
+  margin: 48px 0;
+  opacity: 0.45;
+  background-repeat: repeat-x;
+  background-position: center;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='96' height='22' viewBox='0 0 96 22'><g fill='none' stroke='%235B5F6B' stroke-width='0.6'><path d='M0 11 C12 1 36 1 48 11 S84 21 96 11'/><path d='M0 11 C12 21 36 21 48 11 S84 1 96 11'/><path d='M0 11 C16 5 32 5 48 11 S80 17 96 11' opacity='0.6'/><path d='M0 11 C16 17 32 17 48 11 S80 5 96 11' opacity='0.6'/></g></svg>");
+}
+
+/* Hairline rules (§16.5) instead of shadows. */
+.hairline { border-color: var(--theme-hairline); }
+.rule-double { border-top: 1px solid var(--theme-hairline); box-shadow: 0 3px 0 -2px var(--theme-hairline); }
+
+/* ---- Motion (§16.7) ---------------------------------------------------------------------------- */
+/* Starts slightly visible, not at 0: an element at opacity 0 is not "painted" for LCP (§17.8). */
+@keyframes enter-rise { from { opacity: 0.15; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+.enter { animation: enter-rise var(--motion-duration-700) var(--ease-enter) both; }
+.enter-1 { animation-delay: 80ms; }
+.enter-2 { animation-delay: 160ms; }
+.enter-3 { animation-delay: 240ms; }
+.enter-4 { animation-delay: 320ms; }
+
+/* Seal Stamp: the seal drops, squashes, the wax ripples and a gold glint crosses it. */
+@keyframes seal-drop {
+  0% { transform: translateY(-38%) scale(1.18) rotate(-6deg); opacity: 0.15; }
+  45% { transform: translateY(0) scale(1.02) rotate(0); opacity: 1; }
+  58% { transform: scale(1.06, 0.93); }
+  72% { transform: scale(0.98, 1.02); }
+  100% { transform: none; }
+}
+@keyframes wax-ripple {
+  0% { transform: scale(0.82); opacity: 0.55; }
+  100% { transform: scale(1.32); opacity: 0; }
+}
+@keyframes gold-glint {
+  0% { transform: translateX(-130%) rotate(18deg); opacity: 0; }
+  35% { opacity: 0.85; }
+  100% { transform: translateX(130%) rotate(18deg); opacity: 0; }
+}
+.seal-stamp { position: relative; display: grid; place-items: center; }
+.seal-stamp > .seal-face { animation: seal-drop 900ms var(--ease-enter) both; position: relative; overflow: hidden; border-radius: 50%; width: 100%; }
+.seal-stamp > .seal-face::after {
+  content: "";
+  position: absolute;
+  inset: -20% -60%;
+  background: linear-gradient(90deg, transparent 40%, rgb(255 240 200 / 0.55) 50%, transparent 60%);
+  animation: gold-glint 1100ms 620ms var(--ease-enter) both;
+  pointer-events: none;
+}
+.seal-stamp > .seal-ripple {
+  position: absolute;
+  inset: 4%;
+  border-radius: 50%;
+  border: 2px solid var(--color-signal-500);
+  animation: wax-ripple 900ms 380ms var(--ease-exit) both;
+  pointer-events: none;
+}
+
+/* Embossed seal: relief light that slowly circles the seal ("turning under a moving light"). */
+.seal-emboss svg { filter: url(#swanomaly-emboss); }
+@property --light-angle { syntax: "<angle>"; initial-value: 225deg; inherits: true; }
+@keyframes light-orbit { to { --light-angle: 585deg; } }
+.seal-light { position: relative; }
+.seal-light::after {
+  content: "";
+  position: absolute;
+  inset: 12%;
+  border-radius: 50%;
+  pointer-events: none;
+  background: conic-gradient(from var(--light-angle), rgb(255 236 190 / 0.22), transparent 18%, transparent 50%, rgb(0 0 0 / 0.28) 70%, transparent 88%, rgb(255 236 190 / 0.22));
+  mix-blend-mode: soft-light;
+  animation: light-orbit 24s linear infinite;
+}
+
+/* Envelope Fold: the flap folds down and the seal presses on. */
+@keyframes flap-fold { from { transform: rotateX(180deg); } to { transform: rotateX(0); } }
+@keyframes seal-press { 0%, 55% { transform: scale(1.4); opacity: 0; } 80% { transform: scale(0.94); opacity: 1; } 100% { transform: none; } }
+.envelope-fold { perspective: 900px; }
+.envelope-fold .flap { transform-origin: top; animation: flap-fold var(--motion-duration-700) var(--ease-enter) both; }
+.envelope-fold .press { animation: seal-press 1000ms var(--ease-enter) both; }
+
+/* Aurora pulse: the only glow, for live data (§16.6). */
+@keyframes aurora-pulse { 0% { box-shadow: 0 0 0 0 rgb(111 227 200 / 0.55); } 70% { box-shadow: 0 0 0 10px rgb(111 227 200 / 0); } 100% { box-shadow: 0 0 0 0 rgb(111 227 200 / 0); } }
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--color-live, #6fe3c8); animation: aurora-pulse 2.4s var(--ease-exit) infinite; }
+
+/* Constellation drift for decorative star fields. */
+@keyframes drift { from { transform: translate3d(0, 0, 0) rotate(0); } to { transform: translate3d(-2%, 1%, 0) rotate(2deg); } }
+.drift { animation: drift 60s ease-in-out infinite alternate; }
+
+/* The Draw: plates slide by and settle. */
+.draw-wheel { position: relative; overflow: hidden; mask-image: linear-gradient(90deg, transparent, black 18%, black 82%, transparent); }
+.draw-track { display: flex; gap: 12px; will-change: transform; transition: transform 2600ms cubic-bezier(0.12, 0.8, 0.18, 1); }
+.draw-plate { flex: 0 0 96px; width: 96px; min-width: 0; overflow: hidden; height: 120px; border: 1px solid var(--theme-hairline); border-radius: 6px; background: var(--theme-surface); display: grid; place-items: center; text-align: center; }
+.draw-plate .caps { display: block; max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.draw-plate.drawn { border-color: var(--color-signal-500); background: var(--theme-raised); }
+.draw-pointer { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--color-signal-500); opacity: 0.6; }
+
+/* ---- Signature components (§16.8) ---------------------------------------------------------- */
+.envelope {
+  position: relative;
+  border: 1px solid var(--theme-hairline);
+  border-radius: 6px;
+  background:
+    linear-gradient(to bottom right, transparent calc(50% - 0.5px), var(--theme-hairline) 50%, transparent calc(50% + 0.5px)) top left / 50% 48% no-repeat,
+    linear-gradient(to bottom left, transparent calc(50% - 0.5px), var(--theme-hairline) 50%, transparent calc(50% + 0.5px)) top right / 50% 48% no-repeat,
+    var(--theme-surface);
+  transition: transform var(--motion-duration-240) var(--ease-enter), border-color var(--motion-duration-240) var(--ease-enter);
+}
+.envelope:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--color-signal-500) 55%, var(--theme-hairline)); }
+.envelope.is-live { border-color: color-mix(in srgb, var(--color-live, #6fe3c8) 55%, var(--theme-hairline)); }
+
+.envelope-seal { width: 112px; }
+.envelope-seal.lg { width: 160px; }
+
+.wax-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 4px; border: 1px solid var(--theme-hairline); border-radius: 999px; font-size: 12px; line-height: 20px; }
+.wax-chip::before { content: ""; width: 14px; height: 14px; border-radius: 46% 54% 50% 50% / 52% 48% 52% 48%; background: var(--wax, var(--color-signal-700)); box-shadow: inset -2px -2px 0 rgb(0 0 0 / 0.25), inset 1px 1px 0 rgb(255 255 255 / 0.18); }
+.wax-chip.ok { --wax: var(--color-status-success); }
+.wax-chip.warn { --wax: var(--color-status-warning); }
+.wax-chip.bad { --wax: var(--color-status-danger); }
+.wax-chip.live { --wax: var(--color-live, #6fe3c8); }
+
+.ladder { display: flex; flex-direction: column-reverse; gap: 2px; }
+.ladder .rung { position: relative; display: flex; justify-content: space-between; gap: 12px; padding: 6px 12px; border-left: 2px solid var(--theme-hairline); font-size: 12px; color: var(--theme-text-secondary); font-variant-numeric: tabular-nums; }
+.ladder .rung.mark { border-left-color: var(--color-signal-700); }
+.ladder .rung.current { border-left-color: var(--color-signal-500); color: var(--theme-text); background: linear-gradient(90deg, color-mix(in srgb, var(--color-signal-500) 16%, transparent), transparent 70%); }
+
+.icon { width: 20px; height: 20px; stroke: currentColor; stroke-width: 1.5; fill: none; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+.star-field { position: absolute; inset: 0; pointer-events: none; opacity: 0.8; }
+.constellation { position: relative; width: 100%; aspect-ratio: 16 / 9; border: 1px solid var(--theme-hairline); border-radius: 8px; overflow: hidden; background: radial-gradient(80% 80% at 50% 50%, var(--theme-surface), var(--theme-bg)); touch-action: none; }
+.constellation canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.constellation canvas.stars { cursor: grab; }
+
+/* ---- Reduced motion (§16.7): every signature motion becomes a short fade -------------------- */
+@keyframes fade-only { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .enter, .seal-stamp > .seal-face, .envelope-fold .flap, .envelope-fold .press { animation: fade-only var(--motion-duration-180) linear both; transform: none; }
+  .seal-stamp > .seal-face::after, .seal-stamp > .seal-ripple, .seal-light::after, .drift, .live-dot { animation: none; }
+  .draw-track { transition: none; }
+  .envelope { transition: none; }
+}

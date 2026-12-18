@@ -1,0 +1,21 @@
+/* Desktop styles: the shared design tokens (ink, paper and vault themes), the component library, and the layout of the
+   miner screens in desktop.css. Ink is the dark theme, Paper the light one, Vault the dense one of the security screens. */
+@import "tailwindcss";
+@import "@swanomaly/ui/fonts.css";
+@import "@swanomaly/design-tokens/css/base.css";
+@import "@swanomaly/design-tokens/css/theme-ink.css";
+@import "@swanomaly/design-tokens/css/theme-paper.css";
+@import "@swanomaly/design-tokens/css/theme-vault.css";
+@import "@swanomaly/design-tokens/tailwind.css";
+@import "@swanomaly/ui/cinema.css";
+@import "@swanomaly/ui/components.css";
+@import "./desktop.css";
+@source "../../../packages/ui/src";
+
+@custom-variant dark (&:where([data-theme="ink"], [data-theme="ink"] *));
+
+html {
+  background: var(--theme-bg);
+  color: var(--theme-text);
+  font-family: var(--font-ui);
+}

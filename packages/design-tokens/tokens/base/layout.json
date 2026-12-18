@@ -1,0 +1,42 @@
+{
+  "space": {
+    "4": { "$value": "4px", "$type": "dimension" },
+    "8": { "$value": "8px", "$type": "dimension" },
+    "12": { "$value": "12px", "$type": "dimension" },
+    "16": { "$value": "16px", "$type": "dimension" },
+    "24": { "$value": "24px", "$type": "dimension" },
+    "32": { "$value": "32px", "$type": "dimension" },
+    "48": { "$value": "48px", "$type": "dimension" },
+    "64": { "$value": "64px", "$type": "dimension" },
+    "96": { "$value": "96px", "$type": "dimension" },
+    "128": { "$value": "128px", "$type": "dimension" }
+  },
+  "radius": {
+    "sm": { "$value": "4px", "$type": "dimension", "$description": "Engraved, never bubbly" },
+    "md": { "$value": "6px", "$type": "dimension" },
+    "lg": { "$value": "8px", "$type": "dimension" }
+  },
+  "layout": {
+    "columns": { "$value": "12", "$type": "number" },
+    "content-min": { "$value": "1200px", "$type": "dimension" },
+    "content-max": { "$value": "1440px", "$type": "dimension" },
+    "hairline": { "$value": "1px", "$type": "dimension", "$description": "Hairline rules instead of heavy shadows" },
+    "focus-ring": { "$value": "2px", "$type": "dimension", "$description": "Visible signal focus ring" }
+  },
+  "size": {
+    "target-min": { "$value": "24px", "$type": "dimension", "$description": "Smallest pointer target (WCAG 2.2 target size)" },
+    "target-comfort": { "$value": "44px", "$type": "dimension", "$description": "Comfortable touch target" },
+    "measure": { "$value": "68ch", "$type": "dimension", "$description": "Reading line length" }
+  },
+  "z": {
+    "base": { "$value": 0, "$type": "number", "$description": "Content" },
+    "sticky": { "$value": 10, "$type": "number", "$description": "Sticky headers" },
+    "overlay": { "$value": 20, "$type": "number", "$description": "Popovers and menus" },
+    "modal": { "$value": 30, "$type": "number", "$description": "Dialogs and scrims" },
+    "toast": { "$value": 40, "$type": "number", "$description": "Toasts" },
+    "tooltip": { "$value": 50, "$type": "number", "$description": "Tooltips" }
+  },
+  "texture": {
+    "grain-opacity": { "$value": "0.03", "$type": "number", "$description": "SVG film-grain overlay on large surfaces" }
+  }
+}

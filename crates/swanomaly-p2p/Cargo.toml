@@ -1,0 +1,23 @@
+[package]
+name = "swanomaly-p2p"
+description = "libp2p networking: QUIC and TCP+Noise, Kademlia, gossipsub for blocks and transactions, request-response sync (§6.17)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libp2p = { workspace = true, features = ["tokio", "tcp", "quic", "noise", "yamux", "gossipsub", "kad", "identify", "request-response", "cbor", "macros", "ping", "dns"] }
+tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
+futures.workspace = true
+blake3 = { workspace = true, features = ["std"] }
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

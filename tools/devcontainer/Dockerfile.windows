@@ -1,0 +1,19 @@
+# Windows cross-build image: the developer image plus the MinGW-w64 toolchain and the Rust windows-gnu target, so the
+# Linux container can produce the Windows miner (.exe) and the engine libraries (.dll) of a table package (B.8 layout:
+# windows-x86_64.dll, windows-x86_64-avx2.dll). Everything is free software from Debian and rustup. The result is
+# tested on a real Windows machine; nothing here signs or uploads anything.
+# Version 2 adds what the Windows installer of the desktop app needs (tools/windows-release-cross.sh): Debian's NSIS
+# (makensis, the Tauri bundler writes the per-user setup .exe with it), the LLVM tools (lld, llvm-rc, llvm-objdump), and
+# zip/unzip for the miner download. Version 1 stays as it was for the scripts that name it.
+#
+#   docker build -t swanomaly-dev-win:2 -f tools/devcontainer/Dockerfile.windows tools/devcontainer
+FROM swanomaly-dev:11
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
+      nsis lld llvm zip unzip \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add x86_64-pc-windows-gnu
+ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+    CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
+    CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++ \
+    AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar

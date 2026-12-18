@@ -1,0 +1,92 @@
+/* Enterprise portal styles: Tailwind v4 fed by the design tokens (§17.7). Parchment (paper) is
+   the default theme here, Ink is available (§17.5); no one-off colours, fonts or spacing. */
+@import "tailwindcss";
+@import "@swanomaly/ui/fonts.css";
+@import "@swanomaly/design-tokens/css/base.css";
+@import "@swanomaly/design-tokens/css/theme-ink.css";
+@import "@swanomaly/design-tokens/css/theme-paper.css";
+@import "@swanomaly/design-tokens/tailwind.css";
+@import "@swanomaly/ui/cinema.css";
+@source "../../../packages/ui/src";
+
+@custom-variant dark (&:where([data-theme="ink"], [data-theme="ink"] *));
+
+html {
+  background: var(--theme-bg);
+  color: var(--theme-text);
+  font-family: var(--font-ui);
+}
+
+/* Ledger tables (§16.8): ruled lines, tabular figures. */
+.ledger {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.ledger th {
+  font-family: var(--font-display);
+  font-weight: 500;
+  text-align: left;
+  color: var(--theme-text-secondary);
+  border-bottom: 1px solid var(--theme-hairline);
+  padding: 8px 12px;
+}
+.ledger td {
+  border-bottom: 1px solid var(--theme-hairline);
+  padding: 8px 12px;
+  vertical-align: top;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.field input,
+.field select,
+.field textarea {
+  border: 1px solid var(--theme-hairline);
+  background: var(--theme-bg);
+  color: var(--theme-text);
+  border-radius: 2px;
+  padding: 4px 8px;
+}
+.field input:focus,
+.field select:focus,
+.field textarea:focus {
+  outline: 2px solid var(--theme-accent);
+  outline-offset: 1px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--theme-accent);
+  color: var(--theme-accent);
+  border-radius: 2px;
+  padding: 4px 12px;
+  background: transparent;
+  cursor: pointer;
+}
+.button:hover {
+  background: var(--theme-surface);
+}
+
+.timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+}
+.timeline li {
+  border: 1px solid var(--theme-hairline);
+  border-radius: 2px;
+  padding: 4px 8px;
+  color: var(--theme-text-secondary);
+}
+.timeline li[data-done="true"] {
+  border-color: var(--theme-accent);
+  color: var(--theme-text);
+}

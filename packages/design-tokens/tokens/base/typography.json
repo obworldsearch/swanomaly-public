@@ -1,0 +1,43 @@
+{
+  "font": {
+    "family": {
+      "display": { "$value": "'Space Grotesk Variable', 'Space Grotesk', system-ui, sans-serif", "$type": "fontFamily", "$description": "Headlines, large numbers, seal inscriptions (variable, optical sizes). Self-hosted, SIL OFL" },
+      "ui": { "$value": "'Inter Variable', 'Inter', system-ui, sans-serif", "$type": "fontFamily", "$description": "All interface text (variable). Self-hosted, SIL OFL" },
+      "mono": { "$value": "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace", "$type": "fontFamily", "$description": "Hashes, addresses and code. Self-hosted, SIL OFL" }
+    },
+    "size": {
+      "12": { "$value": "12px", "$type": "dimension" },
+      "14": { "$value": "14px", "$type": "dimension" },
+      "16": { "$value": "16px", "$type": "dimension", "$description": "Body" },
+      "18": { "$value": "18px", "$type": "dimension" },
+      "22": { "$value": "22px", "$type": "dimension" },
+      "28": { "$value": "28px", "$type": "dimension" },
+      "36": { "$value": "36px", "$type": "dimension" },
+      "48": { "$value": "48px", "$type": "dimension" },
+      "64": { "$value": "64px", "$type": "dimension" },
+      "88": { "$value": "88px", "$type": "dimension" }
+    },
+    "fluid": {
+      "display": { "$value": "clamp(2.75rem, 1.6rem + 5.2vw, 5.5rem)", "$type": "dimension", "$description": "Hero headline, 44 to 88 px, Space Grotesk, tracking display" },
+      "headline": { "$value": "clamp(2rem, 1.4rem + 2.6vw, 3.5rem)", "$type": "dimension", "$description": "Section headline, 32 to 56 px" },
+      "title": { "$value": "clamp(1.375rem, 1.2rem + 0.9vw, 1.75rem)", "$type": "dimension", "$description": "Card and page title, 22 to 28 px" },
+      "data-xl": { "$value": "clamp(2.25rem, 1.6rem + 2.4vw, 4rem)", "$type": "dimension", "$description": "Headline figure of a stat tile or hero counter, 36 to 64 px, tabular" },
+      "data": { "$value": "clamp(1.5rem, 1.25rem + 1vw, 2.25rem)", "$type": "dimension", "$description": "Secondary figure, 24 to 36 px, tabular" }
+    },
+    "line-height": {
+      "body": { "$value": "1.6", "$type": "number" },
+      "tight": { "$value": "1.15", "$type": "number", "$description": "Display headlines" },
+      "snug": { "$value": "1.3", "$type": "number", "$description": "Titles and figures" },
+      "measure": { "$value": "1.7", "$type": "number", "$description": "Long reading text, 60 to 70 characters per line" }
+    },
+    "letter-spacing": {
+      "tight": { "$value": "-0.02em", "$type": "dimension", "$description": "Headlines and figures" },
+      "display": { "$value": "-0.035em", "$type": "dimension", "$description": "Hero display size" },
+      "caps": { "$value": "0.08em", "$type": "dimension", "$description": "Capital labels get +8% letter spacing" },
+      "wordmark": { "$value": "0.32em", "$type": "dimension", "$description": "Letter-spaced serif capitals of the SWANOMALY wordmark" }
+    },
+    "feature": {
+      "tabular": { "$value": "'tnum' 1, 'lnum' 1", "$type": "string", "$description": "Tables and numbers use tabular figures" }
+    }
+  }
+}

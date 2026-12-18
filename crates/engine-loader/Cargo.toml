@@ -1,0 +1,31 @@
+[package]
+name = "engine-loader"
+description = "Loads table engine libraries behind the C ABI v1 as safe engines (Appendix B.8)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine-abi = { path = "../engine-abi" }
+engine-cuda-driver = { path = "../engine-cuda-driver" }
+swanomaly-tsf = { path = "../swanomaly-tsf" }
+libloading = "0.8.9"
+thiserror.workspace = true
+
+# Crossing the C boundary needs unsafe: allowed here only, every block documented (ADR 0021).
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+float_arithmetic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"

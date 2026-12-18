@@ -1,0 +1,38 @@
+[package]
+name = "engine-swx-01-v1"
+description = "SWX-01 engine library behind the C ABI v1 (Appendix B.8), built with engine-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The CUDA backend (crates/engine-cuda): device indices 1 and above are CUDA devices. The device-only fat binary is embedded and loaded through the NVIDIA
+# driver at run time (no CUDA toolkit to build or run). Needs SWN_CUDA_DIR at build time (tools/build-cuda-fatbins.sh).
+cuda = ["engine-export/cuda"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+engine-abi = { path = "../../../../crates/engine-abi" }
+engine-export = { path = "../../../../crates/engine-export" }
+swanomaly-tsf = { path = "../../../../crates/swanomaly-tsf" }
+table-swx-01-v1 = { path = ".." }
+
+# The C ABI needs raw pointers (in engine-export, and the exported symbols here): unsafe is allowed in this crate only (ADR 0021).
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+float_arithmetic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"

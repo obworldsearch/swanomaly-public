@@ -1,0 +1,60 @@
+# PHY-12 v2 manifest (Appendix B.7). RESTRICTED: only [table] and [public] go into the
+# distributed package as manifest.public.toml (§9.12).
+
+[table]
+id = 23012                     # PHY-12
+code = "PHY-12"
+version = 2
+family = "PHY"
+sigil = 12
+cost_class = "S"               # catalogue S; measured cost in README
+safety_class = "P"             # toy Poisson spectrum fitted to CC0 open data, no physics claim
+
+[public]
+name = "Dimuon bump search"
+validation = ["CA"]
+base_weight = 100
+alpha = 0.75
+cal_min_bits = 8.0
+cal_max_bits = 20.0
+
+[budgets]
+cycles_max = 20_000_000
+memory_max_mib = 16
+checkpoints = 64
+descriptor_len = 6
+
+[measurement]
+# Master brief §2 check 2, measured 2026-12-14 on the development machine (AMD Ryzen AI 9 HX 475, 24 threads, Linux container
+# on Windows 11): `swanomaly-conformance table PHY-12 cycles` (calibration seeds, release build, one thread), host load about 2 of 24 threads
+# (rounds 2 and 3 of three, averaged; round 1 ran while another job was ending and is not used). Wall time x the nominal clock
+# of 1,996 MHz that /proc/cpuinfo reports, the convention of the other manifests: not a count of hardware cycles, and the
+# figure moves by tens of percent from one session to the next on this laptop. Record: docs/analysis/tables-mainnet-readiness-2026-12.md.
+method = "wall time x nominal clock, one thread"
+attempts = 1000
+mean_us = 697
+p95_us = 891
+clock_mhz = 1996
+cycles_mean = 1_391_212
+cycles_p95 = 1_778_436
+measured_class = "S"        # S <= 2e7, M <= 1e8 cycles (master brief §2 check 5)
+catalogue_class = "S"
+work_offset_bits = 2.875      # round16(log2(1e7 / cycles_mean)), ADR 0118; a proposal, the genesis file still carries 0
+
+[private]
+tdd = "docs/tdd/PHY-12-v2.md"  # v2, founder word of 2026-12-02 (selection rule docs/tdd/PHY-12-v2-selection-rule-2026-12-02.md)
+calibration_hash = ""
+descriptor_schema = "descriptor.toml"
+
+[robustness]
+# TDD §7.1 (ADR 0048): noise-driven (independent Poisson counts, nothing deterministic to perturb).
+dynamics = "noise-driven"
+variants = 8
+persistence = 6
+perturbation = "Shift of every word behind substream 1 by eps * v (v from substream 16 + j), modulo 1"
+
+[review]
+srb_record = ""
+domain_reviewer = ""
+safety_reviewer = ""
+founder_delegate = ""

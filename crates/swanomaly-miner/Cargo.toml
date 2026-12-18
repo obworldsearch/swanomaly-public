@@ -1,0 +1,50 @@
+[package]
+name = "swanomaly-miner"
+description = "Command-line Swanomaly Miner (§12.1): Swanomaly Work Protocol client, CPU/GPU engines, shares and blocks sent in the clear"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "swanomaly-miner"
+path = "src/main.rs"
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-crypto.workspace = true
+swanomaly-rpc = { path = "../swanomaly-rpc" }
+miner-core = { path = "../miner-core" }
+swanomaly-pkg = { path = "../swanomaly-pkg" }
+swanomaly-consensus.workspace = true
+swanomaly-tsf = { path = "../swanomaly-tsf" }
+engine-abi = { path = "../engine-abi" }
+engine-loader = { path = "../engine-loader" }
+thiserror.workspace = true
+blake3 = { workspace = true, features = ["std"] }
+# TLS through the operating system trust store: no bundled root-certificate data (§22.3 licences).
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring"] }
+rustls-native-certs = "0.8.5"
+borsh.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+toml = "1.2.2"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tonic = { workspace = true, features = ["transport", "channel", "codegen", "tls-ring", "tls-native-roots"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+hex = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+bech32.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["server", "router"] }
+futures.workspace = true
+swanomaly-mined-train = { path = "../swanomaly-mined-train" }
+
+[lints]
+workspace = true

@@ -1,0 +1,28 @@
+[package]
+name = "swanomaly-pkg"
+description = "Table packages: canonical tar + zstd archives, BLAKE3SUMS, release signatures (§9.12, B.8)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "swanomaly-pkg"
+path = "src/main.rs"
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-crypto.workspace = true
+blake3 = { workspace = true, features = ["std"] }
+tar = { version = "0.4.46", default-features = false }
+zstd = { version = "0.14.4", default-features = false }
+toml = "1.2.2"
+serde.workspace = true
+hex = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

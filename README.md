@@ -1,7 +1,7 @@
 # Swanomaly
 
-Swanomaly is a proof-of-work chain whose work is useful: miners run verified computations, and every
-attempt can be re-checked by anyone. The public testnet is live.
+Swanomaly is a proof-of-work chain whose work is useful: miners run verified scientific simulations, and every
+winning attempt is public and can be replayed by anyone. Coin: SWNM, 20,000,000 maximum.
 
 | | |
 | --- | --- |
@@ -12,44 +12,29 @@ attempt can be re-checked by anyone. The public testnet is live.
 
 ## What this repository contains
 
-This repository publishes a first, small part of the project:
+- `crates/`: the node, the miner, the consensus rules, the state and genesis, the networking, the wallet core, the public API and the indexer.
+- `tables/`: the simulators of the mining tables, their engines (CPU and CUDA sources) and their golden test vectors.
+- `packages/`, `apps/`: the TypeScript SDK and wallet libraries, and the desktop, mobile, web, explorer and wallet applications.
+- `spec-exec/`, `tla/`, `ml/`: the executable specification checks, the TLA+ models and the analysis code.
 
-- `packages/sdk`: a typed client of the public API (types generated from `api/openapi.json`).
-- `packages/seal`: the deterministic "wax seal" drawn from a block hash.
-- `api/openapi.json`: the description of the public API.
+Design documents and operations material are not part of this repository.
 
-Both packages are licensed under the Apache License 2.0 (see `LICENSE`). The node, the miner and the
-rest of the project are not part of this repository.
+Some table READMEs and manifests mention the table conformance and calibration tools and the design documents they follow. Those are not part of this repository; the table sources, their golden vectors and the signed package hashes are.
 
-## Downloads and how to verify them
+## Build and test
 
-The Windows installer and the miner archive are attached to the releases of this repository, with a
-`SHA256SUMS` file. Check a download before running it:
-
-```powershell
-(Get-FileHash .\swanomaly-miner-0.1.0-windows-x64.zip -Algorithm SHA256).Hash
+```
+cargo build --release
+cargo test --workspace
 ```
 
-The hash must match the one in `SHA256SUMS`. The table packages that miners download are signed; the
-release public key is published with each release and in the miner's configuration.
+The Rust toolchain is pinned in `rust-toolchain.toml`. The TypeScript packages use pnpm (`pnpm install`, then `pnpm -r test`).
 
-## Using the SDK
+## Verify what you download
 
-```ts
-import { createClient } from "./packages/sdk/src/index.ts";
+Releases carry a `SHA256SUMS` file and the table packages are signed; the release public key is published with each release and in the
+miner's configuration. Check a download against `SHA256SUMS` before you run it.
 
-const api = createClient({ baseUrl: "https://api.swanomaly.org" });
-console.log(await api.status());
-```
+## License
 
-Type check and tests (Node.js 22 or later, pnpm):
-
-```sh
-pnpm install
-pnpm -r run typecheck
-pnpm -r run test
-```
-
-## Status
-
-This is a test network. Coins on the testnet have no value. Expect resets while the network is young.
+Apache License 2.0 (see `LICENSE`). Swanomaly is not endorsed by CERN or any other institution.

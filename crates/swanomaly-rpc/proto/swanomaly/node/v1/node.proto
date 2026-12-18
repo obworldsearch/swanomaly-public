@@ -1,0 +1,256 @@
+// gRPC interface of the Swanomaly node (spec §6.19, ADR 0018). The same methods as JSON-RPC.
+// Binary consensus structures travel as their Borsh encoding (`raw` fields, Appendix B);
+// amounts are cygnets; addresses are Bech32m strings with the network prefix.
+syntax = "proto3";
+
+package swanomaly.node.v1;
+
+service Node {
+  rpc GetBlock(BlockRequest) returns (BlockReply);
+  rpc GetHeader(BlockRequest) returns (HeaderReply);
+  rpc GetAccount(AccountRequest) returns (AccountReply);
+  // Balance after a past block (Discovery Pool inflow for the bonus cap, §13.6); NOT_FOUND once
+  // the node no longer keeps the undo records needed.
+  rpc GetBalanceAt(BalanceAtRequest) returns (BalanceAtReply);
+  rpc SendTransaction(RawRequest) returns (TransactionReply);
+  rpc GetTemplate(TemplateRequest) returns (TemplateReply);
+  // Swanomaly Work Protocol subscribe_work (§12.2): a template now, then a fresh one on every new
+  // tip and at least every 30 s (new transactions, timestamp).
+  rpc SubscribeWork(TemplateRequest) returns (stream TemplateReply);
+  rpc SubmitBlock(RawRequest) returns (SubmitReply);
+  // A share of the round of the tip: borsh(ShareLeaf). The node replays it and gossips it (ADR 0139).
+  rpc SubmitShare(RawRequest) returns (SubmitReply);
+  rpc GetTableRegistry(Empty) returns (RegistryReply);
+  rpc GetDifficulty(Empty) returns (DifficultyReply);
+  rpc GetDraw(Empty) returns (DrawReply);
+  rpc GetNetworkInfo(Empty) returns (NetworkInfoReply);
+  rpc SubscribeTips(Empty) returns (stream Tip);
+  // Supply figures of the tip state (ADR 0087, ADR 0106); the same as JSON-RPC get_tokenomics.
+  rpc GetSupply(Empty) returns (SupplyReply);
+  // The AI model of every table that has one, with its held-out window (ADR 0142); the same figures as JSON-RPC get_model, without the weights.
+  rpc GetModels(Empty) returns (ModelsReply);
+}
+
+// Pool-only service (docs/POOL-OPERATORS.md): served by swanomaly-pool next to the miner-facing subset of `Node`, never by a node.
+// Every call of a pool worker carries the metadata `x-swanomaly-worker: <payout address>`.
+service Pool {
+  // A pool share: borsh(ShareLeaf) of the pool round whose ticket meets the pool threshold, which is `pool_share_bits` easier than the
+  // network share threshold. The pool replays it; one that also meets the network threshold is forwarded to the node.
+  // Status: `pool_share` (counted), `kept` (counted and kept by the node), `already_known`, `stale`.
+  rpc SubmitPoolShare(RawRequest) returns (SubmitReply);
+  // The terms of the pool, so a worker can check its settings against them.
+  rpc GetPoolInfo(Empty) returns (PoolInfoReply);
+}
+
+message PoolInfoReply {
+  string pool_address = 1;    // the address every template of the pool pays
+  uint32 pool_share_bits = 2; // pool shares are 2^bits times more frequent than network shares
+  uint32 fee_bps = 3;         // pool fee, basis points (at most 1000)
+  uint64 min_payout = 4;      // smallest payout, cygnets
+  string scheme = 5;          // accounting scheme name
+}
+
+// Admin methods need the metadata `authorization: Bearer <token>` (the node's admin token).
+service Admin {
+  rpc PendingReorg(Empty) returns (PendingReorgReply);
+  rpc ConfirmReorg(ConfirmReorgRequest) returns (SubmitReply);
+}
+
+message Empty {}
+
+// Neither field selects the tip.
+message BlockRequest {
+  oneof selector {
+    bytes hash = 1;
+    uint64 height = 2;
+  }
+}
+
+message Header {
+  uint32 version = 1;
+  uint32 chain_id = 2;
+  uint64 height = 3;
+  bytes prev_hash = 4;
+  uint64 timestamp = 5;
+  uint32 table_id = 6;
+  uint32 table_version = 7;
+  int64 difficulty_bits = 8;
+  int64 rarity_bits = 9;
+  uint32 flags = 10;
+  bytes tx_root = 11;
+  bytes share_root = 12;
+  bytes state_root = 13;
+  string miner = 14;
+  bytes trace_digest = 15;
+  bytes nonce = 16;
+}
+
+message BlockReply {
+  bytes hash = 1;
+  Header header = 2;
+  uint32 transaction_count = 3;
+  uint32 share_payouts = 4;
+  bytes raw = 5;  // borsh(Block)
+}
+
+message HeaderReply {
+  bytes hash = 1;
+  Header header = 2;
+  bytes raw = 3;  // borsh(BlockHeader)
+}
+
+message AccountRequest { string address = 1; }
+
+message AccountReply {
+  string address = 1;
+  uint64 balance = 2;
+  uint64 spendable = 3;
+  uint64 nonce = 4;
+  bool multisig = 5;
+  bool vesting = 6;
+  bytes multisig_policy = 7;  // borsh(MultisigPolicy) when multisig, else empty
+}
+
+message BalanceAtRequest {
+  string address = 1;
+  uint64 height = 2;
+}
+
+message BalanceAtReply { uint64 balance = 1; }
+
+message RawRequest { bytes raw = 1; }
+
+message TransactionReply { bytes id = 1; }
+
+message TemplateRequest { string miner = 1; }
+
+message TemplateReply {
+  uint64 height = 1;
+  uint32 table_id = 2;
+  uint32 table_version = 3;
+  int64 difficulty_bits = 4;
+  int64 rarity_bits = 5;
+  int64 hash_bits = 6;
+  bytes template_hash = 8;
+  bytes template = 9;                // borsh(Template)
+  bytes transactions = 10;           // borsh(Vec<SignedTransaction>)
+  bytes share_payouts = 12;          // borsh(Vec<ShareLeaf>)
+}
+
+message SubmitReply {
+  bytes hash = 1;
+  string status = 2;  // extended, reorganised, side_chain, already_known, orphan
+}
+
+message Table {
+  uint32 table_id = 1;
+  string code = 2;
+  string name = 3;
+  string family = 4;
+  uint32 version = 5;
+  string status = 6;
+  string cost_class = 7;
+  uint32 base_weight = 8;
+  uint64 sponsored_weight = 9;
+  uint32 alpha_q16 = 11;
+  int64 cal_min = 12;
+  int64 cal_max = 13;
+  int64 c_t = 14;
+  uint32 sigil = 15;
+  bytes manifest_hash = 16;
+  bytes package_hash = 17;
+  bytes calibration_commitment = 18;
+  uint64 activation_height = 20;
+  int64 u_t = 21;          // self-correcting work term, bit units (ADR 0118)
+  int64 work_offset = 22;  // static work offset, bit units (ADR 0118)
+}
+
+message RegistryReply { repeated Table tables = 1; }
+
+message DifficultyReply {
+  uint64 height = 1;
+  uint32 table_id = 2;
+  int64 difficulty_bits = 3;
+  int64 rarity_bits = 4;
+  int64 hash_bits = 5;
+  bool calibration_extension_alert = 6;
+}
+
+message DrawReply {
+  uint64 height = 1;
+  uint32 table_id = 2;
+  uint64 total_weight = 4;
+  uint32 active_tables = 5;
+}
+
+message NetworkInfoReply {
+  uint32 chain_id = 1;
+  string network = 2;
+  bytes genesis_hash = 3;
+  uint64 height = 4;
+  bytes tip = 5;
+  uint32 peers = 6;
+  uint32 mempool_transactions = 7;
+  uint64 mempool_bytes = 8;
+  uint32 protocol_version = 9;
+}
+
+// Amounts in cygnets.
+message SupplyReply {
+  uint64 height = 1;
+  uint64 max_supply = 2;
+  uint64 mining_ceiling = 3;
+  uint64 mined_supply = 4;
+  uint64 created_supply = 5;
+  uint64 total_supply = 6;
+  uint64 circulating_supply = 7;
+  uint64 burned = 8;
+  uint64 founder_vesting_locked = 9;
+  uint64 testnet_vesting_locked = 10;
+  uint64 loyalty_locked = 11;
+  uint64 sponsorship_pool = 13;
+  // Fields 12 (discovery_pool) and 14 (bounty_escrow) were removed by ADR 0143: reserved, do not reuse.
+  reserved 12, 14;
+  uint64 round_pool = 15;
+  uint64 operations_balance = 16;
+}
+
+message Tip {
+  uint64 height = 1;
+  bytes hash = 2;
+}
+
+message PendingReorgReply {
+  bool pending = 1;
+  bytes tip = 2;
+  uint64 depth = 3;
+}
+
+message ConfirmReorgRequest { bytes tip = 1; }
+
+// One held-out window of a model (ADR 0142). The sums are exact integers in Q32 squared-error units (decimal strings, they can exceed 64 bits).
+message HeldoutWindow {
+  uint64 window = 1;
+  uint64 first_version = 2;
+  string score_num = 3;    // the model's summed squared error
+  string baseline_num = 4; // the constant baseline's summed squared error
+  uint64 n = 5;            // held-out runs scored
+  uint64 model_version = 6; // frozen windows only: the model version at the close
+}
+
+message ModelInfo {
+  uint32 table_id = 1;
+  uint32 task_version = 2;
+  uint64 version = 3;      // training steps applied so far
+  uint32 k = 4;            // training runs per block
+  uint32 h = 5;            // held-out runs per block
+  string model_hash = 6;   // hex
+  HeldoutWindow open_window = 7;   // absent when no run was scored yet
+  HeldoutWindow last_frozen = 8;   // absent before the first window closes
+}
+
+message ModelsReply {
+  uint64 height = 1;
+  uint64 training_start_height = 2;
+  repeated ModelInfo models = 3;
+}

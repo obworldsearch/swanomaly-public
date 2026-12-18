@@ -1,6 +1,15 @@
 {
-  "name": "swanomaly-public",
+  "name": "swanomaly",
   "private": true,
-  "description": "Public packages of the Swanomaly project",
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.21.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "lint": "turbo run lint"
+  },
+  "devDependencies": {
+    "turbo": "2.11.13"
+  }
 }

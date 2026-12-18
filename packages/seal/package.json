@@ -1,10 +1,10 @@
 {
   "name": "@swanomaly/seal",
   "version": "0.1.0",
-  "private": false,
+  "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "description": "The Generative Wax Seal: one deterministic generator from the block hash, an SVG renderer; WebGL and Skia renderers draw the same parameters.",
+  "description": "The Generative Wax Seal (§16.8, ADR 0040): one deterministic generator from the block hash, an SVG renderer; WebGL and Skia renderers draw the same parameters.",
   "exports": {
     ".": "./src/index.ts"
   },

@@ -1,0 +1,36 @@
+[package]
+name = "swanomaly-device-relay"
+description = "Device relay (§17.4, §18.1): end-to-end encrypted mailboxes between rigs and phones (Noise XXpsk3), watched-address push notifications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "swanomaly-device-relay"
+path = "src/main.rs"
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-crypto = { path = "../swanomaly-crypto" }
+swanomaly-rpc = { path = "../swanomaly-rpc" }
+axum = { workspace = true, features = ["http1", "tokio", "json", "ws"] }
+borsh.workspace = true
+hex = { workspace = true, features = ["std"] }
+rand.workspace = true
+redis = { version = "1.8.3", default-features = false, features = ["aio", "tokio-comp"] }
+serde.workspace = true
+serde_json.workspace = true
+snow = "0.10.0"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio-tungstenite = "0.29.0"
+futures.workspace = true
+ureq = { version = "3.5.2", default-features = false }
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

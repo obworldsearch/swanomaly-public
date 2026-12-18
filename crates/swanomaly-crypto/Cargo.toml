@@ -1,0 +1,30 @@
+[package]
+name = "swanomaly-crypto"
+description = "Signatures, hybrid sealing, threshold ECDH and BLS threshold certificates (§6.2, §7)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swanomaly-primitives.workspace = true
+ed25519-dalek = { workspace = true, features = ["zeroize"] }
+libcrux-ml-dsa = { workspace = true, features = ["mldsa65"] }
+sha2.workspace = true
+zeroize = { workspace = true, features = ["alloc"] }
+subtle.workspace = true
+thiserror.workspace = true
+borsh.workspace = true
+rand_core.workspace = true
+
+[dev-dependencies]
+fips204.workspace = true
+proptest.workspace = true
+hex.workspace = true
+rand.workspace = true
+# Same version as ed25519-dalek 3 uses: builds the small-order and non-canonical R vectors.
+curve25519-dalek = { version = "5.0.0", default-features = false, features = ["alloc", "precomputed-tables"] }
+
+[lints]
+workspace = true

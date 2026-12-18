@@ -1,0 +1,39 @@
+{
+  "name": "@swanomaly/ui",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Shared web components and data of the public apps (§17.7): theme, seal, formatting, the 29 families and the protocol constants, checked against the Rust sources.",
+  "//": "TypeScript 5.9.3, like the Next.js apps that compile these sources.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/react.ts",
+    "./cinema.css": "./src/cinema.css",
+    "./fonts.css": "./src/fonts.css",
+    "./constellation": "./src/Constellation.tsx",
+    "./components": "./src/components/index.ts",
+    "./components.css": "./src/components/components.css"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test test/*.test.ts",
+    "gallery": "node gallery/build.mjs"
+  },
+  "dependencies": {
+    "@swanomaly/seal": "workspace:*",
+    "@fontsource-variable/space-grotesk": "5.3.0",
+    "@fontsource-variable/inter": "5.3.0",
+    "@fontsource-variable/jetbrains-mono": "5.3.0",
+    "@swanomaly/sdk": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "react": "19.3.1",
+    "typescript": "5.9.3"
+  }
+}

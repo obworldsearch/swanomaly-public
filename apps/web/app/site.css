@@ -1,0 +1,160 @@
+/* Shared page language of the site: the layout column, the family colours, the bands that alternate by one
+   surface step, cards with their hover and pressed states, section heads, scroll reveals. The home page and
+   every other page use these; page-specific styling lives in home.css and pages.css.
+
+   Layers. Ink steps up through bg, surface, raised, selected, each edge a hairline; the steps are small, so
+   a card also answers hover and press with a second and third cue (border, lift, a light edge), never the
+   background alone. Paper gets its depth from the same idea: a warm page, bands one step sunken, cards a
+   step lighter than the band they sit on, a white edge of light along the top, and a soft shadow only when
+   a card is lifted. Overlays use the scrim below. */
+
+.home { overflow-x: clip; }
+.wrap { max-width: var(--wrap); margin: 0 auto; padding-inline: var(--gutter); }
+
+/* Family colours: one class sets --fam (and the colour, for the still image's currentColor). */
+.fam { color: var(--fam, var(--theme-text-secondary)); }
+.fam-earth { --fam: var(--theme-family-earth); }
+.fam-water { --fam: var(--theme-family-water); }
+.fam-space { --fam: var(--theme-family-space); }
+.fam-infrastructure { --fam: var(--theme-family-infra); }
+.fam-energy { --fam: var(--theme-family-energy); }
+.fam-economy { --fam: var(--theme-family-economy); }
+.fam-life { --fam: var(--theme-family-life); }
+.fam-science { --fam: var(--theme-family-science); }
+.fam-none { --fam: var(--theme-text-secondary); }
+
+.dot { color: var(--color-signal-500); }
+[data-theme="paper"] .dot { color: var(--theme-accent); }
+
+/* ---- Layer variables ------------------------------------------------------------------------------ */
+:root {
+  --card: var(--theme-surface);
+  --card-hover: var(--theme-raised);
+  --card-press: var(--theme-selected);
+  --card-edge: var(--theme-hairline);
+  --card-edge-hover: color-mix(in srgb, var(--theme-text-secondary) 62%, var(--theme-hairline));
+  --card-light: rgb(255 255 255 / 0.045);
+  --card-lift: 0 0 0 transparent;
+  --scrim: color-mix(in srgb, var(--theme-scrim) 100%, transparent);
+  --scrim-blur: 5px;
+  --code-bg: var(--theme-bg);
+}
+[data-theme="paper"] {
+  --card: #fbfaf7;
+  --card-hover: #fff;
+  --card-press: color-mix(in srgb, var(--theme-surface) 70%, #fff);
+  --card-edge: color-mix(in srgb, var(--theme-hairline) 92%, var(--theme-text-secondary) 8%);
+  --card-edge-hover: color-mix(in srgb, var(--theme-text-secondary) 55%, var(--theme-hairline));
+  --card-light: rgb(255 255 255 / 0.9);
+  --card-lift: 0 1px 2px rgb(11 11 15 / 0.05), 0 14px 28px -14px rgb(11 11 15 / 0.2);
+  --scrim: color-mix(in srgb, var(--color-paper-900) 34%, transparent);
+  --scrim-blur: 8px;
+  --code-bg: color-mix(in srgb, var(--theme-surface) 55%, var(--theme-bg));
+}
+
+/* ---- Bands and section heads ---------------------------------------------------------------------- */
+.section { padding-block: clamp(72px, 9vw, 120px); }
+.band { background: var(--theme-bg); --card: var(--theme-surface); --card-hover: var(--theme-raised); --card-press: var(--theme-selected); --code-bg: var(--theme-bg); }
+:is(.band-alt, .pg > .band.pg-s:nth-of-type(even)) { background: var(--theme-surface); border-block: 1px solid var(--theme-hairline); --card: var(--theme-raised); --card-hover: var(--theme-selected); --card-press: var(--theme-hairline); --code-bg: var(--theme-surface); }
+[data-theme="paper"] .band { background: transparent; --card: #fbfaf7; --card-hover: #fff; --card-press: color-mix(in srgb, var(--theme-surface) 70%, #fff); --code-bg: color-mix(in srgb, var(--theme-surface) 55%, var(--theme-bg)); }
+[data-theme="paper"] :is(.band-alt, .pg > .band.pg-s:nth-of-type(even)) { background: linear-gradient(180deg, color-mix(in srgb, var(--theme-surface) 82%, var(--theme-bg)), var(--theme-surface) 40%, color-mix(in srgb, var(--theme-surface) 88%, var(--theme-bg))); --card: #fdfcfa; --card-hover: #fff; --card-press: color-mix(in srgb, var(--theme-surface) 55%, #fff); --code-bg: #f9f8f4; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.7), inset 0 -1px 0 rgb(255 255 255 / 0.5); }
+
+.section-head { display: flex; max-width: 780px; flex-direction: column; gap: 16px; margin-bottom: clamp(40px, 5vw, 64px); }
+.section-head h2, .split-copy h2 { margin: 0; }
+.section-foot { margin-top: 32px; }
+.fine { max-width: 72ch; margin-top: 24px; font-size: 13px; line-height: 1.6; color: var(--theme-text-secondary); }
+
+.text-link { margin-top: auto; align-self: flex-start; font-weight: 500; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 4px; transition: text-decoration-color var(--motion-duration-120) var(--motion-easing-enter); }
+.text-link:hover { text-decoration-color: currentColor; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
+
+/* A card: a hairline edge, a light along the top, and three cues when it can be pressed (a border that brightens,
+   a step up in the surface, a 2 px lift); pressed it settles back and takes the deepest step. */
+.card { position: relative; padding: 28px; border: 1px solid var(--card-edge); border-radius: 8px; background: var(--card); box-shadow: inset 0 1px 0 var(--card-light); }
+a.card, .card.is-link { display: flex; flex-direction: column; gap: 12px; color: inherit; text-decoration: none; transition: border-color var(--motion-duration-180) var(--motion-easing-enter), background-color var(--motion-duration-180) var(--motion-easing-enter), transform var(--motion-duration-180) var(--motion-easing-enter), box-shadow var(--motion-duration-180) var(--motion-easing-enter); }
+a.card:hover, .card.is-link:hover { transform: translateY(-2px); border-color: var(--card-edge-hover); background: var(--card-hover); box-shadow: inset 0 1px 0 var(--card-light), 0 0 0 1px color-mix(in srgb, var(--fam, var(--theme-text-secondary)) 30%, transparent), var(--card-lift); }
+a.card:active, .card.is-link:active { transform: translateY(0); background: var(--card-press); box-shadow: inset 0 1px 0 var(--card-light), inset 0 1px 6px rgb(0 0 0 / 0.18); transition-duration: 60ms; }
+a.card:focus-visible { outline-offset: 3px; border-radius: 8px; }
+.card-go { display: inline-flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 8px; font-weight: 500; font-size: 14px; color: var(--theme-text); }
+.card-go svg { transition: transform var(--motion-duration-180) var(--motion-easing-enter); }
+a.card:hover .card-go svg { transform: translateX(4px); }
+@media (prefers-reduced-motion: reduce) { a.card:hover, a.card:active { transform: none; } a.card:hover .card-go svg { transform: none; } }
+
+.split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 48px; }
+.split-copy { display: flex; flex-direction: column; gap: 20px; }
+@media (min-width: 900px) {
+  .split { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); align-items: center; gap: 80px; }
+  .split-narrow { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; }
+}
+
+/* Buttons: a magnetic lean, a small arrow that moves on hover. */
+.swn-btn.is-magnetic { transform: translate(var(--tx, 0px), var(--ty, 0px)); transition: transform 260ms var(--motion-easing-spring), background-color var(--motion-duration-120) var(--motion-easing-enter), border-color var(--motion-duration-120) var(--motion-easing-enter); }
+.swn-btn .swn-icon { transition: transform var(--motion-duration-180) var(--motion-easing-enter); }
+.swn-btn:hover .swn-icon { transform: translateX(3px); }
+.hero .swn-btn[data-variant="primary"]:hover, .phero .swn-btn[data-variant="primary"]:hover { box-shadow: 0 0 36px -4px color-mix(in srgb, var(--theme-text) 38%, transparent); }
+@media (prefers-reduced-motion: reduce) {
+  .swn-btn.is-magnetic { transform: none; }
+  .swn-btn:hover .swn-icon { transform: none; }
+}
+
+/* ---- Scrim: behind the mobile menu and any overlay -------------------------------------------------- */
+.scrim { position: fixed; inset: 0; background: var(--scrim); -webkit-backdrop-filter: blur(var(--scrim-blur)) saturate(0.9); backdrop-filter: blur(var(--scrim-blur)) saturate(0.9); }
+html.menu-open body::after { content: ""; position: fixed; inset: 0; z-index: calc(var(--z-sticky) - 1); background: var(--scrim); -webkit-backdrop-filter: blur(var(--scrim-blur)) saturate(0.9); backdrop-filter: blur(var(--scrim-blur)) saturate(0.9); animation: scrim-in var(--motion-duration-240) var(--motion-easing-enter) both; pointer-events: none; }
+@keyframes scrim-in { from { opacity: 0; } }
+
+/* ---- Reveals: scroll-driven where the browser supports it, otherwise everything is simply there --------- */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .reveal { animation: reveal-in linear both; animation-timeline: view(); animation-range: entry 0% entry 42%; }
+    .reveal.d2 { animation-range: entry 6% entry 48%; }
+    .reveal.d3 { animation-range: entry 12% entry 54%; }
+    .reveal.d4 { animation-range: entry 18% entry 60%; }
+    @keyframes reveal-in { from { opacity: 0.001; transform: translateY(28px); } to { opacity: 1; transform: none; } }
+  }
+}
+
+/* ---- Diagrams (home, mining guide): drawn from the tokens, CSS motion that stops under reduced motion ------- */
+.diagram { margin: 0; }
+.diagram svg { display: block; width: 100%; height: auto; }
+.d-fill { fill: color-mix(in srgb, var(--theme-text) 5%, transparent); }
+.d-curve { stroke: var(--theme-text-secondary); stroke-width: 1.6; }
+.d-axis { stroke: var(--theme-hairline); stroke-width: 1; }
+.d-threshold { stroke: var(--theme-text-secondary); stroke-width: 1; stroke-dasharray: 3 4; }
+.d-text { fill: var(--theme-text-secondary); font: 500 11px var(--font-ui); letter-spacing: 0.04em; }
+.d-dot { fill: var(--theme-text); opacity: 0.75; }
+.d-win-core { fill: var(--color-signal-500); }
+.d-win-ring { fill: none; stroke: var(--color-signal-500); stroke-width: 1.4; opacity: 0.55; transform-box: fill-box; transform-origin: center; }
+[data-theme="paper"] .d-win-core { fill: var(--theme-accent); }
+[data-theme="paper"] .d-win-ring { stroke: var(--theme-accent); }
+.d-link { stroke: var(--theme-hairline); stroke-width: 1.4; }
+[data-theme="paper"] .d-link { stroke: var(--theme-control-border); }
+.d-block { fill: var(--theme-bg); stroke: var(--theme-text-secondary); stroke-width: 1.4; }
+.d-block-mark { stroke: var(--theme-text); stroke-width: 1.4; stroke-linejoin: round; }
+.d-node-ring { fill: var(--theme-bg); stroke: var(--theme-text-secondary); stroke-width: 1.4; }
+.d-check { stroke: var(--theme-proof-verified); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.d-bar-miners { fill: var(--theme-data-2); }
+.d-bar-fund { fill: var(--theme-data-3); }
+.d-bar-label { fill: var(--theme-bg); font: 600 18px var(--font-display); }
+.d-brace { stroke: var(--theme-hairline); stroke-width: 1; }
+.d-bar { transform-box: fill-box; transform-origin: left center; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .d-dot { opacity: 0; animation: d-dot 6.4s var(--motion-easing-enter) infinite both; }
+  .d-dot-1 { animation-delay: 0s; } .d-dot-2 { animation-delay: 0.25s; } .d-dot-3 { animation-delay: 0.5s; } .d-dot-4 { animation-delay: 0.75s; }
+  .d-dot-5 { animation-delay: 1s; } .d-dot-6 { animation-delay: 1.25s; } .d-dot-7 { animation-delay: 1.5s; } .d-dot-8 { animation-delay: 1.75s; }
+  @keyframes d-dot { 0% { opacity: 0; transform: translateY(-14px); } 8%, 86% { opacity: 0.8; transform: none; } 96%, 100% { opacity: 0; } }
+  .d-win { opacity: 0; transform-box: fill-box; transform-origin: center; animation: d-win 6.4s var(--motion-easing-emphasized) 2.6s infinite both; }
+  @keyframes d-win { 0% { opacity: 0; transform: scale(0.3); } 10% { opacity: 1; transform: scale(1.18); } 16%, 84% { opacity: 1; transform: none; } 96%, 100% { opacity: 0; } }
+  .d-win-ring { animation: d-ring 2.2s ease-out 3.2s infinite; }
+  @keyframes d-ring { 0% { transform: scale(0.8); opacity: 0.7; } 100% { transform: scale(2.2); opacity: 0; } }
+  .d-link { stroke-dasharray: 3 7; animation: d-run 2.4s linear infinite; }
+  .d-link-2 { animation-direction: reverse; }
+  @keyframes d-run { to { stroke-dashoffset: -20; } }
+  .d-check { stroke-dasharray: 24; stroke-dashoffset: 24; animation: d-check 6s var(--motion-easing-enter) infinite both; }
+  .d-node-1 .d-check { animation-delay: 0.3s; } .d-node-2 .d-check { animation-delay: 0.7s; } .d-node-3 .d-check { animation-delay: 1.1s; } .d-node-4 .d-check { animation-delay: 1.5s; }
+  @keyframes d-check { 0% { stroke-dashoffset: 24; } 12%, 88% { stroke-dashoffset: 0; } 96%, 100% { stroke-dashoffset: 24; } }
+  .d-bar { animation: d-grow 6s var(--motion-easing-emphasized) infinite both; }
+  .d-bar-fund { animation-delay: 0.3s; }
+  @keyframes d-grow { 0% { transform: scaleX(0); } 14%, 88% { transform: none; } 98%, 100% { transform: scaleX(0); } }
+}
+

@@ -1,0 +1,1138 @@
+//! # swanomaly-public-api
+//!
+//! The public API of §18.1 (ADR 0040): REST v1 with an `OpenAPI` document, read-only `GraphQL` and a
+//! WebSocket stream of new blocks, over the indexer's store; account reads and transaction
+//! broadcast through a node; a per-IP rate limit. Only the public data of §7.2 is served.
+
+#![forbid(unsafe_code)]
+// async-graphql resolvers are async even when they do not await.
+#![allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use async_graphql::{Context, EmptyMutation, EmptySubscription, Object, Schema, SimpleObject};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Path, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
+
+use swanomaly_consensus::emission::{allocate, mined_through_on, round_payout, subsidy_on};
+use swanomaly_indexer::{BlockRow, IndexError, Indexed, ShareRow, Store, TxRow};
+use swanomaly_primitives::Network;
+use swanomaly_primitives::params::BIT_UNIT;
+use swanomaly_primitives::state::TokenomicsParams;
+use swanomaly_rpc::server::RateLimiter;
+
+pub mod cache;
+pub mod contribution;
+pub mod metrics;
+pub mod node;
+pub mod proof;
+pub mod proof_cache;
+
+/// Most items one list call returns.
+pub const MAX_LIMIT: u32 = 100;
+/// Largest accepted request body (bytes). The body is JSON with the transaction in hex, so it is twice
+/// the transaction: 256 KiB takes a transaction of 128 KiB, which holds the 16 hybrid signers of a
+/// multisig (16 x 5,360 bytes of signatures, about 86 KB, ADR 0134).
+pub const MAX_TX_BYTES: usize = 256 * 1024;
+
+/// A block, as served.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, SimpleObject)]
+pub struct BlockView {
+    height: u64,
+    hash: String,
+    prev_hash: String,
+    timestamp: u64,
+    table_id: u32,
+    table_version: u32,
+    /// Difficulty in bits (two decimals).
+    difficulty_bits: String,
+    /// Rarity in bits (two decimals): "1 in 2^bits attempts".
+    rarity_bits: String,
+    miner: String,
+    trace_digest: String,
+    /// Nonce of the winning attempt (public: anyone replays it).
+    nonce: String,
+    tx_count: u32,
+    share_count: u32,
+    confirmations: u64,
+}
+
+/// A transaction, as served.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, SimpleObject)]
+pub struct TxView {
+    id: String,
+    height: u64,
+    position: u32,
+    sender: String,
+    nonce: u64,
+    fee: u64,
+    kind: String,
+    recipient: Option<String>,
+    amount: Option<u64>,
+    table_id: Option<u32>,
+    memo: Option<String>,
+}
+
+/// A paid share, as served.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, SimpleObject)]
+pub struct ShareView {
+    position: u32,
+    miner: String,
+    commitment: String,
+}
+
+/// A block with its transactions and paid shares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, SimpleObject)]
+pub struct BlockDetail {
+    block: BlockView,
+    transactions: Vec<TxView>,
+    shares: Vec<ShareView>,
+}
+
+/// Chain status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, SimpleObject)]
+pub struct StatusView {
+    height: u64,
+    hash: String,
+}
+
+/// An account, from the node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
+pub struct AccountView {
+    /// Address.
+    pub address: String,
+    /// Balance, cygnets.
+    pub balance: u64,
+    /// Spendable now, cygnets.
+    pub spendable: u64,
+    /// Next nonce.
+    pub nonce: u64,
+    /// Whether the account is a multisig.
+    pub multisig: bool,
+    /// The policy of a multisig account (a hybrid-key account has a one-key policy, ADR 0134).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyView>,
+}
+
+/// A multisig policy, as the public API shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
+pub struct PolicyView {
+    /// Signatures needed to move funds (the policy's threshold; the public name avoids a word the leak scan forbids).
+    pub needed: u32,
+    /// Keys that must always sign (indexes into `keys`).
+    pub required: Vec<u32>,
+    /// The keys, in policy order.
+    pub keys: Vec<PolicyKeyView>,
+}
+
+/// A key of a policy. The 1,952-byte ML-DSA half of a hybrid key is not repeated here: `key_id` is the
+/// 21-byte address of the key (hex), which commits to both halves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
+pub struct PolicyKeyView {
+    /// `ed25519` or `hybrid` (Ed25519 + ML-DSA-65).
+    pub scheme: String,
+    /// The Ed25519 public key, hex.
+    pub ed25519: String,
+    /// Address bytes of the key, hex (version 0x00 for Ed25519, 0x01 for hybrid).
+    pub key_id: String,
+}
+
+impl PolicyView {
+    /// The view of a policy.
+    #[must_use]
+    pub fn of(policy: &swanomaly_primitives::transaction::MultisigPolicy) -> PolicyView {
+        use swanomaly_primitives::transaction::AuthKey;
+        PolicyView {
+            needed: u32::from(policy.threshold),
+            required: policy.required.iter().map(|&i| u32::from(i)).collect(),
+            keys: policy
+                .keys
+                .iter()
+                .map(|key| {
+                    let (scheme, ed25519) = match key {
+                        AuthKey::Ed25519(k) => ("ed25519", k),
+                        AuthKey::Hybrid { ed25519, .. } => ("hybrid", ed25519),
+                    };
+                    PolicyKeyView {
+                        scheme: scheme.to_owned(),
+                        ed25519: hex::encode(ed25519),
+                        key_id: hex::encode(swanomaly_primitives::Address::from_auth_key(key).0),
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A Table Registry entry: its public fields only (§7.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
+pub struct TableView {
+    /// Table id.
+    pub table_id: u32,
+    /// Table code, for example `ATM-11`.
+    pub code: String,
+    /// Public name.
+    pub name: String,
+    /// Domain family code.
+    pub family: String,
+    /// Version.
+    pub version: u32,
+    /// Status.
+    pub status: String,
+    /// Cost class.
+    pub cost_class: String,
+    /// Base weight in the draw.
+    pub weight: u32,
+    /// Weight added by sponsorships.
+    pub sponsored_weight: u64,
+    /// Sigil index.
+    pub sigil: u32,
+    /// Activation height.
+    pub activation_height: u64,
+}
+
+/// What the node says about its network (from `GetNetworkInfo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeNetwork {
+    /// Chain id.
+    pub chain_id: u32,
+    /// Address prefix of the network.
+    pub network: String,
+    /// Peers connected to the API's node.
+    pub peers: u32,
+    /// Transactions waiting in its pool.
+    pub mempool_transactions: u32,
+    /// Protocol version it runs.
+    pub protocol_version: u32,
+}
+
+/// One block of the network series.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NetworkPoint {
+    /// Height.
+    pub height: u64,
+    /// Timestamp (unix seconds).
+    pub timestamp: u64,
+    /// Difficulty in bits.
+    pub difficulty_bits: String,
+    /// Shares paid.
+    pub shares: u32,
+}
+
+/// Network statistics over the latest blocks (explorer Network page, §17.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NetworkView {
+    /// Tip height.
+    pub height: u64,
+    /// The API's node, when reachable.
+    pub node: Option<NodeNetwork>,
+    /// Blocks in the window.
+    pub window_blocks: u32,
+    /// Seconds between the first and the last block of the window.
+    pub window_seconds: u64,
+    /// Shares paid in the window.
+    pub window_shares: u64,
+    /// Mean block time over the window, milliseconds.
+    pub mean_block_time_ms: u64,
+    /// Difficulty of the tip block, in bits.
+    pub difficulty_bits: String,
+    /// Mean difficulty over the window, in bits.
+    pub mean_difficulty_bits: String,
+    /// Distinct addresses the chain has shown (miners, share holders, senders, recipients). A wallet is made on its owner's device and counts here
+    /// from the first time it acts on chain.
+    pub addresses_seen: u64,
+    /// Reorganisations this API has seen since it started.
+    pub reorgs_seen: u64,
+    /// When this API started (unix seconds).
+    pub reorgs_since: u64,
+    /// The window's blocks, oldest first.
+    pub series: Vec<NetworkPoint>,
+}
+
+/// A block reward of an address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BlockReward {
+    /// Height.
+    pub height: u64,
+    /// Block hash (its seal).
+    pub hash: String,
+    /// Timestamp.
+    pub timestamp: u64,
+    /// Drawn table.
+    pub table_id: u32,
+    /// Winner's reward: 30% of the miners' part plus half the fees, cygnets (§6.12).
+    pub reward: u64,
+    /// Fees in the block, cygnets.
+    pub fees: u64,
+}
+
+/// Share payouts of an address in one block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShareReward {
+    /// Paying block.
+    pub height: u64,
+    /// Its timestamp.
+    pub timestamp: u64,
+    /// Shares of this address paid.
+    pub shares: u32,
+    /// Shares paid in the block.
+    pub paid: u32,
+    /// Amount per share, cygnets.
+    pub per_share: u64,
+    /// Total to this address, cygnets.
+    pub amount: u64,
+}
+
+/// What an address earned from mining: its own blocks and shares (§17.3 Earnings).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RewardsView {
+    /// Blocks won, newest first.
+    pub blocks: Vec<BlockReward>,
+    /// Share payouts, newest first.
+    pub shares: Vec<ShareReward>,
+}
+
+/// Bits as a decimal with two places (unitless, §17.1).
+fn bits(raw: i64) -> String {
+    let hundredths = i128::from(raw) * 100 / i128::from(BIT_UNIT);
+    let sign = if hundredths < 0 { "-" } else { "" };
+    let a = hundredths.unsigned_abs();
+    format!("{sign}{}.{:02}", a / 100, a % 100)
+}
+
+fn block_view(b: &BlockRow, tip: u64) -> BlockView {
+    BlockView {
+        height: b.height,
+        hash: b.hash.clone(),
+        prev_hash: b.prev_hash.clone(),
+        timestamp: b.timestamp,
+        table_id: b.table_id,
+        table_version: b.table_version,
+        difficulty_bits: bits(b.difficulty_bits),
+        rarity_bits: bits(b.rarity_bits),
+        miner: b.miner.clone(),
+        trace_digest: b.trace_digest.clone(),
+        nonce: b.nonce.clone(),
+        tx_count: b.tx_count,
+        share_count: b.share_count,
+        confirmations: tip.saturating_sub(b.height) + 1,
+    }
+}
+
+fn tx_view(t: &TxRow) -> TxView {
+    TxView {
+        id: t.id.clone(),
+        height: t.height,
+        position: t.position,
+        sender: t.sender.clone(),
+        nonce: t.nonce,
+        fee: t.fee,
+        kind: t.kind.clone(),
+        recipient: t.recipient.clone(),
+        amount: t.amount,
+        table_id: t.table_id,
+        memo: t.memo.clone(),
+    }
+}
+
+fn share_view(s: &ShareRow) -> ShareView {
+    ShareView { position: s.position, miner: s.miner.clone(), commitment: s.commitment.clone() }
+}
+
+fn detail(x: &Indexed, tip: u64) -> BlockDetail {
+    BlockDetail {
+        block: block_view(&x.block, tip),
+        transactions: x.txs.iter().map(tx_view).collect(),
+        shares: x.shares.iter().map(share_view).collect(),
+    }
+}
+
+/// Supply figures of the node's tip state (ADR 0106). Amounts in cygnets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct SupplyView {
+    /// Height of the state read.
+    pub height: u64,
+    /// The protocol's cap.
+    pub max_supply: u64,
+    /// Most that mining can ever create (the cap of mining minus the slow-start coins).
+    pub mining_ceiling: u64,
+    /// Created by mining so far.
+    pub mined_supply: u64,
+    /// Every coin created: mining, testnet program and, on devnet, the faucet.
+    pub created_supply: u64,
+    /// Created minus burned.
+    pub total_supply: u64,
+    /// Total minus locked amounts and protocol pools (ADR 0106).
+    pub circulating_supply: u64,
+    /// Burned.
+    pub burned: u64,
+    /// Founder coins still vesting.
+    pub founder_vesting_locked: u64,
+    /// Testnet-program payouts still vesting.
+    pub testnet_vesting_locked: u64,
+    /// Loyalty bonuses still vesting.
+    pub loyalty_locked: u64,
+    /// Sponsorship pool balance.
+    pub sponsorship_pool: u64,
+    /// Share pool of the last block, paid by the next one.
+    pub round_pool: u64,
+    /// Founder operations account balance (public, liquid).
+    pub operations_balance: u64,
+}
+
+/// A value in millionths as a decimal with six digits (`-1_500` is `-0.001500`).
+#[must_use]
+pub fn micro_decimal(v: i128) -> String {
+    let sign = if v < 0 { "-" } else { "" };
+    let a = v.unsigned_abs();
+    format!("{sign}{}.{:06}", a / 1_000_000, a % 1_000_000)
+}
+
+/// One held-out window of an AI model (ADR 0142): how well the model, then a constant guess, predicted runs it had not trained on.
+/// The score is a measurement and never changes what is accepted or paid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiWindow {
+    /// Window number (a window is 720 blocks).
+    pub window: u64,
+    /// Model version at the first scored run of the window.
+    pub first_version: u64,
+    /// Model version when the window was closed (0 while it is open).
+    pub model_version: u64,
+    /// Held-out runs scored in the window.
+    pub scored_runs: u64,
+    /// Mean squared error of the model (Brier score, lower is better), a decimal with six digits; null before any run was scored.
+    pub brier: Option<String>,
+    /// Mean squared error of the constant baseline guess on the same runs, a decimal with six digits.
+    pub baseline_brier: Option<String>,
+    /// `1 - brier / baseline_brier` as a decimal with six digits: above 0 the model beats the baseline, 1 is perfect; null before any run was scored.
+    pub skill: Option<String>,
+}
+
+/// The AI model of one table and its held-out score.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiModelView {
+    /// Table id.
+    pub table_id: u32,
+    /// Table code, for example `SPA-02` (empty when the registry does not list it).
+    pub code: String,
+    /// Training steps applied so far (one per block won on this table).
+    pub version: u64,
+    /// Version of the set of tasks that trains the model.
+    pub task_version: u32,
+    /// Training runs per block.
+    pub k: u32,
+    /// Held-out runs per block.
+    pub h: u32,
+    /// Hash of the current weights (hex).
+    pub model_hash: String,
+    /// The window being filled; null before any run was scored.
+    pub open_window: Option<AiWindow>,
+    /// The last window that was closed; null before the first closes.
+    pub last_frozen: Option<AiWindow>,
+}
+
+/// The AI models of the chain at the tip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiView {
+    /// Tip height.
+    pub height: u64,
+    /// Height from which blocks train the models.
+    pub training_start_height: u64,
+    /// Blocks in a score window.
+    pub window_blocks: u64,
+    /// The first block that is scored: held-out runs need a block this many blocks old.
+    pub first_scored_height: u64,
+    /// One entry per table that has a model.
+    pub models: Vec<AiModelView>,
+}
+
+/// What the API reads through a node.
+#[tonic::async_trait]
+pub trait NodeApi: Send + Sync {
+    /// An account.
+    async fn account(&self, address: &str) -> Result<AccountView, String>;
+    /// Broadcasts a signed transaction (Borsh); returns its id (hex).
+    async fn send(&self, raw: Vec<u8>) -> Result<String, String>;
+    /// The Table Registry (public fields).
+    async fn tables(&self) -> Result<Vec<TableView>, String>;
+    /// The node's network summary.
+    async fn network(&self) -> Result<NodeNetwork, String> {
+        Err("network information is not available".into())
+    }
+    /// Supply figures of the node's tip state.
+    async fn supply(&self) -> Result<SupplyView, String> {
+        Err("supply information is not available".into())
+    }
+    /// The AI models of the node's tip state, with their held-out windows (code and window sizes are filled in by the API).
+    async fn models(&self) -> Result<AiView, String> {
+        Err("model information is not available".into())
+    }
+    /// The Borsh block at a height. Only [`proof::proof_view`] reads it: nothing else of it is
+    /// served.
+    async fn raw_block(&self, _height: u64) -> Result<Vec<u8>, String> {
+        Err("block proofs are not available".into())
+    }
+}
+
+/// The server state.
+pub struct Api {
+    store: Arc<dyn Store>,
+    node: Arc<dyn NodeApi>,
+    limiter: RateLimiter,
+    schema: Schema<QueryRoot, EmptyMutation, EmptySubscription>,
+    blocks: tokio::sync::broadcast::Sender<String>,
+    metrics: metrics::ApiMetrics,
+    reorgs: AtomicU64,
+    proofs: proof_cache::ProofCache,
+    contribution: std::sync::OnceLock<std::path::PathBuf>,
+    started: u64,
+    /// The last address count and when it was read: the count walks four indexes, so a busy network page must not repeat it on every request.
+    wallets: std::sync::Mutex<Option<(std::time::Instant, u64)>>,
+    /// The network view built from the store and when: it reads a window of 1,000 blocks, so it is rebuilt at most every [`NETWORK_TTL`].
+    network_view: std::sync::Mutex<Option<(std::time::Instant, NetworkView)>>,
+}
+
+impl Api {
+    /// Hands the API the contribution summary to publish (ADR 0107). Without this call, nothing of
+    /// it is published; a second call changes nothing.
+    pub fn publish_contribution(&self, file: std::path::PathBuf) {
+        let _ = self.contribution.set(file);
+    }
+
+    /// An API over a store and a node.
+    #[must_use]
+    pub fn new(store: Arc<dyn Store>, node: Arc<dyn NodeApi>, burst: u32, per_second: u32) -> Arc<Api> {
+        let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
+            .data(Arc::clone(&store))
+            .limit_depth(6)
+            .limit_complexity(300)
+            .finish();
+        Arc::new(Api {
+            store,
+            node,
+            limiter: RateLimiter::new(burst, per_second),
+            schema,
+            blocks: tokio::sync::broadcast::channel(256).0,
+            metrics: metrics::ApiMetrics::default(),
+            reorgs: AtomicU64::new(0),
+            proofs: proof_cache::ProofCache::default(),
+            contribution: std::sync::OnceLock::new(),
+            started: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            wallets: std::sync::Mutex::new(None),
+            network_view: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// The number of addresses the chain has shown, at most [`WALLETS_TTL`] old.
+    async fn addresses_seen(&self) -> Result<u64, ApiError> {
+        let fresh =
+            self.wallets.lock().ok().and_then(|g| g.filter(|(at, _)| at.elapsed() < WALLETS_TTL).map(|(_, n)| n));
+        if let Some(n) = fresh {
+            return Ok(n);
+        }
+        let n = self.blocking(|s| s.address_count()).await?;
+        if let Ok(mut g) = self.wallets.lock() {
+            *g = Some((std::time::Instant::now(), n));
+        }
+        Ok(n)
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&dyn Store) -> Result<T, IndexError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || f(store.as_ref()))
+            .await
+            .map_err(|_| ApiError::internal("store task failed"))?
+            .map_err(|e| ApiError::internal(&e.to_string()))
+    }
+
+    async fn tip(&self) -> Result<u64, ApiError> {
+        Ok(self.blocking(|s| s.tip()).await?.map_or(0, |(h, _)| h))
+    }
+}
+
+/// An error response.
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, message: &str) -> ApiError {
+        ApiError { status, message: message.into() }
+    }
+    fn internal(message: &str) -> ApiError {
+        tracing::warn!(error = message, "public api internal error");
+        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    }
+    fn not_found() -> ApiError {
+        ApiError::new(StatusCode::NOT_FOUND, "not found")
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, axum::Json(serde_json::json!({ "error": self.message }))).into_response()
+    }
+}
+
+type Reply<T> = Result<axum::Json<T>, ApiError>;
+
+#[derive(Deserialize)]
+struct Page {
+    before: Option<u64>,
+    limit: Option<u32>,
+}
+
+fn limit(l: Option<u32>) -> u32 {
+    l.unwrap_or(20).clamp(1, MAX_LIMIT)
+}
+
+async fn status(State(api): State<Arc<Api>>) -> Reply<StatusView> {
+    let (height, hash) = api.blocking(|s| s.tip()).await?.ok_or_else(ApiError::not_found)?;
+    Ok(axum::Json(StatusView { height, hash }))
+}
+
+async fn blocks(State(api): State<Arc<Api>>, Query(p): Query<Page>) -> Reply<Vec<BlockView>> {
+    let tip = api.tip().await?;
+    let lim = limit(p.limit);
+    let rows = api.blocking(move |s| s.blocks(p.before, lim)).await?;
+    Ok(axum::Json(rows.iter().map(|b| block_view(b, tip)).collect()))
+}
+
+async fn block(State(api): State<Arc<Api>>, Path(id): Path<String>) -> Reply<BlockDetail> {
+    let tip = api.tip().await?;
+    let height = if let Ok(h) = id.parse::<u64>() {
+        Some(h)
+    } else if id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        let hash = id.to_ascii_lowercase();
+        api.blocking(move |s| s.height_of(&hash)).await?
+    } else {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "a block is a height or a 64-character hash"));
+    };
+    let Some(height) = height else { return Err(ApiError::not_found()) };
+    let x = api.blocking(move |s| s.block(height)).await?.ok_or_else(ApiError::not_found)?;
+    Ok(axum::Json(detail(&x, tip)))
+}
+
+async fn tx(State(api): State<Arc<Api>>, Path(id): Path<String>) -> Reply<TxView> {
+    let id = id.to_ascii_lowercase();
+    let t = api.blocking(move |s| s.tx(&id)).await?.ok_or_else(ApiError::not_found)?;
+    Ok(axum::Json(tx_view(&t)))
+}
+
+async fn address(State(api): State<Arc<Api>>, Path(addr): Path<String>) -> Reply<AccountView> {
+    api.node.account(&addr).await.map(axum::Json).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, &e))
+}
+
+async fn address_txs(
+    State(api): State<Arc<Api>>,
+    Path(addr): Path<String>,
+    Query(p): Query<Page>,
+) -> Reply<Vec<TxView>> {
+    let lim = limit(p.limit);
+    let rows = api.blocking(move |s| s.address_txs(&addr, lim)).await?;
+    Ok(axum::Json(rows.iter().map(tx_view).collect()))
+}
+
+async fn tables(State(api): State<Arc<Api>>) -> Reply<Vec<TableView>> {
+    api.node.tables().await.map(axum::Json).map_err(|e| ApiError::internal(&e))
+}
+
+/// Blocks the network statistics look back over.
+pub const STATS_WINDOW: u32 = 1_000;
+
+/// How long the network view is kept before it is built again. A block comes every two minutes: two seconds is invisible, and a thousand-row read
+/// per request is not affordable at 2,000 requests per second (load test of 2026-12-16: the page saturated between 500 and 1,000 requests per second).
+const NETWORK_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long the address count of the network page is kept before it is read again.
+const WALLETS_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+struct WindowStats {
+    blocks: u32,
+}
+
+fn window_stats(rows: &[BlockRow]) -> WindowStats {
+    WindowStats { blocks: u32::try_from(rows.len()).unwrap_or(u32::MAX) }
+}
+
+async fn network(State(api): State<Arc<Api>>) -> Reply<NetworkView> {
+    let cached = api
+        .network_view
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().filter(|(at, _)| at.elapsed() < NETWORK_TTL).map(|(_, v)| v.clone()));
+    let mut view = if let Some(v) = cached {
+        v
+    } else {
+        let v = build_network(&api).await?;
+        if let Ok(mut g) = api.network_view.lock() {
+            *g = Some((std::time::Instant::now(), v.clone()));
+        }
+        v
+    };
+    // The node's own answer is cached by its client and may change between two builds.
+    view.node = api.node.network().await.ok();
+    Ok(axum::Json(view))
+}
+
+/// The network view from the store, without the node's part.
+async fn build_network(api: &Api) -> Result<NetworkView, ApiError> {
+    let mut rows = api.blocking(|s| s.blocks(None, STATS_WINDOW)).await?;
+    rows.reverse();
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return Err(ApiError::not_found()) };
+    let window_seconds = last.timestamp.saturating_sub(first.timestamp);
+    // The genesis block is not mined: the wait between it and block 1 is not a block time.
+    let mined = &rows[usize::from(first.height == 0)..];
+    let mined_seconds = mined.first().map_or(0, |b| last.timestamp.saturating_sub(b.timestamp));
+    let intervals = u64::try_from(mined.len().saturating_sub(1)).unwrap_or(0);
+    let mean_block_time_ms = mined_seconds.saturating_mul(1_000).checked_div(intervals).unwrap_or(0);
+    let total_difficulty: i128 = rows.iter().map(|b| i128::from(b.difficulty_bits)).sum();
+    let mean_difficulty = i64::try_from(total_difficulty / i128::try_from(rows.len()).unwrap_or(1)).unwrap_or(0);
+    let w = window_stats(&rows);
+    let addresses_seen = api.addresses_seen().await?;
+    Ok(NetworkView {
+        height: last.height,
+        node: None,
+        window_blocks: w.blocks,
+        window_seconds,
+        window_shares: rows.iter().map(|b| u64::from(b.share_count)).sum(),
+        mean_block_time_ms,
+        difficulty_bits: bits(last.difficulty_bits),
+        mean_difficulty_bits: bits(mean_difficulty),
+        addresses_seen,
+        reorgs_seen: api.reorgs.load(Ordering::Relaxed),
+        reorgs_since: api.started,
+        series: rows
+            .iter()
+            .map(|b| NetworkPoint {
+                height: b.height,
+                timestamp: b.timestamp,
+                difficulty_bits: bits(b.difficulty_bits),
+                shares: b.share_count,
+            })
+            .collect(),
+    })
+}
+
+/// Query of the proofs list.
+#[derive(Debug, Deserialize)]
+struct ProofRange {
+    from: u64,
+    limit: Option<u32>,
+}
+
+/// Most blocks one proofs request returns. A client pays one token of its own limit per block,
+/// whether the proof is cached or not (ADR 0106).
+pub const MAX_PROOFS: u32 = 25;
+
+/// Re-checkable data of the blocks `from..from + limit`, oldest first, up to the tip.
+async fn proofs(
+    State(api): State<Arc<Api>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Query(r): Query<ProofRange>,
+) -> Reply<Vec<proof::ProofView>> {
+    let tip = api.tip().await?;
+    if r.from > tip {
+        return Err(ApiError::not_found());
+    }
+    let limit = u64::from(r.limit.unwrap_or(1).clamp(1, MAX_PROOFS));
+    let last = r.from.saturating_add(limit - 1).min(tip);
+    // The request itself paid for the first block.
+    let more = u32::try_from(last - r.from).unwrap_or(MAX_PROOFS);
+    if more > 0 && !api.limiter.allow_many(peer.ip(), more, Instant::now()) {
+        api.metrics.rate_limited();
+        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate limited"));
+    }
+    // The cache is asked for the best chain's hashes as the indexer has them.
+    let from = r.from;
+    let hashes = api.blocking(move |s| (from..=last).map(|h| s.hash_at(h)).collect::<Result<Vec<_>, _>>()).await?;
+    let mut out = Vec::new();
+    for (height, hash) in (from..=last).zip(hashes) {
+        // The chain got shorter since the tip was read: what is there is the answer.
+        let Some(hash) = hash else { break };
+        let view = api.proofs.get_or_read(&hash, || read_proof(api.node.as_ref(), height)).await.map_err(|e| {
+            match e {
+                // The node's own limit, like the proofs' share of it, is a "try again", not a
+                // fault of this server. What was read stays cached, so the retry gets further.
+                proof_cache::CacheError::Failed(why) if why != "rate limited" => ApiError::internal(&why),
+                proof_cache::CacheError::Busy | proof_cache::CacheError::Failed(_) => {
+                    api.metrics.rate_limited();
+                    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate limited")
+                }
+            }
+        })?;
+        out.push(proof::ProofView::clone(&view));
+    }
+    Ok(axum::Json(out))
+}
+
+/// Reads the block at a height from the node and keeps only its public proof.
+async fn read_proof(node: &dyn NodeApi, height: u64) -> Result<proof::ProofView, String> {
+    let raw = node.raw_block(height).await?;
+    let block: swanomaly_primitives::block::Block =
+        borsh::from_slice(&raw).map_err(|_| "the node sent a block that does not decode".to_string())?;
+    proof::proof_view(&block)
+}
+
+async fn contribution_counts(State(api): State<Arc<Api>>) -> Reply<contribution::ContributionView> {
+    // Read at each request, so a newer export replaces the old one without a restart.
+    contribution::read(api.contribution.get().map(std::path::PathBuf::as_path))
+        .map(axum::Json)
+        .map_err(ApiError::internal)
+}
+
+async fn supply(State(api): State<Arc<Api>>) -> Reply<SupplyView> {
+    api.node.supply().await.map(axum::Json).map_err(|e| ApiError::internal(&e))
+}
+
+/// Blocks in a held-out score window (ADR 0142), and the age a block needs before it can be scored.
+const AI_WINDOW_BLOCKS: u64 = 720;
+
+async fn ai(State(api): State<Arc<Api>>) -> Reply<AiView> {
+    let mut view = api.node.models().await.map_err(|e| ApiError::internal(&e))?;
+    // The registry names the tables; a failure there only leaves the codes empty.
+    let codes: std::collections::HashMap<u32, String> =
+        api.node.tables().await.unwrap_or_default().into_iter().map(|t| (t.table_id, t.code)).collect();
+    for m in &mut view.models {
+        m.code = codes.get(&m.table_id).cloned().unwrap_or_default();
+    }
+    view.window_blocks = AI_WINDOW_BLOCKS;
+    view.first_scored_height = view.training_start_height.max(AI_WINDOW_BLOCKS);
+    Ok(axum::Json(view))
+}
+
+/// The brief's default genesis parameters of a network, matching [`subsidy_on`].
+fn default_params(chain_id: u32) -> TokenomicsParams {
+    TokenomicsParams::brief_defaults(Network::from_chain_id(chain_id).unwrap_or(Network::Mainnet))
+}
+
+/// Winner's reward of block `height` on `chain_id` with `fees` (§6.12).
+#[must_use]
+pub fn winner_reward(chain_id: u32, height: u64, fees: u64) -> u64 {
+    let b = subsidy_on(chain_id, height, mined_through_on(chain_id, height.saturating_sub(1)));
+    allocate(&default_params(chain_id), height, b, fees).winner
+}
+
+/// Amount per share paid in block `height` with `paid` shares: the round pool of block
+/// `height - 1` divided evenly (§6.12, B.3).
+#[must_use]
+pub fn per_share_reward(chain_id: u32, height: u64, paid: u32) -> u64 {
+    let Some(round) = height.checked_sub(1) else { return 0 };
+    let b = subsidy_on(chain_id, round, mined_through_on(chain_id, round.saturating_sub(1)));
+    round_payout(allocate(&default_params(chain_id), round, b, 0).round_pool, u16::try_from(paid).ok()).per_share
+}
+
+async fn address_rewards(
+    State(api): State<Arc<Api>>,
+    Path(addr): Path<String>,
+    Query(p): Query<Page>,
+) -> Reply<RewardsView> {
+    let chain_id = api.node.network().await.map_err(|e| ApiError::internal(&e))?.chain_id;
+    let lim = limit(p.limit);
+    let before = p.before;
+    let a = addr.clone();
+    let mined = api.blocking(move |s| s.mined_blocks(&a, before, lim)).await?;
+    let shares = api.blocking(move |s| s.share_payouts(&addr, before, lim)).await?;
+    Ok(axum::Json(RewardsView {
+        blocks: mined
+            .iter()
+            .map(|m| BlockReward {
+                height: m.block.height,
+                hash: m.block.hash.clone(),
+                timestamp: m.block.timestamp,
+                table_id: m.block.table_id,
+                reward: winner_reward(chain_id, m.block.height, m.fees),
+                fees: m.fees,
+            })
+            .collect(),
+        shares: shares
+            .iter()
+            .map(|s| {
+                let per_share = per_share_reward(chain_id, s.height, s.paid);
+                ShareReward {
+                    height: s.height,
+                    timestamp: s.timestamp,
+                    shares: s.mine,
+                    paid: s.paid,
+                    per_share,
+                    amount: per_share.saturating_mul(u64::from(s.mine)),
+                }
+            })
+            .collect(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct Broadcast {
+    raw: String,
+}
+
+async fn broadcast(State(api): State<Arc<Api>>, axum::Json(b): axum::Json<Broadcast>) -> Reply<serde_json::Value> {
+    let raw = hex::decode(b.raw.trim()).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "raw must be hex"))?;
+    if borsh::from_slice::<swanomaly_primitives::transaction::SignedTransaction>(&raw).is_err() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "raw is not a signed transaction"));
+    }
+    let id = api.node.send(raw).await.map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, &e))?;
+    Ok(axum::Json(serde_json::json!({ "id": id })))
+}
+
+async fn openapi() -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], OPENAPI).into_response()
+}
+
+#[derive(Deserialize)]
+struct GraphqlCall {
+    query: String,
+    #[serde(default)]
+    variables: serde_json::Value,
+}
+
+async fn graphql(State(api): State<Arc<Api>>, axum::Json(c): axum::Json<GraphqlCall>) -> Response {
+    let req = async_graphql::Request::new(c.query).variables(async_graphql::Variables::from_json(c.variables));
+    let resp = api.schema.execute(req).await;
+    axum::Json(serde_json::to_value(&resp).unwrap_or_default()).into_response()
+}
+
+#[derive(Deserialize)]
+struct Resume {
+    from: Option<u64>,
+}
+
+async fn stream(State(api): State<Arc<Api>>, Query(r): Query<Resume>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| serve_stream(api, socket, r.from))
+}
+
+/// Sends the blocks from `from` (at most 1,000 back), then every new block, as JSON text.
+async fn serve_stream(api: Arc<Api>, socket: WebSocket, from: Option<u64>) {
+    api.metrics.ws_client(1);
+    serve_stream_inner(&api, socket, from).await;
+    api.metrics.ws_client(-1);
+}
+
+async fn serve_stream_inner(api: &Arc<Api>, mut socket: WebSocket, from: Option<u64>) {
+    let mut live = api.blocks.subscribe();
+    // Highest height sent, so the live side never repeats a replayed block.
+    let mut sent: Option<u64> = None;
+    if let Some(from) = from {
+        let Ok(tip) = api.tip().await else { return };
+        let start = from.max(tip.saturating_sub(1_000));
+        for h in start..=tip {
+            let Ok(Some(x)) = api.blocking(move |s| s.block(h)).await else { continue };
+            let text = serde_json::to_string(&block_view(&x.block, tip)).unwrap_or_default();
+            if socket.send(Message::Text(text.into())).await.is_err() {
+                return;
+            }
+            sent = Some(h);
+        }
+    }
+    while let Ok(text) = live.recv().await {
+        let height = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["height"].as_u64());
+        match (height, sent) {
+            (Some(h), Some(s)) if h <= s => continue,
+            (Some(h), _) => sent = Some(h),
+            // A reorganisation notice: later blocks at lower heights are new.
+            (None, _) => sent = None,
+        }
+        if socket.send(Message::Text(text.into())).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Watches the store's tip and publishes new blocks (and `{"reorg": height}` on rollbacks) to
+/// WebSocket clients.
+pub fn spawn_tip_watcher(api: Arc<Api>, every: std::time::Duration) {
+    tokio::spawn(async move {
+        let mut last: Option<(u64, String)> = None;
+        loop {
+            tokio::time::sleep(every).await;
+            let Ok(Some(tip)) = api.blocking(|s| s.tip()).await else { continue };
+            if last.as_ref() == Some(&tip) {
+                continue;
+            }
+            let start = match &last {
+                Some((h, hash)) => {
+                    let (h, hash) = (*h, hash.clone());
+                    let same = api.blocking(move |s| s.hash_at(h)).await.ok().flatten() == Some(hash);
+                    if same {
+                        h + 1
+                    } else {
+                        api.reorgs.fetch_add(1, Ordering::Relaxed);
+                        let _ = api.blocks.send(serde_json::json!({ "reorg": h.min(tip.0) }).to_string());
+                        tip.0.saturating_sub(10)
+                    }
+                }
+                None => tip.0,
+            };
+            for h in start..=tip.0 {
+                if let Ok(Some(x)) = api.blocking(move |s| s.block(h)).await {
+                    let _ = api.blocks.send(serde_json::to_string(&block_view(&x.block, tip.0)).unwrap_or_default());
+                }
+            }
+            last = Some(tip);
+        }
+    });
+}
+
+async fn limit_rate(
+    State(api): State<Arc<Api>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if !api.limiter.allow(peer.ip(), Instant::now()) {
+        api.metrics.rate_limited();
+        return ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate limited").into_response();
+    }
+    let started = Instant::now();
+    let method = req.method().as_str().to_owned();
+    let template = req.extensions().get::<MatchedPath>().map(|m| m.as_str().to_owned());
+    let mut r = next.run(req).await;
+    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    api.metrics.record(&method, template.as_deref(), r.status().as_u16(), elapsed);
+    let h = r.headers_mut();
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("public, max-age=2"));
+    r
+}
+
+/// The routes, documented one by one in [`OPENAPI`].
+pub const ROUTES: &[(&str, &str)] = &[
+    ("get", "/v1/status"),
+    ("get", "/v1/blocks"),
+    ("get", "/v1/blocks/{id}"),
+    ("get", "/v1/tx/{id}"),
+    ("post", "/v1/tx"),
+    ("get", "/v1/address/{address}"),
+    ("get", "/v1/address/{address}/txs"),
+    ("get", "/v1/address/{address}/rewards"),
+    ("get", "/v1/network"),
+    ("get", "/v1/supply"),
+    ("get", "/v1/ai"),
+    ("get", "/v1/contribution"),
+    ("get", "/v1/proofs"),
+    ("get", "/v1/tables"),
+    ("get", "/v1/openapi.json"),
+    ("post", "/v1/graphql"),
+    ("get", "/v1/stream"),
+];
+
+/// The HTTP routes.
+pub fn router(api: Arc<Api>) -> axum::Router {
+    axum::Router::new()
+        .route("/v1/status", get(status))
+        .route("/v1/blocks", get(blocks))
+        .route("/v1/blocks/{id}", get(block))
+        .route("/v1/tx/{id}", get(tx))
+        .route("/v1/tx", post(broadcast))
+        .route("/v1/address/{address}", get(address))
+        .route("/v1/address/{address}/txs", get(address_txs))
+        .route("/v1/address/{address}/rewards", get(address_rewards))
+        .route("/v1/network", get(network))
+        .route("/v1/supply", get(supply))
+        .route("/v1/ai", get(ai))
+        .route("/v1/contribution", get(contribution_counts))
+        .route("/v1/proofs", get(proofs))
+        .route("/v1/tables", get(tables))
+        .route("/v1/openapi.json", get(openapi))
+        .route("/v1/graphql", post(graphql))
+        .route("/v1/stream", get(stream))
+        .layer(DefaultBodyLimit::max(MAX_TX_BYTES))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&api), limit_rate))
+        .with_state(api)
+}
+
+impl Api {
+    /// The Prometheus exposition document of this API.
+    #[must_use]
+    pub fn metrics_text(&self) -> String {
+        self.metrics.render()
+    }
+}
+
+/// The metrics router (`GET /metrics`), served on its own listener (loopback or `WireGuard`).
+pub fn metrics_router(api: Arc<Api>) -> axum::Router {
+    axum::Router::new()
+        .route(
+            "/metrics",
+            get(|State(api): State<Arc<Api>>| async move {
+                ([(header::CONTENT_TYPE, swanomaly_metrics::CONTENT_TYPE)], api.metrics_text())
+            }),
+        )
+        .with_state(api)
+}
+
+/// Read-only GraphQL over the same data.
+pub struct QueryRoot;
+
+fn store<'a>(ctx: &Context<'a>) -> async_graphql::Result<&'a Arc<dyn Store>> {
+    ctx.data::<Arc<dyn Store>>()
+}
+
+async fn gq<T: Send + 'static>(
+    ctx: &Context<'_>,
+    f: impl FnOnce(&dyn Store) -> Result<T, IndexError> + Send + 'static,
+) -> async_graphql::Result<T> {
+    let s = Arc::clone(store(ctx)?);
+    tokio::task::spawn_blocking(move || f(s.as_ref()))
+        .await
+        .map_err(|_| async_graphql::Error::new("store task failed"))?
+        .map_err(|e| async_graphql::Error::new(e.to_string()))
+}
+
+#[Object]
+impl QueryRoot {
+    async fn status(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<StatusView>> {
+        Ok(gq(ctx, |s| s.tip()).await?.map(|(height, hash)| StatusView { height, hash }))
+    }
+
+    async fn blocks(
+        &self,
+        ctx: &Context<'_>,
+        before: Option<u64>,
+        limit: Option<u32>,
+    ) -> async_graphql::Result<Vec<BlockView>> {
+        let tip = gq(ctx, |s| s.tip()).await?.map_or(0, |(h, _)| h);
+        let lim = self::limit(limit);
+        Ok(gq(ctx, move |s| s.blocks(before, lim)).await?.iter().map(|b| block_view(b, tip)).collect())
+    }
+
+    async fn block(&self, ctx: &Context<'_>, height: u64) -> async_graphql::Result<Option<BlockDetail>> {
+        let tip = gq(ctx, |s| s.tip()).await?.map_or(0, |(h, _)| h);
+        Ok(gq(ctx, move |s| s.block(height)).await?.map(|x| detail(&x, tip)))
+    }
+
+    async fn transaction(&self, ctx: &Context<'_>, id: String) -> async_graphql::Result<Option<TxView>> {
+        Ok(gq(ctx, move |s| s.tx(&id.to_ascii_lowercase())).await?.map(|t| tx_view(&t)))
+    }
+
+    async fn address_transactions(
+        &self,
+        ctx: &Context<'_>,
+        address: String,
+        limit: Option<u32>,
+    ) -> async_graphql::Result<Vec<TxView>> {
+        let lim = self::limit(limit);
+        Ok(gq(ctx, move |s| s.address_txs(&address, lim)).await?.iter().map(tx_view).collect())
+    }
+}
+
+/// The `OpenAPI` 3.1 document of the REST routes.
+pub const OPENAPI: &str = include_str!("../openapi.json");
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,49 @@
+[package]
+name = "swanomaly-pool"
+description = "Reference mining pool for Swanomaly (docs/POOL-OPERATORS.md): templates that pay the pool address, pool shares replayed by the pool, proportional per-round accounting, payouts off the chain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "swanomaly-pool"
+path = "src/main.rs"
+
+[dependencies]
+swanomaly-primitives.workspace = true
+swanomaly-consensus.workspace = true
+swanomaly-crypto.workspace = true
+swanomaly-state.workspace = true
+swanomaly-rpc.workspace = true
+# The same replay as a node runs for every share (ADR 0139): the 12 reference simulators. No devnet producer.
+swanomaly-node = { path = "../swanomaly-node", default-features = false }
+miner-core = { path = "../miner-core" }
+borsh.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+futures.workspace = true
+hex = { workspace = true, features = ["std"] }
+rand.workspace = true
+rand_core.workspace = true
+zeroize.workspace = true
+# The wallets' recovery phrase and key derivation, for `keygen --hybrid` (the same versions as swanomaly-desktop-core).
+bip39 = { version = "3.0.0", default-features = false, features = ["std"] }
+hmac = "0.12.1"
+sha2 = "0.10.9"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }
+tokio-stream = { workspace = true, features = ["net", "sync"] }
+tonic = { workspace = true, features = ["transport", "channel", "codegen", "router", "server", "tls-ring", "tls-native-roots"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+swanomaly-miner = { path = "../swanomaly-miner" }
+
+[lints]
+workspace = true

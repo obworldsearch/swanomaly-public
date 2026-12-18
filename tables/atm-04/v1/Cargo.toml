@@ -1,0 +1,18 @@
+[package]
+name = "table-atm-04-v1"
+description = "ATM-04 v1, tropical cyclone intensity: Emanuel (2017) fast intensity simulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+swanomaly-fixmath.workspace = true
+swanomaly-primitives = { workspace = true, default-features = false }
+swanomaly-prng = { path = "../../../crates/swanomaly-prng" }
+swanomaly-tsf = { path = "../../../crates/swanomaly-tsf" }
+swanomaly-engines = { path = "../../../crates/swanomaly-engines" }
+
+[lints]
+workspace = true

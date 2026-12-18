@@ -1,0 +1,31 @@
+// @swanomaly/pairing — the phone side of rig pairing through swanomaly-device-relay (§17.4, ADR 0042,
+// ADR 0044): Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s byte-identical to the Rust crate.
+export { CipherState, Handshake, type KeyPair, NoiseError, PROTOCOL, generateKeyPair, keyPairFrom } from "./noise.ts";
+export {
+  type Action,
+  type Envelope,
+  Initiator,
+  Kind,
+  type NoiseKey,
+  type PairingCode,
+  type Peer,
+  PROLOGUE,
+  ROTATE_AFTER_SECONDS,
+  type RigMessage,
+  type RigStatus,
+  Session,
+  admit,
+  decodeEnvelope,
+  encodeEnvelope,
+  formatCode,
+  fromHex,
+  mailboxOf,
+  needsRotation,
+  newNoiseKey,
+  parseCode,
+  parseMessage,
+  peerFromCode,
+  taggedHash,
+  toHex,
+} from "./protocol.ts";
+export { RelayClient, type Watch } from "./relay.ts";
