@@ -13,6 +13,7 @@ import { money, moneyShort } from "./money.ts";
 import { Rise } from "./motion.tsx";
 import { StatusMark, StatusPill } from "./status.tsx";
 import { usePalette } from "./theme.ts";
+import { BlockSeal } from "./wow.tsx";
 import { AddressChunks, Banner, Body, Button, Card, Fact, H1, Icon, type IconName, Segmented, Skeleton } from "./ui.tsx";
 
 /** One line of the activity list: a payment on the chain or one that is pending. */
@@ -69,7 +70,7 @@ export function ActivityRow({ row, onOpen, last }: { row: Row; onOpen: () => voi
   const status = row.pending ? "Pending" : row.confirmations === null ? `Block ${row.height?.toLocaleString("en-US")}` : `${row.confirmations.toLocaleString("en-US")} confirmation${row.confirmations === 1 ? "" : "s"}`;
   return (
     <Pressable testID="activity-row" accessibilityRole="button" onPress={onOpen} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 64, paddingVertical: 10, borderBottomWidth: last ? 0 : 1, borderBottomColor: p.hairline, opacity: pressed ? 0.7 : 1 })}>
-      <View style={{ width: 40, height: 40, borderRadius: 8, borderWidth: 1, borderColor: p.hairline, backgroundColor: p.bg, alignItems: "center", justifyContent: "center" }}>
+      <View style={{ width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: row.direction === "received" ? p["proof-verified"] : p.hairline, backgroundColor: p.bg, alignItems: "center", justifyContent: "center" }}>
         <Icon name={DIR_ICON[row.direction]} size={20} color={row.direction === "received" ? p["proof-verified"] : p.text} />
       </View>
       <View style={{ flex: 1, gap: 2 }}>
@@ -182,6 +183,7 @@ export function ActivityDetail({ ctx, id, onBack, explorer }: { ctx: Ctx; id: st
         <StatusMark state={state} size={72} />
         <H1>{heading}</H1>
         <StatusPill status={row.pending ? (slow ? "stale" : "pending") : "verified"} label={row.pending ? (slow ? "Taking longer than usual" : "Pending") : `Confirmed${row.confirmations ? ` · ${row.confirmations.toLocaleString("en-US")} confirmation${row.confirmations === 1 ? "" : "s"}` : ""}`} testID="detail-status" />
+        {!row.pending && height !== null ? <BlockSeal ctx={ctx} height={height} size={140} caption={`Sealed in block ${height.toLocaleString("en-US")}`} /> : null}
         {row.pending ? <Body muted>{slow ? "The network accepted this payment and it is taking longer than usual to be included. Nothing is lost and you do not need to send it again. " : "The network accepted this payment. It becomes final when a block includes it, usually within a few seconds. "}This screen updates by itself.</Body> : null}
         <View>
           <Fact label={row.direction === "received" ? "You received" : "Amount"}><AmountLine row={row} /></Fact>

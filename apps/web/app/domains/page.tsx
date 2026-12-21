@@ -1,4 +1,4 @@
-// Domains and tables (§17.2): the eight science families, the twelve tables in play, then the 29 domains of the catalogue.
+// Domains and tables (§17.2): the eight science families, the seven launch tables in play, then the 29 domains of the catalogue.
 // The registry on the public API decides what is active; when it does not answer, the page falls back to the launch list
 // and says so. A family is always named next to its colour.
 import type { Metadata } from "next";
@@ -10,11 +10,11 @@ import { FAMILIES, GROUP_NAMES } from "@swanomaly/ui";
 import { Callout, Page, PageHero, Section } from "@/components/blocks";
 import { api } from "@/lib/api";
 import { GROUP_ORDER, GROUP_SHORT, groupOfTable, type GroupKey } from "@/lib/scene";
-import { LAUNCH_TABLES } from "@/lib/site";
+import { DATA_CREDITS, LAUNCH_TABLES } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Domains and tables",
-  description: "The twelve simulation tables in play on the Swanomaly testnet, the eight science families and the 29 research domains of the catalogue.",
+  description: "The seven simulation tables of the Swanomaly mainnet launch set, the eight science families and the 29 research domains of the catalogue.",
 };
 export const dynamic = "force-dynamic";
 
@@ -31,7 +31,7 @@ export default function Domains() {
     <Page>
       <PageHero
         eyebrow="Domains and tables"
-        title="Twelve tables in play, 29 domains in the catalogue"
+        title="Seven launch tables, 29 domains in the catalogue"
         lead="A table is one simulation scenario: a simulator, its engines and a rarity curve. Each block, the protocol draws one table, and every miner works on it."
         seed={11}
       />
@@ -96,7 +96,7 @@ async function Live() {
       <Section id="tables" eyebrow="In play" title={`${inPlay.length} tables, one drawn for every block`}>
         <div className="table-scroll" tabIndex={0} role="region" aria-label="Tables in play">
           <table className="ledger">
-            <caption className="sr-only">Simulation tables in play on the testnet</caption>
+            <caption className="sr-only">Simulation tables in play</caption>
             <thead>
               <tr>
                 <th scope="col">Table</th>
@@ -119,7 +119,7 @@ async function Live() {
                       <span className={`fchip fam fam-${g ?? "none"}`}>{g ? GROUP_SHORT[g] : "Unknown"}</span>
                     </td>
                     <td className="wrap-cell">{fam ? <Link href={`/domains/${fam.code.toLowerCase()}`}>{fam.name}</Link> : t.family}</td>
-                    <td>{e?.cuda ? "CPU, NVIDIA GPU" : "CPU"}</td>
+                    <td>{e?.cuda ? "CPU, NVIDIA GPU (in the sources)" : "CPU"}</td>
                   </tr>
                 );
               })}
@@ -127,10 +127,33 @@ async function Live() {
           </table>
         </div>
         <p>
-          CYB-01 models an abstract epidemic of software on a synthetic network; no table helps anyone cause harm, and the catalogue keeps health, biology, chemistry and cyber
-          subjects at population, system or aggregate level. Because winning attempts are public, each table’s output is reviewed once more with that in mind, and a table that
-          fails the review is not part of launch.
+          No table helps anyone cause harm, and the catalogue keeps health, biology, chemistry and cyber subjects at population, system or aggregate level. Because winning attempts are
+          public, each table’s output is reviewed once more with that in mind, and a table that fails the review is not part of launch.
         </p>
+      </Section>
+
+      <Section id="learning" eyebrow="The models" title="What each launch table’s model learns from">
+        <p>
+          Small open models learn modest, verified patterns on real public data, scored on held-out data, never a discovery. Each of the seven launch tables trains one small model on a file of real public
+          records that is fixed when the network starts, and the model is scored on records it never trained on. It changes nothing about which blocks are valid or who is paid.
+        </p>
+        <ul>
+          {LAUNCH_TABLES.map((t) => (
+            <li key={t.code}>
+              <strong>{t.code}</strong>, {t.name}: {t.learns}.
+            </li>
+          ))}
+        </ul>
+        <p>
+          The two vetting tasks (SWX-04 and SPA-06) are not the physics of their tables, and neither finds a planet or claims one. The Kepler task is not a prospective test: it says what the archive
+          decided for stars held out at random. The PHY-12 task is not a physics result.
+        </p>
+        <h3>Credits</h3>
+        <ul>
+          {DATA_CREDITS.map((c) => (
+            <li key={c}>{c}</li>
+          ))}
+        </ul>
       </Section>
 
       <Section id="domains" eyebrow="The catalogue" title="29 domains">

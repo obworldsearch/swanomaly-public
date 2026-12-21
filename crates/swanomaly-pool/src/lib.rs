@@ -15,6 +15,7 @@
 //! The scheme is named **proportional per round** and has the weaknesses of every proportional scheme (see [`split`]): it is a reference
 //! implementation, not a claim that this is the best way to share rewards.
 
+pub mod gate;
 pub mod keyfile;
 pub mod ledger;
 pub mod payout;

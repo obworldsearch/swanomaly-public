@@ -7,10 +7,12 @@ import { type Ctx } from "./ctx.ts";
 import { AdvancedCard, QuantumCard } from "./Advanced.tsx";
 import { useChain } from "./chain.tsx";
 import { Fact } from "./ui.tsx";
+import { CopyButton } from "./bits.tsx";
+import { addressPrefix } from "./words.ts";
 import { deviceLockOn, isWeb, readPhrase, savePhrase } from "./platform.ts";
 import { type ThemeName, usePalette } from "./theme.ts";
 import { Rise } from "./motion.tsx";
-import { Banner, Body, Button, Card, Field, H1, Segmented, Toggle, Words } from "./ui.tsx";
+import { AddressChunks, Badge, Banner, Body, Button, Card, Field, H1, Segmented, Toggle, Words } from "./ui.tsx";
 
 export function Settings({ ctx, theme, onTheme, apiBase, onApi, explorer, onExplorer, onLock, onForget }: { ctx: Ctx; theme: ThemeName; onTheme: (t: ThemeName) => void; apiBase: string; onApi: (s: string) => void; explorer: string; onExplorer: (s: string) => void; onLock: () => void; onForget: () => void }) {
   const p = usePalette();
@@ -55,7 +57,13 @@ export function Settings({ ctx, theme, onTheme, apiBase, onApi, explorer, onExpl
 
   return (
     <Rise>
-      <H1 lead="Security, appearance, the network and the classical address.">Settings</H1>
+      <H1 lead="Your accounts, security, appearance, the network and the classical address.">Settings</H1>
+      <Card title="Your accounts">
+        <Badge tone="success" icon="shield">Hybrid address · primary</Badge>
+        <AddressChunks address={ctx.accounts.hybrid.address} testID="settings-hybrid-address" />
+        <CopyButton text={ctx.accounts.hybrid.address} label="Copy address" />
+        <Body muted small>{`The same 24 words open a classical account too; it stays visible below, under Advanced. Addresses of this ${ctx.network} start with ${addressPrefix(ctx.network)}.`}</Body>
+      </Card>
       <Card title="Security">
         <Body muted>Locking clears the keys from this {isWeb ? "tab" : "phone"}'s memory. {isWeb ? "You unlock with your password." : lockOn ? "You unlock with your biometrics or passcode." : "The wallet opens without asking until you turn the device lock on."}</Body>
         <Button kind="secondary" icon="lock" label="Lock now" onPress={onLock} testID="lock" />
@@ -83,6 +91,7 @@ export function Settings({ ctx, theme, onTheme, apiBase, onApi, explorer, onExpl
       <Card title="Network">
         <View>
           <Fact label="Network">{ctx.network}</Fact>
+          <Fact label="Address prefix">{addressPrefix(ctx.network)}</Fact>
           <Fact label="Connection">{chain.error ? "Offline" : chain.tip !== null ? "Live" : "Connecting"}</Fact>
           <Fact label="Chain height" last>{chain.tip === null ? "Not read yet" : chain.tip.toLocaleString("en-US")}</Fact>
         </View>
@@ -90,10 +99,15 @@ export function Settings({ ctx, theme, onTheme, apiBase, onApi, explorer, onExpl
         <Field label="Explorer address (optional)" value={expl} onChangeText={setExpl} hint="Adds an “Open in the explorer” link to payments." />
         <Button kind="secondary" label="Save" onPress={() => { onApi(base.trim()); onExplorer(expl.trim()); }} testID="save-network" />
       </Card>
+      {ctx.network === "mainnet" ? null : (
+        <Banner tone="warning" title={ctx.network === "testnet" ? "You are on the testnet" : "You are on a development network"}>
+          {`This wallet is connected to the ${ctx.network}, not the mainnet. Its addresses start with ${addressPrefix(ctx.network)}, and the same recovery phrase opens separate accounts on the mainnet, whose addresses start with ${addressPrefix("mainnet")}.`}
+        </Banner>
+      )}
       <AdvancedCard ctx={ctx} />
       <QuantumCard ctx={ctx} />
       <Card title="Notifications">
-        <Body muted>Push notifications for watched addresses need the Apple and Firebase accounts (ADR 0042); they come in a later version.</Body>
+        <Body muted>Push notifications for watched addresses are not part of this version. The wallet reads the network while it is open.</Body>
       </Card>
       <Card title="Remove this wallet" tone="danger">
         {confirmForget ? (

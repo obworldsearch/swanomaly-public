@@ -22,7 +22,7 @@ test("the details step checks the amount against the spendable balance and the m
   assert.match(checkDraft({ to: "x", amountText: "0", memo: "" }, 1).errors.amount!, /positive amount/);
   assert.match(checkDraft({ to: "x", amountText: "6", memo: "" }, 500_000_000).errors.amount!, /more than your spendable balance/);
   assert.equal(checkDraft({ to: "x", amountText: "6", memo: "" }, null).errors.amount, undefined, "balance unknown: the node decides");
-  assert.match(checkDraft({ to: "x", amountText: "1", memo: "é".repeat(MEMO_MAX_BYTES / 2 + 1) }, null).errors.memo!, /128 bytes/);
+  assert.match(checkDraft({ to: "x", amountText: "1", memo: "é".repeat(MEMO_MAX_BYTES / 2 + 1) }, null).errors.memo!, /64 bytes/);
   assert.match(checkDraft({ to: "dswnm1 abc", amountText: "1", memo: "" }, null).errors.to!, /no spaces/);
 });
 
@@ -116,7 +116,7 @@ test("the diagnostics report is complete, short about addresses and holds no sec
   const text = diagnosticsReport({
     version: "0.1.0", network: "testnet", node: "https://node.example", api: "https://api.example", mode: "pool",
     walletAddress: "tswnm1qrfmx8q3ssj6ue7q3jh50dmdf30p6asg3qazj3rd", cores: 16, power: "balanced", cpuName: "Test CPU", gpuNames: [],
-    health: { node: "connected, height 10", api: "unreachable" }, online: true,
+    health: { node: "connected, height 10", api: "unreachable" }, online: true, engine: "Processor: No GPU engine for this table, the processor mines it",
     miner: { running: true, height: 10, rate: 48_200, shares: 5, sharesAccepted: 4, blocks: 0, error: null }, logs, generated: "2026-12-12 10:00 UTC",
   });
   assert.match(text, /^Swanomaly Miner 0\.1\.0\nGenerated 2026-12-12 10:00 UTC/);
@@ -125,6 +125,7 @@ test("the diagnostics report is complete, short about addresses and holds no sec
   assert.doesNotMatch(text, /tswnm1qrfmx8q3ssj6ue7q3jh50dmdf30p6asg3qazj3rd/);
   assert.match(text, /Graphics: none found/);
   assert.match(text, /Shares: 4 accepted of 5 sent/);
+  assert.match(text, /Engine: Processor: No GPU engine/);
   assert.match(text, new RegExp(`last ${REPORT_LINES} lines`));
   assert.ok(text.includes("line 299") && !text.includes("line 100\n"), "only the newest lines");
   assert.doesNotMatch(text, /password|phrase|secret/i);

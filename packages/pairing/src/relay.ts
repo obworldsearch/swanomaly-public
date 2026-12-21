@@ -2,7 +2,7 @@
 // browsers, React Native and Node 22+.
 import { ed25519 } from "@noble/curves/ed25519.js";
 
-import { fromHex, mailboxOf, taggedHash, toHex } from "./protocol.ts";
+import { authMessage, fromHex, mailboxOf, relayId, toHex } from "./protocol.ts";
 
 export interface Watch {
   platform: "apns" | "fcm";
@@ -37,7 +37,7 @@ export class RelayClient {
       const first = await c.next(timeoutMs);
       if (first instanceof Uint8Array || !("challenge" in first)) throw new Error("relay did not send a challenge");
       const pub = ed25519.getPublicKey(secret);
-      const sig = ed25519.sign(taggedHash("swanomaly/v1/relay-auth", fromHex(first.challenge, 32)), secret);
+      const sig = ed25519.sign(authMessage(relayId(url), fromHex(first.challenge, 32)), secret);
       ws.send(JSON.stringify({ auth: { key: toHex(pub), sig: toHex(sig) } }));
       const ready = await c.next(timeoutMs);
       if (ready instanceof Uint8Array || !("ready" in ready) || ready.ready !== toHex(c.mailbox)) throw new Error("relay refused the key");

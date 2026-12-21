@@ -95,6 +95,11 @@ impl StateKey {
     pub fn dataset(table_id: u32) -> StateKey {
         StateKey { kind: StateKind::Dataset, id: table_id.to_le_bytes().to_vec() }
     }
+    /// The founder's payout address, id = empty (ADR 0164).
+    #[must_use]
+    pub fn founder_payout() -> StateKey {
+        StateKey { kind: StateKind::FounderPayout, id: Vec::new() }
+    }
     /// Training switches, id = empty (ADR 0142).
     #[must_use]
     pub fn training_params() -> StateKey {
@@ -370,6 +375,13 @@ impl<'a> Overlay<'a> {
     #[must_use]
     pub fn new(store: &'a Store) -> Overlay<'a> {
         Overlay { store, writes: BTreeMap::new(), journal: Vec::new() }
+    }
+
+    /// A read view of an earlier state: the committed store with `writes` applied on top (the previous values of the undo records of
+    /// the blocks above a fork point, newest first, give the state of the fork point).
+    #[must_use]
+    pub fn with_writes(store: &'a Store, writes: BTreeMap<StateKey, Option<Vec<u8>>>) -> Overlay<'a> {
+        Overlay { store, writes, journal: Vec::new() }
     }
 
     /// The committed store underneath.

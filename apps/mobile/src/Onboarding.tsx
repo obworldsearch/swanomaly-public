@@ -1,20 +1,29 @@
 // Onboarding (§17.2, §17.3, §17.4): create or restore a wallet with the §17.3 derivation, the recovery phrase with its safety
-// copy, a check of three words, then how the wallet is locked (the device lock on a phone, a password in the browser preview).
+// copy, a check of three words (or, on a restore, the addresses the phrase opens), then how the wallet is locked (the device lock
+// on a phone, a password in the browser preview).
 import { useMemo, useState } from "react";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 
-import { CHAIN_ID, type Network, accountKey, isRecoveryPhrase, newRecoveryPhrase, primaryAddress, wipeKeys } from "@swanomaly/wallet";
+import { CHAIN_ID, type Network, accountKey, isRecoveryPhrase, newRecoveryPhrase, primaryAddress, walletAccounts, wipeKeys } from "@swanomaly/wallet";
 
 import { HybridNote } from "./bits.tsx";
+import { Rise, Stamp } from "./motion.tsx";
 import { isWeb, kv, savePhrase } from "./platform.ts";
-import { Banner, Body, Button, Card, Check, Field, H1, HiddenH1, Icon, type IconName, Stepper, Toggle, Words } from "./ui.tsx";
 import { usePalette } from "./theme.ts";
-import { Text } from "react-native";
+import { AddressChunks, Banner, Body, Button, Card, Check, Field, H1, HiddenH1, Icon, type IconName, Stepper, Toggle, Words } from "./ui.tsx";
+import { SealImage } from "./wow.tsx";
+import { addressPrefix, networkLine } from "./words.ts";
 
-type Step = { kind: "start" } | { kind: "write"; phrase: string } | { kind: "check"; phrase: string } | { kind: "import" } | { kind: "lock"; phrase: string; origin: "create" | "import" };
+type Step =
+  | { kind: "start" }
+  | { kind: "write"; phrase: string }
+  | { kind: "check"; phrase: string }
+  | { kind: "import" }
+  | { kind: "restore"; phrase: string }
+  | { kind: "lock"; phrase: string; origin: "create" | "import" };
 
-const CREATE_STEPS = ["Write down", "Confirm", "Protect"] as const;
-const IMPORT_STEPS = ["Enter phrase", "Protect"] as const;
+export const CREATE_STEPS = ["Write down", "Confirm", "Protect"] as const;
+export const IMPORT_STEPS = ["Enter phrase", "Check", "Protect"] as const;
 
 export function Onboarding({ network, onDone }: { network: Network; onDone: (phrase: string) => void }) {
   const [step, setStep] = useState<Step>({ kind: "start" });
@@ -24,8 +33,9 @@ export function Onboarding({ network, onDone }: { network: Network; onDone: (phr
       <HiddenH1>Set up your wallet</HiddenH1>
       {step.kind === "write" ? <Write phrase={step.phrase} onBack={() => setStep({ kind: "start" })} onNext={() => setStep({ kind: "check", phrase: step.phrase })} /> : null}
       {step.kind === "check" ? <CheckPhrase phrase={step.phrase} onBack={() => setStep({ kind: "write", phrase: step.phrase })} onNext={() => setStep({ kind: "lock", phrase: step.phrase, origin: "create" })} /> : null}
-      {step.kind === "import" ? <Import onBack={() => setStep({ kind: "start" })} onNext={(phrase) => setStep({ kind: "lock", phrase, origin: "import" })} /> : null}
-      {step.kind === "lock" ? <Lock network={network} phrase={step.phrase} origin={step.origin} onBack={() => setStep(step.origin === "create" ? { kind: "check", phrase: step.phrase } : { kind: "import" })} onDone={onDone} /> : null}
+      {step.kind === "import" ? <Import onBack={() => setStep({ kind: "start" })} onNext={(phrase) => setStep({ kind: "restore", phrase })} /> : null}
+      {step.kind === "restore" ? <RestoreCheck network={network} phrase={step.phrase} onBack={() => setStep({ kind: "import" })} onNext={() => setStep({ kind: "lock", phrase: step.phrase, origin: "import" })} /> : null}
+      {step.kind === "lock" ? <Lock network={network} phrase={step.phrase} origin={step.origin} onBack={() => setStep(step.origin === "create" ? { kind: "check", phrase: step.phrase } : { kind: "restore", phrase: step.phrase })} onDone={onDone} /> : null}
     </View>
   );
 }
@@ -45,22 +55,38 @@ function Point({ icon, title, children }: { icon: IconName; title: string; child
   );
 }
 
+/** Brand art for the welcome screen: a wax seal drawn by the same code as the seals of blocks, from a fixed value. */
+const ART_HASH = "5eed0f3a9c71b2d84e6a1c05f7d93b28a4e61c0d5b7f9283a6c4d1e0f5b7a392";
+
 function Start({ network, onCreate, onImport }: { network: Network; onCreate: () => void; onImport: () => void }) {
+  const p = usePalette();
+  const device = isWeb ? "device" : "phone";
+  const prefix = addressPrefix(network);
   return (
-    <View style={{ gap: 20 }}>
-      <H1 lead={isWeb ? "Keys and signing stay on this device. The recovery phrase is encrypted before it is stored." : "Keys and signing stay on this phone. The recovery phrase goes to the phone's secure storage."}>Your keys, sealed on this {isWeb ? "device" : "phone"}</H1>
+    <Rise>
+      <View style={{ alignItems: "center", gap: 6, paddingTop: 8 }}>
+        <Stamp id={ART_HASH} size={156}>
+          <SealImage hash={ART_HASH} height={1} table={1003} size={156} label="Swanomaly seal" />
+        </Stamp>
+      </View>
+      <H1 lead={isWeb ? "Keys and signing stay on this device. The recovery phrase is encrypted before it is stored." : "Keys and signing stay on this phone. The recovery phrase goes to the phone's secure storage."}>{`Your keys, sealed on this ${device}`}</H1>
       <Card title="Set up your wallet">
         <View style={{ gap: 16 }}>
-          <Point icon="lock" title={`Your keys stay on this ${isWeb ? "device" : "phone"}`}>Nobody, Swanomaly included, can see them or recover them for you.</Point>
-          <Point icon="shield" title="One recovery phrase is the only backup">24 words, written on paper. With them you can restore this wallet anywhere.</Point>
+          <Point icon="lock" title={`Your keys stay on this ${device}`}>Nobody, Swanomaly included, can see them or recover them for you.</Point>
+          <Point icon="shield" title="A hybrid address, two keys">{`Your main address starts with ${prefix}. It is protected by an Ed25519 key and an ML-DSA-65 key, one of them quantum-resistant.`}</Point>
+          <Point icon="refresh" title="Two accounts from one phrase">The same 24 words open your hybrid account (primary) and a classical account. Both stay visible, so nothing sent to either is ever out of sight.</Point>
+          <Point icon="eye" title="One recovery phrase is the only backup">24 words, written on paper. With them you can restore this wallet anywhere.</Point>
           <Point icon="home" title="Made for everyday amounts">Keep savings in the desktop wallet.</Point>
         </View>
         <HybridNote chainId={CHAIN_ID[network]} />
         <Button label="Create a new wallet" onPress={onCreate} testID="create-wallet" />
         <Button kind="secondary" label="Import a recovery phrase" onPress={onImport} />
-        <Body muted small>Network: {network}</Body>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: network === "mainnet" ? p.live : p.warning }} />
+          <Body muted small>{networkLine(network)}</Body>
+        </View>
       </Card>
-    </View>
+    </Rise>
   );
 }
 
@@ -74,7 +100,7 @@ function Write({ phrase, onBack, onNext }: { phrase: string; onBack: () => void;
       <Card title="Write down your recovery phrase">
         <Banner tone="warning" title="Anyone who has these words controls your funds">Swanomaly cannot recover them if you lose them, and will never ask you for them.</Banner>
         <View style={{ gap: 6 }}>
-          <Body small muted>Write the 24 words on paper, in this order, and keep the paper somewhere safe.</Body>
+          <Body small muted>Write the 24 words on paper, in this order. Make two copies and keep them in two different safe places.</Body>
           <Body small muted>Do not take a screenshot, copy them into a notes app, or store them online.</Body>
           <Body small muted>Never type them into a website or tell them to anyone, even someone who says they work for Swanomaly.</Body>
         </View>
@@ -135,6 +161,40 @@ function Import({ onBack, onNext }: { onBack: () => void; onNext: (phrase: strin
         <View style={{ flexDirection: "row", gap: 12 }}>
           <Button grow kind="secondary" icon="left" label="Back" onPress={onBack} />
           <Button grow label="Continue" iconEnd="right" disabled={count === 0} onPress={() => (isRecoveryPhrase(text) ? onNext(text.trim().toLowerCase().split(/\s+/).join(" ")) : setError("This is not a valid 24-word recovery phrase. A word is misspelled or missing, or the order is wrong. Check each word against your paper."))} />
+        </View>
+      </Card>
+    </>
+  );
+}
+
+/** The restore check: the addresses this phrase opens, to compare with the ones the person knows before anything is stored. */
+function RestoreCheck({ network, phrase, onBack, onNext }: { network: Network; phrase: string; onBack: () => void; onNext: () => void }) {
+  const addresses = useMemo(() => {
+    const key = accountKey(phrase, network, 0);
+    try {
+      const a = walletAccounts(key, network);
+      return { hybrid: a.hybrid.address, classical: a.classical.address };
+    } finally {
+      wipeKeys(key);
+    }
+  }, [phrase, network]);
+  return (
+    <>
+      <Stepper steps={IMPORT_STEPS} current={1} label="Wallet setup" />
+      <Card title="Is this your wallet?">
+        <Body muted>These two addresses come from the words you entered. Compare the first and the last group with an address you already know. If they differ, a word is wrong: go back and check your paper.</Body>
+        <View style={{ gap: 8 }}>
+          <Body strong>Hybrid address (primary)</Body>
+          <AddressChunks address={addresses.hybrid} check testID="restore-hybrid" />
+        </View>
+        <View style={{ gap: 8 }}>
+          <Body strong>Classical address</Body>
+          <AddressChunks address={addresses.classical} check testID="restore-classical" />
+          <Body muted small>Earlier wallets used this kind of address. Funds sent to it are yours and stay visible in the wallet.</Body>
+        </View>
+        <View style={{ flexDirection: "row", gap: 12 }}>
+          <Button grow kind="secondary" icon="left" label="Check the words" onPress={onBack} />
+          <Button grow label="This is my wallet" iconEnd="right" onPress={onNext} testID="restore-ok" />
         </View>
       </Card>
     </>

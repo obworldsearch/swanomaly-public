@@ -65,6 +65,19 @@ fn paid_to(sent: &[Vec<u8>], worker: &swanomaly_primitives::Address) -> Vec<u64>
         .collect()
 }
 
+/// Puts every transaction the node was sent into a block at `height`, moves the tip there and sets the account nonce to `nonce`: the payments are
+/// mined.
+fn mine_sent(chain: &Arc<Mutex<Chain>>, height: u64, nonce: u64) {
+    let mut c = chain.lock().unwrap();
+    let unique: std::collections::BTreeSet<Vec<u8>> = c.sent.iter().cloned().collect();
+    let txs: Vec<SignedTransaction> = unique.iter().map(|r| borsh::from_slice(r).unwrap()).collect();
+    let mut block = block_of(address(200), height, [0; 32], vec![]);
+    block.body.transactions = txs;
+    c.blocks.insert(height, (block, hash_of(0xc6, height)));
+    c.tip = height;
+    c.nonce = nonce;
+}
+
 #[tokio::test]
 async fn credits_are_booked_split_matured_voided_on_reorg_and_paid() {
     let dir = tempfile::tempdir().unwrap();
@@ -112,6 +125,7 @@ async fn credits_are_booked_split_matured_voided_on_reorg_and_paid() {
         network: NET,
         fee: Fee::new(1_000).unwrap(),
         start_height: Some(0),
+        final_heights: Mutex::default(),
     };
 
     // 1. Booking: blocks 1..=9 (one block of lag below the tip 10).
@@ -177,7 +191,7 @@ async fn credits_are_booked_split_matured_voided_on_reorg_and_paid() {
     assert_eq!((again.sent.len(), again.resent), (0, 2));
     assert_eq!(chain.lock().unwrap().sent.len(), 4);
     assert_eq!(ledger.books().unwrap().paid.len(), 2);
-    chain.lock().unwrap().nonce = 2;
+    mine_sent(&chain, 726, 2);
 
     // 6. At tip 800 every booked credit has matured. A worker under the minimum is not paid yet.
     chain.lock().unwrap().tip = 800;
@@ -199,7 +213,7 @@ async fn credits_are_booked_split_matured_voided_on_reorg_and_paid() {
         let paid: u64 = books.paid.iter().map(|p| p.amount).sum::<u64>() + ba.payable() + bb.payable();
         assert!(paid <= credited);
     }
-    chain.lock().unwrap().nonce = 4;
+    mine_sent(&chain, 801, 4);
     let done = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
     assert!(done.sent.is_empty() && done.resent == 0, "everything is paid and confirmed");
 }
@@ -383,4 +397,151 @@ async fn a_key_that_is_not_the_pool_account_is_refused_for_both_addresses_of_ano
         let e = payout::run(&upstream, &ledger, &key, &text(&pool), 1, false).await.unwrap_err();
         assert!(format!("{e:#}").contains("not the key of the pool address"), "{e:#}");
     }
+}
+
+/// Review 2026-12-19, P-6: "the nonce moved" was taken for "the payment is in a block". When another transaction took the nonce, the worker was
+/// recorded as paid and never paid. The payment is looked for in the blocks; not found, it is lost and the worker is paid again.
+#[tokio::test]
+async fn a_payment_whose_nonce_another_transaction_took_is_paid_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let key = PoolKey::from_secret([4; 32]);
+    let pool_text = text(&key.address());
+    let worker = address(21);
+    let upstream = upstream_of(url).await;
+    let ledger = Ledger::open(dir.path()).unwrap();
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 2_000;
+        c.spendable = 10_000_000_000;
+        c.nonce = 0;
+    }
+    book_one(&ledger, 5, &text(&worker), 1_000);
+    let first = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!(first.sent.len(), 1);
+    // The account's nonce moves on, but the block that used it holds another transaction, not the payment.
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 2_001;
+        c.nonce = 1;
+    }
+    let second = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!(second.lost, 1, "the payment never happened");
+    assert_eq!(second.sent.len(), 1, "and the worker is paid again, with the next nonce");
+    let books = ledger.books().unwrap();
+    assert_eq!(books.paid.len(), 1);
+    assert_eq!(books.paid[0].nonce, 1);
+    assert!(books.confirmed.is_empty());
+}
+
+#[tokio::test]
+async fn a_payment_found_in_a_block_is_confirmed_and_not_paid_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let key = PoolKey::from_secret([4; 32]);
+    let pool_text = text(&key.address());
+    let worker = address(21);
+    let upstream = upstream_of(url).await;
+    let ledger = Ledger::open(dir.path()).unwrap();
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 2_000;
+        c.spendable = 10_000_000_000;
+    }
+    book_one(&ledger, 5, &text(&worker), 1_000);
+    assert_eq!(payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap().sent.len(), 1);
+    mine_sent(&chain, 2_001, 1);
+    let next = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!((next.lost, next.sent.len()), (0, 0));
+    let books = ledger.books().unwrap();
+    assert_eq!((books.paid.len(), books.confirmed.len()), (1, 1));
+}
+
+/// P-6: a payment the node refuses for good blocked every later payment, and nothing could remove it.
+#[tokio::test]
+async fn a_payment_the_node_refuses_for_good_can_be_voided_and_is_then_paid_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let key = PoolKey::from_secret([4; 32]);
+    let pool_text = text(&key.address());
+    let worker = address(21);
+    let upstream = upstream_of(url).await;
+    let ledger = Ledger::open(dir.path()).unwrap();
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 2_000;
+        c.spendable = 10_000_000_000;
+        c.refuse_send = Some("fee too low".into());
+    }
+    book_one(&ledger, 5, &text(&worker), 1_000);
+    let e = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap_err();
+    assert!(format!("{e:#}").contains("void-payment"), "{e:#}");
+    let tx = ledger.books().unwrap().paid[0].tx.clone();
+    // Still blocked: the payment is on file and cannot be sent.
+    assert_eq!(payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap().sent.len(), 0);
+    // The node holding it already is not a reason to void it.
+    chain.lock().unwrap().refuse_send = Some("already known".into());
+    assert!(payout::void(&upstream, &ledger, &pool_text, &tx).await.is_err());
+    assert_eq!(ledger.books().unwrap().paid.len(), 1);
+    // A node that takes it makes it pending: not voided either.
+    chain.lock().unwrap().refuse_send = None;
+    assert!(payout::void(&upstream, &ledger, &pool_text, &tx).await.is_err());
+    // Refused for good: voided, and the next payout pays the worker with the nonce that was held.
+    chain.lock().unwrap().refuse_send = Some("fee too low".into());
+    payout::void(&upstream, &ledger, &pool_text, &tx).await.unwrap();
+    assert_eq!(ledger.books().unwrap().paid.len(), 0);
+    chain.lock().unwrap().refuse_send = None;
+    let again = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!(again.sent.len(), 1);
+}
+
+/// Review 2026-12-19, P-5: only the bookings younger than the maturity were checked against the chain. A pool that was down while a reorganisation
+/// replaced a booked block, and came back after the maturity, kept the credit and paid workers from funds the chain never credited.
+#[tokio::test]
+async fn a_credit_whose_block_left_the_chain_while_the_pool_was_down_is_voided_after_maturity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let key = PoolKey::from_secret([4; 32]);
+    let pool = key.address();
+    let a = text(&address(21));
+    let upstream = upstream_of(url).await;
+    let ledger = Ledger::open(dir.path()).unwrap();
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 10;
+        c.blocks.insert(5, (block_of(pool, 5, [5; 32], vec![]), hash_of(0xa5, 5)));
+        c.balances.insert(4, 1_000);
+        c.balances.insert(5, 1_000 + 270);
+        c.spendable = 10_000_000_000_000;
+    }
+    let mut book = ShareBook::default();
+    add_shares(&mut book, (5, [5; 32]), &a, 1, &a, 0);
+    let new_settler = |ledger: &Ledger, book: ShareBook| Settler {
+        upstream: upstream.clone(),
+        ledger: ledger.clone(),
+        shares: Arc::new(Mutex::new(book)),
+        pool,
+        network: NET,
+        fee: Fee::new(0).unwrap(),
+        start_height: Some(0),
+        final_heights: Mutex::default(),
+    };
+    let first = new_settler(&ledger, book);
+    first.run_once().await.unwrap();
+    assert_eq!(ledger.books().unwrap().settled.len(), 1);
+    // The pool is down. A reorganisation replaces block 5, and the tip passes block 5 plus the maturity.
+    {
+        let mut c = chain.lock().unwrap();
+        c.blocks.get_mut(&5).unwrap().1 = hash_of(0xb5, 5);
+        c.tip = 5 + 720 + 50;
+    }
+    // A new process: the booking is checked although it is already mature, and found void.
+    let second = new_settler(&ledger, ShareBook::default());
+    let report = second.run_once().await.unwrap();
+    assert_eq!(report.voided, 1);
+    assert!(ledger.books().unwrap().settled.iter().all(|s| s.hash != hex::encode(hash_of(0xa5, 5))), "the credit of the removed block is gone");
+    // A credit still on the chain is looked at once after maturity and then left alone by that process.
+    let third = new_settler(&ledger, ShareBook::default());
+    let r = third.run_once().await.unwrap();
+    assert_eq!(r.voided, 0);
 }

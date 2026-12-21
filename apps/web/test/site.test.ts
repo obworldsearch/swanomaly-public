@@ -53,6 +53,15 @@ test("every page of the site list has a page file, and every navigation link is 
   for (const l of links) assert.ok(ALL_PATHS.includes(l.href), `navigation links to ${l.href}, which is not in ALL_PATHS`);
 });
 
+test("the footer links to the public source repository and to no other code host page", async () => {
+  const { FOOTER, SOURCE_URL, linkTarget } = await import("../lib/site.ts");
+  assert.equal(SOURCE_URL, "https://github.com/obworldsearch/swanomaly-public");
+  assert.equal(linkTarget("source"), SOURCE_URL);
+  const source = FOOTER.flatMap((c) => c.links).filter((l) => l.external === "source");
+  assert.equal(source.length, 1);
+  assert.equal(source[0]?.label, "Source code");
+});
+
 test("every legal page of the list is written, and none keeps a placeholder", async () => {
   const { ALL_PATHS } = await import("../lib/site.ts");
   const legal = text("lib/legal-content.tsx"); // a .tsx file cannot be imported by node --test
@@ -63,14 +72,38 @@ test("every legal page of the list is written, and none keeps a placeholder", as
 });
 
 test("the launch tables match the chain's table ids", async () => {
-  const { LAUNCH_TABLES } = await import("../lib/site.ts");
-  assert.equal(LAUNCH_TABLES.length, 12);
-  for (const t of LAUNCH_TABLES) {
+  const { LAUNCH_TABLES, TESTNET_TABLES } = await import("../lib/site.ts");
+  // ADR 0157 and ADR 0166: the mainnet launch set is seven tables (the same list as LAUNCH_TABLES in crates/swanomaly-node/src/genesis_file.rs); the testnet keeps its own twelve (ADR 0135).
+  assert.equal(LAUNCH_TABLES.length, 7);
+  assert.deepEqual(LAUNCH_TABLES.map((t) => t.code), ["ATM-03", "ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"]);
+  assert.equal(TESTNET_TABLES.length, 12);
+  for (const t of [...LAUNCH_TABLES, ...TESTNET_TABLES]) {
     const [code, n] = t.code.split("-") as [string, string];
     const fam = FAMILIES.find((f) => f.code === code);
     assert.ok(fam, `${t.code}: unknown family`);
     assert.equal(t.id, fam.ordinal * 1000 + Number(n), `${t.code}: table id`);
   }
+  for (const t of LAUNCH_TABLES) assert.ok(t.cuda && t.learns, `${t.code}: every launch table has a CUDA engine and a stated real-data task`);
+});
+
+test("the launch set is the one of the node, and the real-data wording keeps its limits", async () => {
+  const { LAUNCH_TABLES, DATA_CREDITS } = await import("../lib/site.ts");
+  const rust = readFileSync(join(ROOT, "../../crates/swanomaly-node/src/genesis_file.rs"), "utf8");
+  const list = /pub const LAUNCH_TABLES: \[&str; (\d+)\] = \[([^\]]*)\]/.exec(rust);
+  assert.ok(list, "the node's launch list is not found");
+  assert.equal(Number(list[1]), LAUNCH_TABLES.length);
+  assert.deepEqual([...list[2]!.matchAll(/"([A-Z]{3}-\d\d)"/g)].map((m) => m[1]).sort(), LAUNCH_TABLES.map((t) => t.code).sort());
+  const learns = LAUNCH_TABLES.map((t) => t.learns).join("\n");
+  const credits = DATA_CREDITS.join("\n");
+  // The Kepler task is described exactly as ADR 0166 words it; neither vetting task is a planet search.
+  assert.ok(learns.includes("a vetting task on public Kepler candidates: it predicts the archive's confirmed or false-positive disposition for stars held out at random"));
+  assert.ok(learns.includes("a vetting task on public TESS candidates"));
+  assert.ok(!/\b(find|finds|found|discover)\b[^.]*planet/i.test(learns + credits));
+  // Data providers are credited and none is presented as an endorsement.
+  assert.ok(credits.includes("This research has made use of the NASA Exoplanet Archive, which is operated by the California Institute of Technology"));
+  assert.ok(credits.includes("NASA and the archive do not endorse"));
+  assert.ok(credits.includes("CERN and the CMS experiment do not endorse"));
+  assert.ok(!/\bscore|skill|AUC|\+0\.\d/i.test(learns + credits), "no model score goes in a public text");
 });
 
 test("honesty rules: no yield or price words, no other project name, no server address, no discovery claim", () => {
@@ -213,4 +246,18 @@ test("the FAQ answers the public-replay questions and the pool answer states the
   for (const q of ["Can I check a block myself?", "Who gets the money?", "Is the Development Fund permanent?", "What do I lose by publishing results?", "Can I run or join a pool?"])
     assert.ok(faq.includes(`q: "${q}"`), `FAQ lacks: ${q}`);
   assert.ok(faq.includes("caps its fee at 10 %") && faq.includes("Trusting a pool is a risk"));
+});
+
+test("the mainnet facts of the site are the ones of the node", async () => {
+  const { MAINNET, LAUNCH_TABLES, DATA_CREDITS } = await import("../lib/site.ts");
+  const rs = readFileSync(join(ROOT, "../../crates/swanomaly-primitives/src/address.rs"), "utf8");
+  assert.ok(rs.includes(`MAINNET_COIN_TYPE: Option<u32> = Some(${String(MAINNET.coinType).replace(/(\d)(?=(\d{3})+$)/g, "$1_")})`));
+  assert.ok(rs.includes(`Network::Mainnet => "${MAINNET.addressPrefix.replace(/1$/, "")}"`));
+  assert.equal(MAINNET.windowBlocks, 720);
+  // Every launch table explains itself in plain words, with a real-data source and a credit, and none of them carries a score.
+  for (const t of LAUNCH_TABLES) {
+    assert.ok((t.simulates ?? "").length > 40 && (t.source ?? "").length > 3 && (t.credit ?? "").length > 20, `${t.code}: simulates, source and credit are written`);
+    assert.ok(!/\b(score|skill|AUC|brier)\b|\+0\.\d/i.test([t.simulates, t.source, t.credit].join(" ")), `${t.code}: no model score in a public text`);
+  }
+  assert.ok(DATA_CREDITS.length >= 3);
 });

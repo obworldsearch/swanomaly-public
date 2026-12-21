@@ -134,3 +134,5 @@ export function parseStreamMessage(text: string): StreamMessage {
 export function oneIn(bits: string): string {
   return `1 in 2^${bits} attempts`;
 }
+
+export * from "./network-history.ts";

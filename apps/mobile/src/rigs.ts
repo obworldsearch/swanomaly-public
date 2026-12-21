@@ -64,6 +64,8 @@ export class RigHub {
   private rigs: SavedRig[] = [];
   private views = new Map<string, RigView>();
   private sessions = new Map<string, Session>();
+  /** The record each live session pins the rig's key in, once a message of the rig has opened (review F3). */
+  private peers = new Map<string, Peer>();
   private clients = new Map<string, RelayClient>();
   private nextId = 1;
   private stopped = false;
@@ -165,6 +167,12 @@ export class RigHub {
       if (env.kind !== Kind.Data || !s) continue;
       try {
         const m = s.open(env);
+        const record = this.peers.get(from);
+        const rig = this.rigs.find((x) => x.mailbox === from);
+        if (record?.pinned && rig && rig.pinned !== toHex(record.pinned)) {
+          rig.pinned = toHex(record.pinned);
+          void this.save();
+        }
         if (m.type === "stats") this.update(from, { state: "online", stats: m, lastSeen: Date.now() });
         else if (m.type === "command_result") this.update(from, { note: m.ok ? "Command carried out" : "The rig refused the command" });
         else if (m.type === "block_found") this.update(from, { note: `Block ${m.height.toLocaleString("en-US")} found` });
@@ -202,7 +210,7 @@ export class RigHub {
     c.send(peer.mailbox, init.hello);
     const { session, finish } = init.finish(await reply);
     c.send(peer.mailbox, finish);
-    rig.pinned = peer.pinned ? toHex(peer.pinned) : null;
+    this.peers.set(rig.mailbox, peer);
     this.sessions.set(rig.mailbox, session);
     this.update(rig.mailbox, { state: "online", note: null });
   }

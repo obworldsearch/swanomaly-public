@@ -1,15 +1,51 @@
 "use client";
-// The figures under the hero: read from the chain the page holds, counted up on first view and rolled to
-// each new block. With no live block they are unknown, and the strip says plainly that it is a replay.
+// The figures under the hero: read from the chain the page holds, counted up on first view and rolled to each new block. Four live figures:
+// the chain height, the addresses the network has seen, the tables in play, and the blocks left before the next AI window closes. With no
+// live block they are unknown, and the strip says plainly that it is a replay. The address count is read again from the public API every minute.
+import { useEffect, useState } from "react";
+
+import { createClient } from "@swanomaly/sdk";
+
 import type { BlockLite } from "@/lib/blocks";
-import { distinctWinners, figure, paidShares } from "@/lib/scene";
+import { scoringClock } from "@/lib/ai";
 import { REPLAY_LABEL, REPLAY_NOTE } from "@/lib/recorded";
 
 import { useFeed } from "./ChainFeed";
 import { Tick } from "./Tick";
 
+export interface HeroFacts {
+  /** The network the API reports ("Mainnet", "Public testnet"...), or null when it does not say. */
+  networkName: string | null;
+  addressesSeen: number | null;
+  /** First height that scores, and the window length, as the API gives them. Null when unknown. */
+  firstScored: number | null;
+  windowBlocks: number | null;
+}
+
+/** The addresses seen: the server's reading, then the API's answer every minute. A failed read keeps the last good figure. */
+function useAddressesSeen(initial: number | null, apiBase: string): number | null {
+  const [seen, setSeen] = useState(initial);
+  useEffect(() => {
+    const client = createClient({ baseUrl: apiBase });
+    let stop = false;
+    const read = () =>
+      client
+        .network()
+        .then((n) => {
+          if (!stop) setSeen(n.addresses_seen);
+        })
+        .catch(() => undefined);
+    const id = setInterval(read, 60_000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+    };
+  }, [apiBase]);
+  return seen;
+}
+
 /** What the server read before the page reached the browser; the live feed takes over from the first answer it hands to the feed. */
-export function HeroFigures({ tableCount, tablesLabel, initial }: { tableCount: number | null; tablesLabel: string; initial: BlockLite[] | null }) {
+export function HeroFigures({ tableCount, tablesLabel, initial, facts, apiBase }: { tableCount: number | null; tablesLabel: string; initial: BlockLite[] | null; facts: HeroFacts; apiBase: string }) {
   const feed = useFeed();
   const { link } = feed;
   const settled = feed.source !== "pending";
@@ -18,21 +54,26 @@ export function HeroFigures({ tableCount, tablesLabel, initial }: { tableCount: 
   const blocks = settled ? feed.blocks : (initial ?? []);
   const live = (settled ? feed.source === "live" : blocks.length > 0) && blocks.length > 0;
   const height = live ? blocks[0]!.height : null;
-  const n = live ? blocks.length : null;
-  const shares = live ? paidShares(blocks) : null;
-  const winners = live ? distinctWinners(blocks) : null;
-  const span = asking ? null : n === null ? "the live chain is not reachable" : `in the last ${figure(n)} blocks`;
+  const addresses = useAddressesSeen(facts.addressesSeen, apiBase);
+  const clock = height !== null && facts.firstScored !== null && facts.windowBlocks !== null ? scoringClock(height, facts.firstScored, facts.windowBlocks) : null;
+  const name = facts.networkName;
   return (
     <div className="hero-strip">
       <p className="hero-status" role="status">
         {asking ? (
-          <span>Public testnet</span>
+          <span>{name ?? "Reading the network"}</span>
         ) : live ? (
           <>
             <span className="live-dot" aria-hidden="true" />
             <span>{link === "live" ? "Live" : "Latest known state"}</span>
-            <span className="hero-status-sep" aria-hidden="true">·</span>
-            <span>Public testnet</span>
+            {name ? (
+              <>
+                <span className="hero-status-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span>{name}</span>
+              </>
+            ) : null}
           </>
         ) : (
           <>
@@ -47,26 +88,28 @@ export function HeroFigures({ tableCount, tablesLabel, initial }: { tableCount: 
           <dt>Chain height</dt>
           <dd>
             <Tick value={height} className="fig" />
+            <span className="fig-note">blocks since the genesis</span>
+          </dd>
+        </div>
+        <div>
+          <dt>Addresses seen</dt>
+          <dd>
+            <Tick value={live ? addresses : null} className="fig" />
+            <span className="fig-note">on the chain so far</span>
           </dd>
         </div>
         <div>
           <dt>{tablesLabel}</dt>
           <dd>
             <Tick value={tableCount} className="fig" />
+            <span className="fig-note">one drawn for every block</span>
           </dd>
         </div>
         <div>
-          <dt>Paid shares</dt>
+          <dt>Next AI window closes in</dt>
           <dd>
-            <Tick value={shares} className="fig" />
-            {span ? <span className="fig-note">{span}</span> : null}
-          </dd>
-        </div>
-        <div>
-          <dt>Different block winners</dt>
-          <dd>
-            <Tick value={winners} className="fig" />
-            {span ? <span className="fig-note">{span}</span> : null}
+            <Tick value={live && clock ? clock.blocksToNext : null} className="fig" />
+            <span className="fig-note">{live && clock ? `blocks · ${clock.closed.toLocaleString("en-US")} closed so far` : "read from the chain"}</span>
           </dd>
         </div>
       </dl>

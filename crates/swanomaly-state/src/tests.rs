@@ -58,6 +58,7 @@ fn config(founders: &[KeyPair]) -> GenesisConfig {
         tokenomics: TokenomicsParams::brief_defaults(Network::Devnet),
         devnet_faucet: vec![(key(10).address(), 2_000 * SWNM)],
         training: TrainingGenesis::default(),
+        founder_payout: None,
     }
 }
 
@@ -181,6 +182,7 @@ impl Devnet {
                 .checked_sub(719)
                 .and_then(|lag| self.hashes.get(usize::try_from(lag).unwrap()).copied()),
             stall_relief_from: u64::MAX,
+            stall_relief_scale: 1,
             asert_half_life: swanomaly_primitives::params::ASERT_HALF_LIFE,
             founder_release_from: self.founder_release_from,
         };
@@ -427,11 +429,11 @@ fn blocks_pay_rewards_and_round_pools() {
     let totals = Overlay::new(&d.store).chain_totals().unwrap();
     assert_eq!(totals.round_pool, 2 * a.round_pool, "the unpaid pool of round 1 is carried");
 
-    // Block 3 pays round 2's replayed shares equally, from the carried pool as well.
+    // Block 3 pays round 2's replayed shares equally, from the carried pool as well; a share is paid at most a slot of the pool (ADR 0168).
     let leaves = d.share_round(&[30, 31, 32]);
     let block = d.mine(vec![], leaves.clone());
     d.apply(block).unwrap();
-    let per_share = 2 * a.round_pool / 3;
+    let per_share = 2 * a.round_pool / swanomaly_primitives::params::SHARE_POOL_SLOTS;
     for leaf in &leaves {
         assert_eq!(d.balance(&leaf.miner()), per_share);
     }
@@ -593,10 +595,9 @@ fn invalid_blocks_fail_in_the_order_of_section_6_10() {
     b.body.share_payouts = leaves;
     b.header.share_root = share_root(&b.body.share_payouts).unwrap();
     d.reseal(&mut b);
-    assert_eq!(
-        d.validate(&b).unwrap_err(),
-        BlockError::Shares("share does not replay to its trace or misses the rarity threshold")
-    );
+    // The public ticket is checked before the replay (review F5): this share keeps the ticket of the true trace, which no longer
+    // matches the digest it claims, so it is refused at the ticket. Either way it is refused.
+    assert_eq!(d.validate(&b).unwrap_err(), BlockError::Shares("share ticket"));
     // A paid round with an empty payout list is fine; a payout list on the genesis round is not (height 1 here has a parent).
 
     let mut b = good.clone();
@@ -661,12 +662,12 @@ fn rewards_mature_after_720_blocks_and_no_reorg_orphans_a_spent_reward() {
         Overlay::new(&d.store).maturing(&winner.address()).unwrap(),
         Maturing { credits: vec![MaturingCredit { height: 1, amount: a.winner }] }
     );
-    // Block 2 pays round 1's single share; it matures at block 722.
+    // Block 2 pays round 1's single share (a slot of the pool, ADR 0168); it matures at block 722.
     let leaves = d.share_round(&[30]);
     let block = d.mine(vec![], leaves.clone());
     d.apply(block).unwrap();
     let sharer = key(30);
-    assert_eq!(d.balance(&sharer.address()), a.round_pool);
+    assert_eq!(d.balance(&sharer.address()), a.round_pool / swanomaly_primitives::params::SHARE_POOL_SLOTS);
     while d.height() < 719 {
         d.step(vec![]);
     }
@@ -683,7 +684,8 @@ fn rewards_mature_after_720_blocks_and_no_reorg_orphans_a_spent_reward() {
     // Block 721 = maturity: spendable. Only the block-1 reward has matured.
     let too_much = transfer(&winner, 0, key(12).address(), a.winner);
     assert_eq!(d.template(vec![too_much], vec![]).executed.rejected, vec![(0, TxError::InsufficientFunds)]);
-    let share_spend = transfer(&sharer, 0, key(12).address(), SWNM);
+    // The share paid in block 2 is a slot of the pool (ADR 0168): spend half of it.
+    let share_spend = transfer(&sharer, 0, key(12).address(), a.round_pool / swanomaly_primitives::params::SHARE_POOL_SLOTS / 2);
     assert_eq!(
         d.template(vec![share_spend.clone()], vec![]).executed.rejected,
         vec![(0, TxError::InsufficientFunds)],
@@ -754,6 +756,65 @@ fn unlocked_founder_coins_flow_to_the_fund_account_when_the_release_is_active() 
         &signers,
     );
     assert_eq!(on.template(vec![transfer_out], vec![]).executed.rejected, vec![(0, TxError::InsufficientFunds)]);
+}
+
+/// ADR 0164: with a payout address in the genesis, the operations part, the release of the unlocked vesting coins and the dust go to that
+/// address (the operations part with its 720-block maturity) and nothing lands on `DEV_FUND`; the chain holds the same total either way,
+/// and without a payout address the credits go to `DEV_FUND` exactly as before.
+#[test]
+fn the_fund_pays_straight_to_the_payout_address_when_the_genesis_has_one() {
+    let fund = protocol(DEV_FUND);
+    let vesting = protocol(DEV_FUND_VESTING);
+    let payout = key(40).address();
+    let (mut direct, mut classic) = (Devnet::new_with(|c| c.founder_payout = Some(payout)), Devnet::new());
+    direct.founder_release_from = 1;
+    classic.founder_release_from = 1;
+    for _ in 0..300 {
+        direct.step(vec![]);
+        classic.step(vec![]);
+    }
+    // The record is in the state, and only on the chain that asked for it.
+    assert_eq!(Overlay::new(&direct.store).founder_payout().unwrap(), Some(payout));
+    assert_eq!(Overlay::new(&classic.store).founder_payout().unwrap(), None);
+    // Nothing reaches DEV_FUND any more; everything it would have received reached the payout address, to the cygnet.
+    assert_eq!(direct.balance(&fund), 0);
+    assert!(classic.balance(&fund) > 0);
+    assert_eq!(direct.balance(&payout), classic.balance(&fund));
+    // The vesting account behaves identically on both chains: the locked part stays, the unlocked part left.
+    assert_eq!(direct.balance(&vesting), classic.balance(&vesting));
+    // The operations part keeps its 720-block maturity on the payout address: at block 300 nothing of it is spendable yet except the
+    // released and rounding coins, which arrive without a lock.
+    let account = Overlay::new(&direct.store).account(&payout).unwrap();
+    let spendable = Overlay::new(&direct.store).spendable(&payout, &account, direct.height() + 1, false).unwrap();
+    assert!(spendable < account.balance, "the operations part is still maturing");
+    assert!(spendable > 0, "the released vesting coins are spendable at once");
+    let total = |d: &Devnet| crate::tokenomics::snapshot(&d.store).unwrap().total_supply();
+    assert_eq!(total(&direct), total(&classic));
+}
+
+/// ADR 0164: a payout address that is a protocol account is refused at genesis.
+#[test]
+fn a_payout_address_that_is_a_protocol_account_is_refused() {
+    for name in [DEV_FUND, DEV_FUND_VESTING, TABLE_COUNCIL] {
+        let mut cfg = config(&[key(1), key(2), key(3)]);
+        cfg.founder_payout = Some(protocol(name));
+        assert!(matches!(genesis::build(&cfg), Err(GenesisError::PayoutIsProtocolAccount)), "{name}");
+    }
+}
+
+/// ADR 0164: a genesis without a payout address writes no payout record, so its state is the one it had before the rule.
+#[test]
+fn a_genesis_without_a_payout_address_has_no_payout_record() {
+    let g = genesis::build(&config(&[key(1), key(2), key(3)])).unwrap();
+    assert_eq!(g.store.iter_kind(StateKind::FounderPayout).count(), 0);
+    let h = genesis::build(&{
+        let mut c = config(&[key(1), key(2), key(3)]);
+        c.founder_payout = Some(key(40).address());
+        c
+    })
+    .unwrap();
+    assert_eq!(h.store.iter_kind(StateKind::FounderPayout).count(), 1);
+    assert_ne!(g.hash, h.hash, "the payout address is committed by the genesis hash");
 }
 
 #[test]
@@ -977,6 +1038,11 @@ fn sponsorship_and_registry() {
     assert_eq!(d.balance(&protocol(BURN)), burn_before + 144_000_000 + fee_burn);
     let candidates = Overlay::new(&d.store).draw_candidates().unwrap();
     assert_eq!(candidates.iter().find(|c| c.table_id == 1011).unwrap().weight, 110);
+    // The public read of running campaigns (ADR 0169 option A) lists it with its window and its pool.
+    let running = Overlay::new(&d.store).sponsorships().unwrap();
+    assert_eq!(running.len(), 1);
+    assert_eq!((running[0].id, running[0].table_id, running[0].weight, running[0].pool_remaining), (id, 1011, 10, 144_000_000));
+    assert_eq!(running[0].end_height - running[0].start_height, 720);
     let end = h + 1 + 720;
     let schedule = Overlay::new(&d.store).schedule(end).unwrap();
     assert_eq!(schedule, vec![ScheduledChange::SponsorshipEnd { id }]);
@@ -1684,4 +1750,121 @@ fn genesis_rejects_bad_models() {
     let mut cfg = config(&founders);
     cfg.training = TrainingGenesis { start_height: 0, models: vec![model_genesis(id), model_genesis(id)] };
     assert_eq!(genesis::build(&cfg).unwrap_err(), GenesisError::InvalidModel(id), "duplicate model");
+}
+
+/// Counts the replays it is asked for and refuses them all.
+struct CountingRefusal(std::sync::atomic::AtomicUsize);
+
+impl AttemptReplay for CountingRefusal {
+    fn replay(&self, _t: u32, _v: u32, _seed: &Hash, _b: i64) -> Result<Replayed, ReplayError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(ReplayError::NoEngine)
+    }
+}
+
+/// Review F5: a share whose public ticket is wrong is refused before any simulator runs. The accept and reject outcome is the same
+/// for every input (a conjunction of the same conditions), only the cheap condition is tested first.
+#[test]
+fn a_share_with_a_wrong_ticket_is_refused_before_its_replay() {
+    let round = transition::RoundParams {
+        height: 5,
+        prev_hash: [7; 32],
+        table_id: 1011,
+        table_version: 1,
+        difficulty_bits: 20 * BIT_UNIT,
+        rarity_bits: 10 * BIT_UNIT,
+    };
+    let template = Template {
+        version: swanomaly_primitives::params::PROTOCOL_VERSION,
+        chain_id: CHAIN,
+        height: round.height,
+        prev_hash: round.prev_hash,
+        timestamp: T0,
+        table_id: round.table_id,
+        table_version: round.table_version,
+        difficulty_bits: round.difficulty_bits,
+        rarity_bits: round.rarity_bits,
+        flags: 0,
+        tx_root: [0; 32],
+        share_root: [0; 32],
+        state_root: [0; 32],
+        miner: Address::from_ed25519_public_key(&[1; 32]),
+    };
+    let leaf = ShareLeaf { template, nonce: [3; 32], trace_digest: [4; 32], ticket: [0xFF; 32] };
+    let replay = CountingRefusal(std::sync::atomic::AtomicUsize::new(0));
+    let err = transition::check_share(CHAIN, &round, &leaf, &replay).unwrap_err();
+    assert_eq!(err, BlockError::Shares("share ticket"));
+    assert_eq!(replay.0.load(std::sync::atomic::Ordering::SeqCst), 0, "no replay for a ticket that cannot pass");
+}
+
+/// Review F6 (genesis builder check, not a chain rule): the founder payout address never holds a testnet-program allocation or a faucet
+/// entry, as the founder's keys and the protocol accounts do not (brief F.6).
+#[test]
+fn the_founder_payout_address_never_receives_a_testnet_allocation() {
+    let payout = key(40).address();
+    let mut c = config(&[key(1), key(2), key(3)]);
+    c.founder_payout = Some(payout);
+    c.allocations.push((payout, SWNM));
+    assert_eq!(genesis::build(&c).unwrap_err(), GenesisError::BadAllocation);
+
+    let mut c = config(&[key(1), key(2), key(3)]);
+    c.founder_payout = Some(payout);
+    c.devnet_faucet.push((payout, SWNM));
+    assert_eq!(genesis::build(&c).unwrap_err(), GenesisError::BadAllocation);
+
+    // Another address still receives its allocation, and without a payout address nothing changes.
+    let mut c = config(&[key(1), key(2), key(3)]);
+    c.founder_payout = Some(payout);
+    c.allocations.push((key(41).address(), SWNM));
+    assert!(genesis::build(&c).is_ok());
+}
+
+/// Review F7: a mainnet genesis carries exactly the tokenomics of the brief (ADR 0087, 0115, 0128, 0147, pinned by the frozen
+/// parameters); another network may set other values inside the range checks.
+#[test]
+fn a_mainnet_genesis_pins_the_tokenomics_of_the_brief() {
+    use swanomaly_primitives::state::TokenomicsParams;
+    type Edit = Box<dyn Fn(&mut TokenomicsParams)>;
+    let brief = TokenomicsParams::brief_defaults(Network::Mainnet);
+    assert_eq!(genesis::check_tokenomics_for(Network::Mainnet, &brief), Ok(()));
+    let edits: [(&str, Edit); 10] = [
+        ("slow_start_blocks", Box::new(|t| t.slow_start_blocks -= 1)),
+        ("slow_start_initial_bps", Box::new(|t| t.slow_start_initial_bps -= 1)),
+        ("founder_operations_bps", Box::new(|t| t.founder_operations_bps -= 1)),
+        ("founder_vesting_blocks", Box::new(|t| t.founder_vesting_blocks -= 1)),
+        ("testnet_ceiling", Box::new(|t| t.testnet_ceiling -= 1)),
+        ("testnet_conversion_cap", Box::new(|t| t.testnet_conversion_cap -= 1)),
+        ("testnet_tswnm_per_swnm", Box::new(|t| t.testnet_tswnm_per_swnm += 1)),
+        ("dev_fund_bps", Box::new(|t| t.dev_fund_bps -= 1)),
+        ("launch_dev_fund_bps", Box::new(|t| t.launch_dev_fund_bps += 1)),
+        ("launch_fund_blocks", Box::new(|t| t.launch_fund_blocks -= 1)),
+    ];
+    for (what, edit) in &edits {
+        let mut t = brief;
+        edit(&mut t);
+        assert_eq!(genesis::check_tokenomics_for(Network::Mainnet, &t), Err(GenesisError::TokenomicsNotBrief), "{what}");
+        // In range, so the other networks accept it.
+        assert_eq!(genesis::check_tokenomics_for(Network::Testnet, &t), Ok(()), "{what}");
+    }
+}
+
+// ADR 0168 (finding F2 of the internal review): the builder of a block chooses which shares of the previous round are paid, but a
+// share is paid at most pool / SHARE_POOL_SLOTS, so listing only his own share gains him nothing over an honest list.
+#[test]
+fn a_builder_that_lists_only_its_own_share_is_paid_a_slot_and_the_rest_is_carried() {
+    let mut d = Devnet::new();
+    d.step(vec![]);
+    d.step(vec![]);
+    let all = d.share_round(&[30, 31, 32, 33]);
+    assert_eq!(all.len(), 4);
+    let own: Vec<ShareLeaf> = all.iter().filter(|l| l.miner() == key(33).address()).cloned().collect();
+    assert_eq!(own.len(), 1);
+    let selfish = d.mine(vec![], own);
+    d.apply(selfish).expect("a block that pays only the builder's own share is valid");
+    let pool = allocate(&TokenomicsParams::brief_defaults(Network::Devnet), 1, 10 * SWNM, 0).round_pool;
+    let paid = d.balance(&key(33).address());
+    assert!(paid > 0 && paid <= 2 * pool / swanomaly_primitives::params::SHARE_POOL_SLOTS, "one share is paid at most a slot of the pool of two rounds");
+    for m in [30, 31, 32] {
+        assert_eq!(d.balance(&key(m).address()), 0, "the omitted shares are paid nothing in this block, their value is carried");
+    }
 }

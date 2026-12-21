@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use borsh::BorshDeserialize;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
+use ruint::aliases::U256;
 use tokio::sync::{broadcast, mpsc};
 
 use swanomaly_mempool::{Mempool, MempoolConfig, StoreView};
@@ -52,8 +53,11 @@ pub enum ShareStatus {
     },
     /// Already known.
     Duplicate,
-    /// The round it belongs to is no longer (or not yet) near the tip, or its pool is full.
+    /// The round it belongs to is no longer (or not yet) near the tip.
     Stale,
+    /// The round is the right one but its pool already holds [`SHARE_POOL_ROUND_CAP`] shares: this one is not kept (W7). Not an
+    /// error of the miner: the pool simply cannot hold more for this round.
+    RoundFull,
 }
 
 /// Shares of the round the tip closed and of the round being mined on top of it, each replayed by this node before it was kept
@@ -71,6 +75,104 @@ pub(crate) fn millis(d: Duration) -> u64 {
 const SLOW_OP: Duration = Duration::from_millis(300);
 /// Most miner addresses kept in the template cache.
 const TEMPLATE_CACHE_CAP: usize = 1024;
+
+/// Templates the node builds (a template served from the cache costs nothing): a burst, then one more every `TEMPLATE_BUILD_EVERY`. A build holds
+/// the node lock for 0.5 to 1.4 s on a busy chain and the miner address is free to choose, so without a bound one client holds the lock with a
+/// new address per call (review 2026-12-19, H4). One build every 3 s keeps the lock under a third of the time; an honest address costs one
+/// build per tip (every 120 s), so a node serves about 36 miner addresses.
+const TEMPLATE_BUILD_BURST: u64 = 20;
+const TEMPLATE_BUILD_EVERY: Duration = Duration::from_secs(3);
+
+/// The budget of template builds, in thousandths of a build.
+#[derive(Debug)]
+struct TemplateBudget {
+    milli: u64,
+    at: Instant,
+    burst: u64,
+    every_ms: u64,
+}
+
+/// What one peer may ask of this node: a burst of `PEER_BURST` units, then `PEER_REFILL` per second. A request costs what it makes the node read
+/// (a status 1, a header batch 5, blocks 4 plus the count, a snapshot piece 8), so an honest sync (a few batches in flight) never meets it and a
+/// peer that asks for ever more is answered with nothing and, if it goes on, banned (review 2026-12-19, M4: there was no budget per peer).
+const PEER_BURST: u64 = 200;
+const PEER_REFILL: u64 = 40;
+/// Refusals in a row after which the peer is banned.
+const PEER_REFUSALS_BAN: u32 = 200;
+/// Most peers whose budget is kept.
+const PEER_BUDGETS_CAP: usize = 2048;
+
+/// The cost of a request, in units of the peer's budget.
+fn request_cost(request: &SyncRequest) -> u64 {
+    match request {
+        SyncRequest::Status => 1,
+        SyncRequest::Headers { .. } => 5,
+        SyncRequest::Blocks { count, .. } => 4 + u64::from((*count).min(SYNC_MAX_BLOCKS)),
+        SyncRequest::BlocksByHash { hashes } => 4 + hashes.len().min(SYNC_MAX_BLOCKS as usize) as u64,
+        SyncRequest::SnapshotList | SyncRequest::SnapshotChunk { .. } => 8,
+    }
+}
+
+/// How a peer's request is answered.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// Serve it.
+    Serve,
+    /// Answer with an empty reply: the peer is above its budget.
+    Refuse,
+    /// Refused so many times in a row that the peer is banned.
+    Ban,
+}
+
+/// The budgets of the peers that ask this node for data.
+#[derive(Debug, Default)]
+pub(crate) struct PeerBudgets {
+    peers: BTreeMap<swanomaly_p2p::PeerId, PeerBudget>,
+}
+
+#[derive(Debug)]
+struct PeerBudget {
+    milli: u64,
+    at: Instant,
+    refused: u32,
+}
+
+impl PeerBudgets {
+    /// Charges `cost` to `peer` at `now`. The status request is always served (it costs next to nothing and a peer needs it to know us); a
+    /// request above the budget is refused, and a peer refused `PEER_REFUSALS_BAN` times with no request served in between is banned.
+    pub(crate) fn admit(&mut self, peer: swanomaly_p2p::PeerId, cost: u64, now: Instant) -> Admission {
+        if self.peers.len() >= PEER_BUDGETS_CAP && !self.peers.contains_key(&peer) {
+            // Forget the peers that are back to a full budget: they cost nothing to meet again.
+            self.peers.retain(|_, b| b.milli < PEER_BURST * 1000);
+        }
+        let b = self.peers.entry(peer).or_insert(PeerBudget { milli: PEER_BURST * 1000, at: now, refused: 0 });
+        let elapsed_ms = millis(now.saturating_duration_since(b.at));
+        b.milli = b.milli.saturating_add(elapsed_ms.saturating_mul(PEER_REFILL)).min(PEER_BURST * 1000);
+        b.at = now;
+        if cost <= 1 {
+            return Admission::Serve;
+        }
+        if b.milli >= cost * 1000 {
+            b.milli -= cost * 1000;
+            b.refused = 0;
+            Admission::Serve
+        } else {
+            b.refused += 1;
+            if b.refused >= PEER_REFUSALS_BAN { Admission::Ban } else { Admission::Refuse }
+        }
+    }
+}
+
+/// The empty answer to a request that is refused.
+fn empty_answer(request: &SyncRequest) -> Option<SyncResponse> {
+    Some(match request {
+        SyncRequest::Status => return None,
+        SyncRequest::Headers { .. } => SyncResponse::Headers(Vec::new()),
+        SyncRequest::Blocks { .. } | SyncRequest::BlocksByHash { .. } => SyncResponse::Blocks(Vec::new()),
+        SyncRequest::SnapshotList => SyncResponse::Snapshots(Vec::new()),
+        SyncRequest::SnapshotChunk { height, index } => SyncResponse::Chunk { height: *height, index: *index, data: Vec::new() },
+    })
+}
 
 /// A template handed to a miner, with what it was built on.
 struct CachedTemplate {
@@ -107,6 +209,10 @@ pub struct Node {
     /// Devnet only: templates (the producer's and the real miners') take the timestamp `parent + TARGET_BLOCK_TIME` instead of the
     /// wall clock, so a devnet that mines far faster than 120 s a block does not see its difficulty climb (ASERT).
     pub schedule_time: bool,
+    /// ADR 0167: check the registry against this build (set by `run` on the testnet and the mainnet; off in the devnet and in tests).
+    guard_tables: bool,
+    /// Set when the registry no longer matches this build: no block is connected after that.
+    table_halt: Option<String>,
 }
 
 impl Node {
@@ -121,7 +227,38 @@ impl Node {
             shares: SharePool::default(),
             tip_changed_at: std::time::Instant::now(),
             schedule_time: false,
+            guard_tables: false,
+            table_halt: None,
         })
+    }
+
+    /// ADR 0167: turns the check of the registry against this build on, and runs it now.
+    ///
+    /// # Errors
+    /// The problems, when an Active table of the registry does not match this build.
+    pub fn guard_tables(&mut self) -> Result<(), ChainError> {
+        self.guard_tables = true;
+        self.check_tables();
+        self.table_halt.clone().map_or(Ok(()), |m| Err(ChainError::BuildMismatch(m)))
+    }
+
+    /// Whether the node stopped because this build does not match the registry.
+    #[must_use]
+    pub fn table_halt(&self) -> Option<&str> {
+        self.table_halt.as_deref()
+    }
+
+    fn check_tables(&mut self) {
+        if !self.guard_tables || self.table_halt.is_some() {
+            return;
+        }
+        let Ok(tables) = Overlay::new(self.chain.store()).tables() else { return };
+        let problems = crate::calibration::registry_problems(&tables);
+        if !problems.is_empty() {
+            let message = problems.join("; ");
+            tracing::error!(%message, "TABLE BUILD MISMATCH: this build does not match the table registry; no block is connected until the node runs the right build (ADR 0167)");
+            self.table_halt = Some(message);
+        }
     }
 
     /// The shares the next block pays: those of the round the tip closed, sorted and capped (§6.12).
@@ -165,7 +302,7 @@ impl Node {
     }
 
     /// Keeps a share that was replayed against `round`, unless the tip moved on meanwhile.
-    fn keep_share(&mut self, round: &RoundParams, leaf: ShareLeaf) -> ShareStatus {
+    pub(crate) fn keep_share(&mut self, round: &RoundParams, leaf: ShareLeaf) -> ShareStatus {
         let tip = self.chain.tip();
         let closed = tip.height > 0 && (round.height, round.prev_hash) == (tip.height, tip.prev_hash);
         let open = (round.height, round.prev_hash) == (tip.height + 1, self.chain.tip_hash());
@@ -179,7 +316,7 @@ impl Node {
         let pool = self.shares.rounds.entry((round.height, round.prev_hash)).or_default();
         if pool.len() >= SHARE_POOL_ROUND_CAP {
             self.shares.seen.remove(&commitment);
-            return ShareStatus::Stale;
+            return ShareStatus::RoundFull;
         }
         pool.push(leaf);
         ShareStatus::Kept { closed_round: closed }
@@ -191,7 +328,13 @@ impl Node {
 
     /// Submits a block and keeps the pool in step with the new tip.
     pub fn accept_block(&mut self, block: Block, clock: u64) -> Result<Accepted, ChainError> {
+        if let Some(m) = &self.table_halt {
+            return Err(ChainError::BuildMismatch(m.clone()));
+        }
         let outcome = self.chain.submit(block, clock)?;
+        if let Accepted::Extended { .. } | Accepted::Reorganised { .. } = &outcome {
+            self.check_tables();
+        }
         if let Accepted::Extended { .. } | Accepted::Reorganised { .. } = &outcome {
             let disconnected: Vec<SignedTransaction> = match &outcome {
                 Accepted::Reorganised { disconnected, .. } => {
@@ -212,6 +355,32 @@ impl Node {
     /// A template on the tip with the best pooled transactions.
     pub fn template(&self, miner: Address, clock: u64) -> Result<swanomaly_state::transition::Assembled, BlockError> {
         self.template_and_shares(miner, clock).map(|(a, _)| a)
+    }
+
+    /// Drops from the pool the transactions that a consensus rule refused while `assembled` was built from the current pool (for example a
+    /// sponsorship over a cap), with the same sender's later nonces. Left in, they keep their nonce, and a sender who sends the same nonce
+    /// again is answered "replacement fee too low" until the fee is raised by 10 %. A transaction refused for another reason (balance,
+    /// ordering) stays: that can change with the next block. Call it with the lock that built the template still held. Returns how many were dropped.
+    pub fn drop_refused(&mut self, assembled: &swanomaly_state::transition::Assembled) -> usize {
+        if assembled.executed.rejected.is_empty() {
+            return 0;
+        }
+        let candidates = self.mempool.select(&self.view(), MAX_BLOCK_SIZE);
+        let ids: Vec<Hash> = assembled
+            .executed
+            .rejected
+            .iter()
+            .filter(|(_, e)| matches!(e, swanomaly_state::TxError::Consensus(_)))
+            .filter_map(|(i, _)| candidates.get(*i).and_then(|t| t.tx.id().ok()))
+            .collect();
+        let mut dropped = 0;
+        for id in ids {
+            dropped += self.mempool.drop_with_descendants(&id).len();
+        }
+        if dropped > 0 {
+            tracing::info!(dropped, "transactions refused by a consensus rule were dropped from the pool");
+        }
+        dropped
     }
 
     /// A template on the tip, paying the shares of the round the tip closed; the block must carry the same list.
@@ -253,6 +422,8 @@ pub struct Shared {
     work_updates: broadcast::Sender<()>,
     metrics: Arc<crate::metrics::NodeMetrics>,
     templates: Arc<Mutex<BTreeMap<Address, CachedTemplate>>>,
+    /// Budget of template builds (tokens, last refill).
+    build_budget: Arc<Mutex<TemplateBudget>>,
 }
 
 impl Shared {
@@ -274,6 +445,35 @@ impl Shared {
             work_updates: broadcast::channel(16).0,
             metrics: Arc::new(crate::metrics::NodeMetrics::default()),
             templates: Arc::new(Mutex::new(BTreeMap::new())),
+            build_budget: Arc::new(Mutex::new(TemplateBudget {
+                milli: TEMPLATE_BUILD_BURST * 1000,
+                at: Instant::now(),
+                burst: TEMPLATE_BUILD_BURST,
+                every_ms: millis(TEMPLATE_BUILD_EVERY).max(1),
+            })),
+        }
+    }
+
+    /// Takes one template build from the budget; false when the budget is spent.
+    fn take_template_build(&self) -> bool {
+        let Ok(mut budget) = self.build_budget.lock() else { return false };
+        let now = Instant::now();
+        let elapsed_ms = millis(now.saturating_duration_since(budget.at));
+        budget.milli = budget.milli.saturating_add(elapsed_ms.saturating_mul(1000) / budget.every_ms).min(budget.burst * 1000);
+        budget.at = now;
+        if budget.milli >= 1000 {
+            budget.milli -= 1000;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Sets the budget of template builds: a burst, then one more every `every` (tests that build many templates in a row).
+    #[cfg(test)]
+    pub(crate) fn set_template_budget(&self, burst: u64, every: Duration) {
+        if let Ok(mut b) = self.build_budget.lock() {
+            *b = TemplateBudget { milli: burst * 1000, at: Instant::now(), burst, every_ms: millis(every).max(1) };
         }
     }
 
@@ -335,6 +535,7 @@ impl Shared {
 
     /// Miner addresses holding a cached template (tests).
     #[cfg(test)]
+    #[cfg_attr(not(feature = "devnet"), allow(dead_code, reason = "used by the devnet-gated tests only"))]
     pub(crate) fn cached_templates(&self) -> usize {
         self.templates.lock().map_or(0, |c| c.len())
     }
@@ -439,7 +640,7 @@ impl Shared {
         }
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, Node>, RpcError> {
+    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Node>, RpcError> {
         let asked = Instant::now();
         let guard = self.node.lock().map_err(|_| RpcError::internal("node lock poisoned"))?;
         if asked.elapsed() > SLOW_OP {
@@ -478,6 +679,11 @@ impl Shared {
             if let Some(b) = bytes {
                 self.publish(Command::PublishBlock(b));
             }
+        } else if let (Accepted::SideChain { .. }, Some(b)) = (&outcome, bytes) {
+            // A valid block of a competing branch that is not yet heavier than ours is still gossiped: a peer that is on the other
+            // branch needs it to reach the heavier branch one block later (a chain stall repaired by hand on 2026-12-14 had to be
+            // submitted to every node separately because the first block of the repair was a side-chain block and was kept back).
+            self.publish(Command::PublishBlock(b));
         }
         Ok(outcome)
     }
@@ -553,15 +759,19 @@ impl Backend for Shared {
     fn template(&self, miner: Address) -> Result<TemplateInfo, RpcError> {
         // The lock is taken first on purpose: the miners that wait for it behind one that builds the same template find it
         // in the cache when their turn comes, so a burst of streams costs one build per miner, not one per stream.
-        let node = self.lock()?;
+        let mut node = self.lock()?;
         let tip = node.chain.tip_hash();
         let paid_pool = node.closed_round_pool();
         if let Some(info) = self.reuse_template(&miner, tip, paid_pool) {
             return Ok(info);
         }
+        if !self.take_template_build() {
+            return Err(RpcError { code: swanomaly_rpc::codes::RATE_LIMITED, message: "too many templates for new addresses: try again in a few seconds".into() });
+        }
         let built = Instant::now();
         let (a, share_payouts) =
             node.template_and_shares(miner, now()).map_err(|e| RpcError::internal(e.to_string()))?;
+        node.drop_refused(&a);
         if built.elapsed() > SLOW_OP {
             tracing::warn!(held_ms = millis(built.elapsed()), paid_shares = share_payouts.len(), "slow template build");
         }
@@ -582,6 +792,7 @@ impl Backend for Shared {
             ShareStatus::Kept { .. } => "kept",
             ShareStatus::Duplicate => "already_known",
             ShareStatus::Stale => "stale",
+            ShareStatus::RoundFull => "round_full",
         };
         Ok((commitment, label.into()))
     }
@@ -595,6 +806,15 @@ impl Backend for Shared {
     fn registry(&self) -> Result<Vec<TableState>, RpcError> {
         let node = self.lock()?;
         Overlay::new(node.chain.store()).tables().map_err(|e| RpcError::internal(e.to_string()))
+    }
+
+    fn sponsorships(&self) -> Result<Vec<swanomaly_primitives::state::Sponsorship>, RpcError> {
+        let node = self.lock()?;
+        let mut out = Overlay::new(node.chain.store())
+            .sponsorships()
+            .map_err(|e| RpcError::internal(e.to_string()))?;
+        out.sort_by_key(|s| s.id);
+        Ok(out)
     }
 
     fn difficulty(&self) -> Result<DifficultyInfo, RpcError> {
@@ -717,6 +937,8 @@ pub struct NodeConfig {
     pub rpc: Option<std::net::SocketAddr>,
     /// gRPC listen address.
     pub grpc: Option<std::net::SocketAddr>,
+    /// Reverse proxies whose `x-forwarded-for` the gRPC rate limit believes; none: the peer is the client (review finding A-1).
+    pub trusted_proxies: swanomaly_rpc::TrustedProxies,
     /// Prometheus metrics listen address (loopback or `WireGuard` only; `deploy/monitoring`).
     pub metrics: Option<std::net::SocketAddr>,
     /// P2P listen addresses.
@@ -745,30 +967,75 @@ pub struct NodeConfig {
     pub prune: bool,
 }
 
-fn load_identity(path: &std::path::Path) -> anyhow::Result<Keypair> {
+/// The node's p2p identity: read from `path`, or created there readable by its owner only and written whole or not at all (review 2026-12-19,
+/// L3: it was written with the default permissions, and a crash during the write left a cut file that stopped the next start).
+pub(crate) fn load_identity(path: &std::path::Path) -> anyhow::Result<Keypair> {
     if let Ok(bytes) = std::fs::read(path) {
+        restrict_to_owner(path);
         return Keypair::from_protobuf_encoding(&bytes).map_err(|e| anyhow::anyhow!("p2p identity: {e}"));
     }
     let k = Keypair::generate_ed25519();
-    std::fs::write(path, k.to_protobuf_encoding().map_err(|e| anyhow::anyhow!("p2p identity: {e}"))?)?;
+    write_private(path, &k.to_protobuf_encoding().map_err(|e| anyhow::anyhow!("p2p identity: {e}"))?)?;
     Ok(k)
 }
 
-/// The admin bearer token, created on first start (32 random bytes, hex), readable by the owner only.
+/// Shortest admin token accepted from an existing file, in characters (a token this node creates is 64 hex characters).
+const MIN_ADMIN_TOKEN_LEN: usize = 32;
+
+/// The admin bearer token, created on first start (32 random bytes, hex), readable by the owner only. A file that is empty or holds a
+/// shorter token (a `touch`, a crash between creating and filling it) is not used as the token, because an empty token would open the
+/// admin service to anyone who can reach the port: it is replaced by a fresh one (review 2026-12-19, L-7).
 fn load_admin_token(path: &std::path::Path) -> anyhow::Result<String> {
-    if let Ok(t) = std::fs::read_to_string(path) {
-        return Ok(t.trim().to_owned());
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let token = text.trim();
+            if token.len() >= MIN_ADMIN_TOKEN_LEN {
+                restrict_to_owner(path);
+                return Ok(token.to_owned());
+            }
+            tracing::warn!(path = %path.display(), "the admin token file is empty or too short: creating a new token");
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::InvalidData => {}
+        Err(e) => return Err(e.into()),
     }
     let mut bytes = [0u8; 32];
     rand::RngExt::fill(&mut rand::rng(), &mut bytes);
     let token = hex::encode(bytes);
-    std::fs::write(path, &token)?;
+    write_private(path, token.as_bytes())?;
+    Ok(token)
+}
+
+/// Writes a file that only its owner can read, from its first byte: the file is created with mode 0600 (not made private after the
+/// write), filled and synced under a temporary name, and then moved into place, so a crash leaves either the old file or the whole new one.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let tmp = path.with_file_name(name);
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
+}
+
+/// Takes group and other permissions off a token file that an older version or an operator made wider.
+fn restrict_to_owner(path: &std::path::Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
-    Ok(token)
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn sync_blocks(chain: &Chain, from: u64, count: u32) -> Vec<Vec<u8>> {
@@ -792,6 +1059,24 @@ const BODY_BATCH: usize = 16;
 const BODY_BATCHES_IN_FLIGHT: usize = 8;
 /// A body request unanswered for this long goes back to the queue.
 const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// A peer's headers do not link to our chain (a fork): the node asks again from this many blocks below its tip, then from twice as many,
+/// and so on up to the deep-reorganisation guard (720 blocks) and never past it, until the headers link. One request per step, answers of up
+/// to `SYNC_MAX_HEADERS` headers. (Until 2026-12-18 the fallback asked for 32 blocks starting 64 below the tip: the window ended 32 blocks
+/// below the tip and a fork of any depth was never fetched, so on 2026-12-14 the nodes did not follow the repaired chain.)
+const FORK_LOOKBACK: u64 = 16;
+/// Period of the sync tick: stale body requests go back to the queue, and every idle node asks each peer for its status, so that a node that
+/// missed the gossip of a block still finds out that a peer is ahead (a shorter period in the unit tests).
+#[cfg(not(test))]
+const SYNC_TICK: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const SYNC_TICK: Duration = Duration::from_secs(1);
+/// A peer that answered a body request with nothing (it does not hold those blocks: a node that was fast-synced or pruned) or that did not answer
+/// at all is not asked for bodies again for this long, unless no other peer is left. Without it a node syncing from genesis kept asking such a peer
+/// one body batch in every few, each lost batch costing `BODY_TIMEOUT` (drill of 2026-12-20: 137 blocks were not downloaded in ten minutes with
+/// one fast-synced peer among three).
+const COLD_PEER: Duration = Duration::from_secs(300);
+/// A sync with a peer that has been quiet for this long (no body in flight) is dropped, so that a lost answer cannot block syncing for good.
+const SYNC_STALE: Duration = Duration::from_secs(60);
 
 /// Network-side state of the node: connected peers and the headers-first sync (§6.17).
 #[derive(Debug, Default)]
@@ -801,12 +1086,25 @@ pub struct NetState {
     target: u64,
     queue: std::collections::VecDeque<(u64, Hash)>,
     requested: std::collections::BTreeMap<Hash, (u64, swanomaly_p2p::PeerId, std::time::Instant)>,
-    received: std::collections::BTreeMap<u64, Block>,
+    pub(crate) received: std::collections::BTreeMap<u64, (Block, swanomaly_p2p::PeerId)>,
     next_peer: usize,
+    /// How far below our tip the headers of the current sync were last asked (0: from our tip, the normal case).
+    lookback: u64,
+    /// When the current sync last asked its peer for headers.
+    sync_since: Option<Instant>,
+    /// When a downloaded block last connected to the chain: a sync that makes no progress for `SYNC_STALE` is dropped, whatever its queue holds.
+    progress: Option<Instant>,
+    /// For each peer, the (peer tip, our tip) pair of the last sync started from its status: the same pair is not tried twice, so that a
+    /// peer whose branch cannot be adopted (beyond the guard, refused, not linking) is asked once and not at every tick.
+    attempted: BTreeMap<swanomaly_p2p::PeerId, (Hash, Hash)>,
+    /// What each peer has asked of us lately.
+    budgets: PeerBudgets,
+    /// Peers that could not serve the bodies we asked for, and when (see `COLD_PEER`).
+    cold: BTreeMap<swanomaly_p2p::PeerId, Instant>,
 }
 
 impl NetState {
-    fn idle(&self) -> bool {
+    pub(crate) fn idle(&self) -> bool {
         self.queue.is_empty() && self.requested.is_empty() && self.received.is_empty()
     }
 
@@ -827,11 +1125,51 @@ impl NetState {
         self.queue = all.into();
     }
 
-    fn reset(&mut self) {
-        self.sync_peer = None;
+    /// Test helpers: set up a download in flight and read what the sync decided.
+    #[cfg(test)]
+    pub(crate) fn test_add_peer(&mut self, peer: swanomaly_p2p::PeerId) {
+        self.peers.insert(peer);
+    }
+    #[cfg(test)]
+    pub(crate) fn test_request(&mut self, height: u64, hash: Hash, peer: swanomaly_p2p::PeerId) {
+        self.requested.insert(hash, (height, peer, Instant::now()));
+    }
+    #[cfg(test)]
+    pub(crate) fn test_state(&mut self, peer: swanomaly_p2p::PeerId) -> (bool, usize, usize, Vec<swanomaly_p2p::PeerId>) {
+        (self.cold.contains_key(&peer), self.queue.len(), self.requested.len(), self.body_peers())
+    }
+
+    /// Marks `peer` as unable to serve bodies for now and puts what we asked of it back in the queue.
+    fn peer_has_no_bodies(&mut self, peer: swanomaly_p2p::PeerId) {
+        self.cold.insert(peer, Instant::now());
+        self.requeue(|p, _| *p == peer);
+    }
+
+    /// Whether a peer other than `peer` could be asked for bodies.
+    fn has_other_warm_peer(&self, peer: swanomaly_p2p::PeerId) -> bool {
+        self.peers.iter().any(|p| *p != peer && !self.cold.contains_key(p))
+    }
+
+    /// The peers to ask for bodies: those not marked cold; every peer when all are.
+    fn body_peers(&mut self) -> Vec<swanomaly_p2p::PeerId> {
+        let now = Instant::now();
+        self.cold.retain(|_, at| now.duration_since(*at) < COLD_PEER);
+        let warm: Vec<_> = self.peers.iter().copied().filter(|p| !self.cold.contains_key(p)).collect();
+        if warm.is_empty() { self.peers.iter().copied().collect() } else { warm }
+    }
+
+    fn clear_transfers(&mut self) {
         self.queue.clear();
         self.requested.clear();
         self.received.clear();
+    }
+
+    fn reset(&mut self) {
+        self.sync_peer = None;
+        self.lookback = 0;
+        self.sync_since = None;
+        self.progress = None;
+        self.clear_transfers();
     }
 }
 
@@ -859,7 +1197,7 @@ fn serve_by_hash(chain: &Chain, hashes: &[Hash]) -> Vec<Vec<u8>> {
 /// Spreads queued body downloads over every connected peer.
 async fn request_bodies(net: &mut NetState, commands: &mpsc::Sender<Command>) {
     while net.requested.len() < BODY_BATCH * BODY_BATCHES_IN_FLIGHT && !net.queue.is_empty() && !net.peers.is_empty() {
-        let peers: Vec<swanomaly_p2p::PeerId> = net.peers.iter().copied().collect();
+        let peers = net.body_peers();
         let peer = peers[net.next_peer % peers.len()];
         net.next_peer = net.next_peer.wrapping_add(1);
         let batch: Vec<(u64, Hash)> = (0..BODY_BATCH).map_while(|_| net.queue.pop_front()).collect();
@@ -872,17 +1210,74 @@ async fn request_bodies(net: &mut NetState, commands: &mpsc::Sender<Command>) {
     }
 }
 
-/// Connects downloaded bodies in height order.
-fn connect_ready(shared: &Shared, net: &mut NetState) {
-    loop {
-        let wanted = shared.lock().map_or(u64::MAX, |n| n.chain.height() + 1);
-        let Some(block) = net.received.remove(&wanted) else { break };
-        if let Err(e) = shared.accept(block, false) {
-            tracing::warn!(error = %e, height = wanted, "invalid block during sync");
-            net.reset();
+/// Asks `peer` for headers from `from_height` and makes it the sync peer.
+/// The kind of a sync request, for the debug log.
+fn request_kind(r: &SyncRequest) -> &'static str {
+    match r {
+        SyncRequest::Status => "status",
+        SyncRequest::Blocks { .. } => "blocks",
+        SyncRequest::Headers { .. } => "headers",
+        SyncRequest::BlocksByHash { .. } => "blocks-by-hash",
+        _ => "snapshot",
+    }
+}
+
+/// The kind of a sync response, for the debug log.
+fn response_kind(r: &SyncResponse) -> &'static str {
+    match r {
+        SyncResponse::Status { .. } => "status",
+        SyncResponse::Blocks(_) => "blocks",
+        SyncResponse::Headers(_) => "headers",
+        _ => "snapshot",
+    }
+}
+
+async fn ask_headers(
+    net: &mut NetState,
+    commands: &mpsc::Sender<Command>,
+    peer: swanomaly_p2p::PeerId,
+    from_height: u64,
+) {
+    net.sync_peer = Some(peer);
+    net.sync_since = Some(Instant::now());
+    tracing::debug!(%peer, from_height, "asking a peer for headers");
+    let request = SyncRequest::Headers { from_height, count: SYNC_MAX_HEADERS };
+    let _ = commands.send(Command::Request { peer, request }).await;
+}
+
+/// Connects downloaded bodies in height order. A body is connected once no body below it is still missing; the heights of a fork (at or
+/// below our tip) are connected like any others, and the chain decides whether the branch is heavier.
+///
+/// Returns the peer to ban when a body is refused for its content: a body that goes with the header the sync verified is either right or the
+/// sender's fault (review 2026-12-19, M2).
+pub(crate) fn connect_ready(shared: &Shared, net: &mut NetState) -> Option<swanomaly_p2p::PeerId> {
+    while let Some((&height, _)) = net.received.first_key_value() {
+        let lowest_missing = net.queue.iter().map(|(h, _)| *h).chain(net.requested.values().map(|(h, _, _)| *h)).min();
+        if lowest_missing.is_some_and(|missing| missing < height) {
             break;
         }
+        let Some((block, sender)) = net.received.remove(&height) else { break };
+        if let Err(e) = shared.accept(block, false) {
+            tracing::warn!(error = %e, height, %sender, "block refused during sync");
+            net.reset();
+            return is_bad_body(&e).then_some(sender);
+        }
+        net.progress = Some(Instant::now());
     }
+    None
+}
+
+/// Connects the downloaded bodies and bans the peer that sent a bad one (review 2026-12-19, M2).
+async fn connect_and_ban(shared: &Shared, commands: &mpsc::Sender<Command>, net: &mut NetState) {
+    if let Some(bad) = connect_ready(shared, net) {
+        let _ = commands.send(Command::Ban(bad)).await;
+    }
+}
+
+/// Whether a block that matched a verified header was refused for its content: false work, a body its header does not commit to, a transaction or
+/// the payouts that are not valid. A refusal for the time, the parent or our own state is not the sender's fault.
+fn is_bad_body(e: &ChainError) -> bool {
+    is_false_proof(e) || matches!(e, ChainError::Invalid(BlockError::Transaction { .. } | BlockError::Shares(_)))
 }
 
 /// Validates a header batch cheaply (linkage, chain id, public ticket) and queues its bodies.
@@ -901,6 +1296,8 @@ fn queue_headers(shared: &Shared, net: &mut NetState, raw: &[Vec<u8>]) -> bool {
         let ticket = swanomaly_consensus::lottery::ticket(&header.trace_digest, &template_hash);
         if !linked
             || header.chain_id != chain.chain_id()
+            || !(swanomaly_primitives::params::L_MIN..=swanomaly_primitives::params::L_MAX)
+                .contains(&header.difficulty_bits)
             || !swanomaly_consensus::lottery::ticket_wins_block(&ticket, header.difficulty_bits, header.rarity_bits)
         {
             return false;
@@ -931,6 +1328,7 @@ pub async fn answer(shared: &Shared, request: SyncRequest) -> Option<SyncRespons
             genesis: node.chain.genesis_hash(),
             height: node.chain.height(),
             tip: node.chain.tip_hash(),
+            tip_work: node.chain.tip_work().to_be_bytes::<32>(),
         },
         SyncRequest::Blocks { from_height, count } => {
             SyncResponse::Blocks(sync_blocks(&node.chain, from_height, count))
@@ -943,18 +1341,59 @@ pub async fn answer(shared: &Shared, request: SyncRequest) -> Option<SyncRespons
     })
 }
 
+/// Whether a block was refused because the work or the header it shows is false, which an honest peer never sends: a winning attempt
+/// that does not replay (not "engine": a missing table engine is our own gap), a ticket that misses the header's own target, or header
+/// fields that differ from what the parent dictates (review F1, F3). A block refused for its time, its parent or a state it does not
+/// reach is not held against the sender.
+pub(crate) fn is_false_proof(e: &ChainError) -> bool {
+    match e {
+        ChainError::Invalid(BlockError::Replay(why)) => *why != "engine",
+        ChainError::Invalid(BlockError::Ticket | BlockError::Header(_) | BlockError::TxRoot) => true,
+        _ => false,
+    }
+}
+
+/// Answers a peer's sync request within its budget (review 2026-12-19, M4).
+async fn serve_request(
+    shared: &Shared,
+    commands: &mpsc::Sender<Command>,
+    net: &mut NetState,
+    id: u64,
+    request: SyncRequest,
+    peer: swanomaly_p2p::PeerId,
+) {
+    let (kind, asked) = (request_kind(&request), Instant::now());
+    let response = match net.budgets.admit(peer, request_cost(&request), asked) {
+        Admission::Serve => answer(shared, request).await,
+        Admission::Refuse => empty_answer(&request),
+        Admission::Ban => {
+            tracing::warn!(%peer, "a peer keeps asking above its budget");
+            let _ = commands.send(Command::Ban(peer)).await;
+            empty_answer(&request)
+        }
+    };
+    tracing::debug!(%peer, kind, answered = response.is_some(), took_ms = millis(asked.elapsed()), "sync request served");
+    if let Some(response) = response {
+        let _ = commands.send(Command::Respond { id, response }).await;
+    }
+}
+
 /// Reacts to one network event.
-async fn on_p2p(shared: &Shared, commands: &mpsc::Sender<Command>, net: &mut NetState, event: Event) {
+#[allow(clippy::too_many_lines, reason = "one arm per network event")]
+pub(crate) async fn on_p2p(shared: &Shared, commands: &mpsc::Sender<Command>, net: &mut NetState, event: Event) {
     match event {
         Event::Listening(addr) => tracing::info!(%addr, "p2p listening"),
         Event::Connected(peer) => {
-            shared.peers.fetch_add(1, Ordering::Relaxed);
             net.peers.insert(peer);
+            shared.peers.store(net.peers.len(), Ordering::Relaxed);
             let _ = commands.send(Command::Request { peer, request: SyncRequest::Status }).await;
         }
         Event::Disconnected(peer) => {
-            shared.peers.fetch_sub(1, Ordering::Relaxed);
+            // The count is the set's size: a disconnect of a peer that was not counted (a second connection of the same peer) cannot make it
+            // wrap round to a huge number (review 2026-12-19, L1).
             net.peers.remove(&peer);
+            shared.peers.store(net.peers.len(), Ordering::Relaxed);
+            net.attempted.remove(&peer);
             net.requeue(|p, _| *p == peer);
             if net.sync_peer == Some(peer) {
                 net.sync_peer = None;
@@ -985,14 +1424,13 @@ async fn on_p2p(shared: &Shared, commands: &mpsc::Sender<Command>, net: &mut Net
             };
             let _ = commands.send(Command::Validate { id, from, accept: verdict.is_ok() }).await;
             match verdict {
-                Err(ChainError::Invalid(BlockError::Replay(why))) if why != "engine" => {
+                Err(ref e) if is_false_proof(e) => {
                     let _ = commands.send(Command::Ban(from)).await;
                 }
-                Ok(Accepted::Orphan { .. }) if net.idle() => {
+                Ok(Accepted::Orphan { .. }) if net.idle() && net.sync_peer.is_none() => {
                     let from_height = shared.lock().map_or(1, |n| n.chain.height() + 1);
-                    net.sync_peer = Some(from);
-                    let request = SyncRequest::Headers { from_height, count: SYNC_MAX_HEADERS };
-                    let _ = commands.send(Command::Request { peer: from, request }).await;
+                    net.lookback = 0;
+                    ask_headers(net, commands, from, from_height).await;
                 }
                 _ => {}
             }
@@ -1022,7 +1460,7 @@ async fn on_p2p(shared: &Shared, commands: &mpsc::Sender<Command>, net: &mut Net
                     let _ = commands.send(Command::Validate { id, from, accept: true }).await;
                 }
                 Some(
-                    Ok(ShareStatus::Duplicate | ShareStatus::Stale)
+                    Ok(ShareStatus::Duplicate | ShareStatus::Stale | ShareStatus::RoundFull)
                     | Err(BlockError::Shares("not a round near the tip")),
                 ) => {
                     let _ = commands.send(Command::Ignore { id, from }).await;
@@ -1032,15 +1470,15 @@ async fn on_p2p(shared: &Shared, commands: &mpsc::Sender<Command>, net: &mut Net
                 }
             }
         }
-        Event::Request { id, request, .. } => {
-            if let Some(response) = answer(shared, request).await {
-                let _ = commands.send(Command::Respond { id, response }).await;
-            }
+        Event::Request { id, request, peer } => serve_request(shared, commands, net, id, request, peer).await,
+        Event::Response { peer, response } => {
+            tracing::debug!(%peer, kind = response_kind(&response), "sync response received");
+            on_response(shared, commands, net, peer, response).await;
         }
-        Event::Response { peer, response } => on_response(shared, commands, net, peer, response).await,
         Event::RequestFailed { peer } => {
             tracing::debug!(%peer, "sync request failed");
-            net.requeue(|p, _| *p == peer);
+            net.attempted.remove(&peer);
+            net.peer_has_no_bodies(peer);
             if net.sync_peer == Some(peer) {
                 net.sync_peer = None;
             }
@@ -1048,79 +1486,160 @@ async fn on_p2p(shared: &Shared, commands: &mpsc::Sender<Command>, net: &mut Net
     }
 }
 
-async fn on_response(
+#[allow(clippy::too_many_lines, reason = "one arm per sync response")]
+pub(crate) async fn on_response(
     shared: &Shared,
     commands: &mpsc::Sender<Command>,
     net: &mut NetState,
     peer: swanomaly_p2p::PeerId,
     response: SyncResponse,
 ) {
-    let Ok((genesis, ours)) = shared.lock().map(|n| (n.chain.genesis_hash(), n.chain.height())) else { return };
+    let Ok((genesis, ours, our_tip, our_work, guard)) = shared.lock().map(|n| {
+        (n.chain.genesis_hash(), n.chain.height(), n.chain.tip_hash(), n.chain.tip_work(), n.chain.reorg_guard())
+    }) else {
+        return;
+    };
     match response {
         SyncResponse::Status { genesis: g, .. } if g != genesis => {
             // A peer on another genesis is on another network: nothing it sends can ever apply, so drop it.
             tracing::warn!(%peer, "peer is on another genesis; disconnecting");
             let _ = commands.send(Command::Ban(peer)).await;
         }
-        SyncResponse::Status { height, .. } => {
+        SyncResponse::Status { height, tip, tip_work, .. } => {
             net.target = net.target.max(height);
-            if height > ours && net.sync_peer.is_none() && net.idle() {
-                net.sync_peer = Some(peer);
-                let request = SyncRequest::Headers { from_height: ours + 1, count: SYNC_MAX_HEADERS };
-                let _ = commands.send(Command::Request { peer, request }).await;
+            let tried = net.attempted.get(&peer) == Some(&(tip, our_tip));
+            // A peer is ahead when its branch has more work than ours, whatever its height: with a varying difficulty a branch of fewer
+            // blocks can weigh more (§6.9). Equal work is not ahead (ties stay with the first seen branch).
+            let ahead = U256::from_be_bytes(tip_work) > our_work;
+            tracing::debug!(%peer, peer_height = height, our_height = ours, ahead, tried, idle = net.idle(), sync_peer = ?net.sync_peer, "status of a peer");
+            if ahead && net.sync_peer.is_none() && net.idle() && !tried {
+                net.attempted.insert(peer, (tip, our_tip));
+                if height > ours {
+                    net.lookback = 0;
+                    ask_headers(net, commands, peer, ours + 1).await;
+                } else {
+                    // At our height or below it, with more work: its tip is on a fork. Ask from its tip; the step-back search that follows
+                    // is measured from our tip like any other (the first step is the distance between the two tips).
+                    net.lookback = ours - height;
+                    ask_headers(net, commands, peer, height.max(1)).await;
+                }
             }
         }
         SyncResponse::Headers(headers) => {
             if net.sync_peer != Some(peer) {
                 return;
             }
+            let mut waiting = false;
             if headers.is_empty() {
                 net.sync_peer = None;
-            } else if !queue_headers(shared, net, &headers) {
-                // Not linked to our chain (a fork deeper than our tip): fall back to fetching the
-                // peer's recent blocks; fork choice sorts them out.
-                tracing::debug!(%peer, "header batch does not link; fetching recent blocks");
-                net.reset();
-                let request =
-                    SyncRequest::Blocks { from_height: ours.saturating_sub(64).max(1), count: SYNC_MAX_BLOCKS };
-                let _ = commands.send(Command::Request { peer, request }).await;
+            } else if queue_headers(shared, net, &headers) {
+                net.lookback = 0;
+            } else {
+                // Not linked to our chain: the peer is on another branch that forked below our tip. Look further back, step by step, up to
+                // the guard: past it a reorganisation is refused anyway and waits for the operator (§6.9).
+                net.clear_transfers();
+                let furthest = guard.min(ours);
+                if net.lookback >= furthest {
+                    tracing::warn!(%peer, lookback = net.lookback, "the headers of the peer never link to our chain within the guard; not following it");
+                    net.reset();
+                } else {
+                    let lookback = net.lookback.saturating_mul(2).max(FORK_LOOKBACK).min(furthest);
+                    tracing::debug!(%peer, lookback, "header batch does not link; looking further back");
+                    net.lookback = lookback;
+                    ask_headers(net, commands, peer, (ours - lookback).max(1)).await;
+                    waiting = true;
+                }
             }
             request_bodies(net, commands).await;
+            if net.idle() && !waiting {
+                net.sync_peer = None;
+            }
         }
         SyncResponse::Blocks(blocks) => {
             let mut orphan = false;
+            if blocks.is_empty() && net.requested.values().any(|(_, p, _)| *p == peer) && net.has_other_warm_peer(peer) {
+                // Asked for bodies, it sent none: it does not hold them (or it is throttling us). With another peer to ask, ask the others, now and
+                // for the next minutes; with none, wait for the body timeout as before (asking the same peer again at once would only be refused).
+                tracing::debug!(%peer, "a peer sent no body of those asked; asking the others");
+                net.peer_has_no_bodies(peer);
+            }
+            // Blocks nobody asked for: a few are normal (the peer's tip), more are not, and each costs a check. At most a batch is looked at.
+            let mut unasked = 0usize;
             for raw in blocks {
                 let Ok(block) = Block::try_from_slice(&raw) else { continue };
                 let Ok(hash) = block.header.hash() else { continue };
                 if let Some((h, _, _)) = net.requested.remove(&hash) {
-                    net.received.insert(h, block);
+                    net.received.insert(h, (block, peer));
                 } else {
+                    unasked += 1;
+                    if unasked > swanomaly_p2p::SYNC_MAX_BLOCKS as usize {
+                        break;
+                    }
                     match shared.accept(block, false) {
                         Ok(Accepted::Orphan { .. }) => orphan = true,
                         Ok(_) => {}
-                        Err(e) => tracing::warn!(%peer, error = %e, "invalid block from peer"),
+                        Err(e) => {
+                            tracing::warn!(%peer, error = %e, "invalid block from peer");
+                            // Work that does not replay, a ticket that misses its own target: an honest peer never sends it (review 2026-12-19, H1).
+                            if is_false_proof(&e) {
+                                let _ = commands.send(Command::Ban(peer)).await;
+                                break;
+                            }
+                        }
                     }
                 }
             }
-            connect_ready(shared, net);
+            connect_and_ban(shared, commands, net).await;
             request_bodies(net, commands).await;
             let height = shared.lock().map_or(ours, |n| n.chain.height());
-            if orphan && net.idle() {
-                let request =
-                    SyncRequest::Blocks { from_height: height.saturating_sub(64).max(1), count: SYNC_MAX_BLOCKS };
-                let _ = commands.send(Command::Request { peer, request }).await;
+            if orphan && net.idle() && net.sync_peer.is_none() {
+                // A block of the peer whose parent we do not know: find the fork point with that peer's headers.
+                net.lookback = 0;
+                ask_headers(net, commands, peer, height + 1).await;
             } else if net.idle()
                 && height < net.target
                 && let Some(p) = net.sync_peer
             {
-                let request = SyncRequest::Headers { from_height: height + 1, count: SYNC_MAX_HEADERS };
-                let _ = commands.send(Command::Request { peer: p, request }).await;
+                ask_headers(net, commands, p, height + 1).await;
+            } else if net.idle() {
+                net.sync_peer = None;
             }
         }
         // Only a fast-syncing node asks for snapshots (fast_sync.rs).
         SyncResponse::Snapshots(_) | SyncResponse::Chunk { .. } => {}
     }
 }
+
+/// The periodic work of the sync loop. An idle node (no sync in flight) asks every peer for its status, one request per peer per tick, and
+/// follows a peer that is ahead exactly as it does on connection: this is how a node that missed the gossip of a block, or of the block that
+/// made a branch heavier, catches up without waiting for the next block or a reconnection.
+async fn on_sync_tick(net: &mut NetState, commands: &mpsc::Sender<Command>) {
+    let now = Instant::now();
+    net.requeue(|_, at| now.duration_since(at) > BODY_TIMEOUT);
+    // A sync that has not moved for SYNC_STALE is dropped, also when hashes are still queued: a peer can show a header that nobody serves, and that
+    // hash would otherwise keep the node from ever being idle again (review 2026-12-19, H3). The peer's pair (tip, our tip) is in `attempted`, so it
+    // is not followed again until one of the two changes.
+    let last_move = net.sync_since.into_iter().chain(net.progress).max();
+    if (net.sync_peer.is_some() || !net.idle()) && last_move.is_some_and(|at| now.duration_since(at) > SYNC_STALE) {
+        net.reset();
+    }
+    request_bodies(net, commands).await;
+    tracing::debug!(
+        peers = net.peers.len(),
+        sync_peer = ?net.sync_peer,
+        queue = net.queue.len(),
+        requested = net.requested.len(),
+        received = net.received.len(),
+        target = net.target,
+        "sync tick"
+    );
+    if net.sync_peer.is_none() && net.idle() {
+        for peer in net.peers.iter().copied().collect::<Vec<_>>() {
+            let _ = commands.send(Command::Request { peer, request: SyncRequest::Status }).await;
+        }
+    }
+}
+
 /// Produces one devnet block on the tip.
 #[cfg(feature = "devnet")]
 pub fn produce_block(shared: &Shared, keys: &DevnetKeys, rng: &mut StdRng) -> anyhow::Result<Accepted> {
@@ -1167,6 +1686,7 @@ pub fn mine_block_with_trainer(
         let built = node.template_and_shares(keys.miner_address(), timestamp);
         node.chain.set_trainer(own);
         let (built, paid) = built.map_err(|e| anyhow::anyhow!("template: {e}"))?;
+        node.drop_refused(&built);
         (built, paid, node.chain.replay())
     };
     keys.mine(&assembled, payouts, replay.as_ref())
@@ -1183,7 +1703,7 @@ fn produce(
     // The template is built under the node lock; the search runs after it is released, so RPC
     // calls and other tasks are not starved while difficulty makes the search long.
     let (assembled, payouts, replay) = {
-        let node = shared.node.lock().map_err(|_| anyhow::anyhow!("node lock poisoned"))?;
+        let mut node = shared.node.lock().map_err(|_| anyhow::anyhow!("node lock poisoned"))?;
         // A table left to real miners is detected from the expected fields BEFORE the template is built: building it runs the
         // in-consensus training step (0.5-1.4 s on the heavy tables) under this lock, which would starve the miners' calls.
         let expected = node.chain.expected_next().map_err(|e| anyhow::anyhow!("expected fields: {e}"))?;
@@ -1192,6 +1712,7 @@ fn produce(
         }
         let (built, paid) =
             node.template_and_shares(keys.miner_address(), timestamp).map_err(|e| anyhow::anyhow!("template: {e}"))?;
+        node.drop_refused(&built);
         (built, paid, node.chain.replay())
     };
     let block = keys.mine(&assembled, payouts, replay.as_ref())?;
@@ -1303,6 +1824,10 @@ pub async fn run(config: NodeConfig) -> anyhow::Result<()> {
         );
     }
     node.chain.set_reorg_guard(config.reorg_guard);
+    // ADR 0167: a build that does not match the registry stops here, with the table and both hashes, and not later by banning honest peers.
+    if Network::from_chain_id(chain_id).is_some_and(|n| n != Network::Devnet) {
+        node.guard_tables()?;
+    }
     node.schedule_time = config.schedule_time;
     let network = Network::from_chain_id(chain_id).map_or("unknown", |n| n.hrp());
     tracing::info!(network, height = node.chain.height(), tip = %hex::encode(node.chain.tip_hash()), "chain opened");
@@ -1330,8 +1855,9 @@ pub async fn run(config: NodeConfig) -> anyhow::Result<()> {
     if let Some(addr) = config.grpc {
         let backend: Arc<dyn Backend> = Arc::new(shared.clone());
         let token = admin_token.clone();
+        let proxies = config.trusted_proxies.clone();
         tokio::spawn(async move {
-            if let Err(e) = swanomaly_rpc::grpc::serve(backend, addr, token).await {
+            if let Err(e) = swanomaly_rpc::grpc::serve_behind(backend, addr, token, proxies).await {
                 tracing::error!(error = %e, "gRPC server stopped");
             }
         });
@@ -1359,23 +1885,24 @@ pub async fn run(config: NodeConfig) -> anyhow::Result<()> {
             let _ = h.commands.send(Command::Request { peer, request: SyncRequest::Status }).await;
         }
     }
-    let mut sync_ticker = tokio::time::interval(Duration::from_secs(15));
+    let mut sync_ticker = tokio::time::interval(SYNC_TICK);
     let mut rng = StdRng::from_rng(&mut rand::rng());
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
             event = async { match p2p.as_mut() { Some(h) => h.events.recv().await, None => std::future::pending().await } } => {
                 let (Some(event), Some(h)) = (event, p2p.as_ref()) else { break };
+                #[cfg(test)]
+                if hooks::on_event(&config.data_dir, &event) {
+                    continue;
+                }
                 let commands = h.commands.clone();
                 on_p2p(&shared, &commands, &mut net, event).await;
             }
             _ = sync_ticker.tick(), if p2p.is_some() => {
-                // Body requests unanswered for 30 s go back to the queue for another peer.
-                let now = std::time::Instant::now();
-                net.requeue(|_, at| now.duration_since(at) > BODY_TIMEOUT);
                 if let Some(h) = p2p.as_ref() {
                     let commands = h.commands.clone();
-                    request_bodies(&mut net, &commands).await;
+                    on_sync_tick(&mut net, &commands).await;
                 }
             }
             _ = ticker.tick(), if keys.is_some() => {
@@ -1392,4 +1919,145 @@ pub async fn run(config: NodeConfig) -> anyhow::Result<()> {
     }
     tracing::info!("node stopped");
     Ok(())
+}
+
+/// Test hooks of the network loop, keyed by the data directory of a node: lose the block gossip a node receives (a message that never
+/// arrived) and count the sync requests a node is asked (what its peers send it).
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use swanomaly_p2p::{Event, SyncRequest};
+
+    #[derive(Default)]
+    struct Hooks {
+        deaf_to_blocks: bool,
+        served: BTreeMap<&'static str, u64>,
+    }
+
+    static HOOKS: Mutex<BTreeMap<PathBuf, Hooks>> = Mutex::new(BTreeMap::new());
+
+    /// While `lost` is true the node in `dir` drops every block it receives by gossip.
+    #[cfg_attr(not(feature = "devnet"), allow(dead_code, reason = "used by the devnet-gated tests only"))]
+    pub(crate) fn lose_block_gossip(dir: &Path, lost: bool) {
+        HOOKS.lock().unwrap().entry(dir.to_path_buf()).or_default().deaf_to_blocks = lost;
+    }
+
+    /// How many requests of `kind` (`status`, `headers`, `blocks`, `by_hash`, `snapshot`) the node in `dir` has been asked, or (`lost_block`)
+    /// how many gossiped blocks it dropped.
+    #[cfg_attr(not(feature = "devnet"), allow(dead_code, reason = "used by the devnet-gated tests only"))]
+    pub(crate) fn served(dir: &Path, kind: &str) -> u64 {
+        HOOKS.lock().unwrap().get(dir).and_then(|h| h.served.get(kind).copied()).unwrap_or(0)
+    }
+
+    /// Called for every network event of the node in `dir`; true: drop the event.
+    pub(super) fn on_event(dir: &Path, event: &Event) -> bool {
+        let mut all = HOOKS.lock().unwrap();
+        let hooks = all.entry(dir.to_path_buf()).or_default();
+        if let Event::Request { request, .. } = event {
+            let kind = match request {
+                SyncRequest::Status => "status",
+                SyncRequest::Headers { .. } => "headers",
+                SyncRequest::Blocks { .. } => "blocks",
+                SyncRequest::BlocksByHash { .. } => "by_hash",
+                SyncRequest::SnapshotList | SyncRequest::SnapshotChunk { .. } => "snapshot",
+            };
+            *hooks.served.entry(kind).or_default() += 1;
+        }
+        let lost = hooks.deaf_to_blocks && matches!(event, Event::Block { .. });
+        if lost {
+            *hooks.served.entry("lost_block").or_default() += 1;
+        }
+        lost
+    }
+}
+
+#[cfg(test)]
+mod admin_token_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_token_is_64_hex_characters_kept_in_the_file_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin-token");
+        let token = load_admin_token(&path).unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), token);
+        assert_eq!(load_admin_token(&path).unwrap(), token, "the same token at the next start");
+        assert!(!dir.path().join("admin-token.new").exists(), "no temporary file is left");
+    }
+
+    /// Review 2026-12-19, L-7: an empty file (a `touch`, a crash between creating and filling it) used to become the token, and an empty
+    /// token matches a `Bearer ` header with nothing after it.
+    #[test]
+    fn an_empty_or_short_token_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin-token");
+        for bad in ["", "\n", "   ", "short"] {
+            std::fs::write(&path, bad).unwrap();
+            let token = load_admin_token(&path).unwrap();
+            assert!(token.len() >= MIN_ADMIN_TOKEN_LEN, "{bad:?} was kept");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), token);
+        }
+    }
+
+    #[test]
+    fn an_operator_token_of_enough_length_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin-token");
+        let mine = "operator-chosen-token-0123456789abcdef";
+        std::fs::write(&path, format!("{mine}\n")).unwrap();
+        assert_eq!(load_admin_token(&path).unwrap(), mine);
+    }
+
+    /// Review 2026-12-19, L-7: the file is private from its creation, not after a write at the umask's permissions.
+    #[cfg(unix)]
+    #[test]
+    fn the_token_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("admin-token");
+        load_admin_token(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // A file made wider by an operator or an older version is narrowed at the next start.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        load_admin_token(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_created_with_mode_0600_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret");
+        write_private(&path, b"x").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+/// Tests of the sync state machine that need no chain (review 2026-12-19, node network zone).
+#[cfg(test)]
+mod sync_state_tests {
+    use super::*;
+
+    /// A peer that shows a header nobody can serve (a hash that does not exist, with a ticket that wins its own target) used to leave the hash in
+    /// the queue for ever: the node was never idle again, so the stale-sync reset and the status requests that start a sync were both off until
+    /// a restart (H3 of the review).
+    #[tokio::test]
+    async fn a_queued_hash_that_nobody_serves_does_not_stop_the_sync_for_good() {
+        let (commands, _kept) = mpsc::channel(64);
+        let mut net = NetState::default();
+        let liar = swanomaly_p2p::PeerId::random();
+        net.peers.insert(liar);
+        net.sync_peer = Some(liar);
+        net.queue.push_back((5, Hash::default()));
+        net.sync_since = Instant::now().checked_sub(SYNC_STALE + Duration::from_secs(5));
+        assert!(net.sync_since.is_some(), "the clock of this machine is too young for the test");
+        on_sync_tick(&mut net, &commands).await;
+        assert!(net.sync_peer.is_none(), "the stale sync must be dropped even though a hash is still queued");
+        assert!(net.queue.is_empty() && net.requested.is_empty(), "and the hash that nobody serves with it");
+    }
 }

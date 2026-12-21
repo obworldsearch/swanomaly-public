@@ -17,11 +17,11 @@ use swanomaly_consensus::emission::{
 };
 use swanomaly_consensus::lottery::{attempt_seed, ticket, ticket_wins_block, ticket_wins_share};
 use swanomaly_consensus::rules::{check_share_list, check_timestamp};
-use swanomaly_primitives::address::protocol_accounts::{BURN, DEV_FUND, DEV_FUND_VESTING};
+use swanomaly_primitives::address::protocol_accounts::{BURN, DEV_FUND_VESTING};
 use swanomaly_primitives::block::{Block, BlockHeader, KNOWN_FLAGS, ShareLeaf, Template, share_root, tx_root};
 use swanomaly_primitives::hash::{Hash, encode};
 use swanomaly_primitives::params::{FOUNDER_RELEASE_KEEP, LOYALTY_BONUS_MAX, LOYALTY_WINDOW_BLOCKS};
-use swanomaly_primitives::params::{MAX_BLOCK_SIZE, PROTOCOL_VERSION};
+use swanomaly_primitives::params::{L_MAX, L_MIN, MAX_BLOCK_SIZE, PROTOCOL_VERSION};
 use swanomaly_primitives::state::HeldoutRecord;
 use swanomaly_primitives::state::{
     ChainTotals, ScheduledChange, StateKind, TABLE_ACTIVE, TableState, TestnetParticipant,
@@ -57,6 +57,8 @@ pub struct ChainView<'a> {
     pub heldout_anchor: Option<Hash>,
     /// First height at which the stall relief applies (ADR 0151); `u64::MAX` when it is not active.
     pub stall_relief_from: u64,
+    /// Factor applied to the waiting time the stall relief counts (ADR 0165): `Network::stall_relief_scale`.
+    pub stall_relief_scale: u64,
     /// ASERT half-life of the network, in seconds (ADR 0153): `Network::asert_half_life`.
     pub asert_half_life: i64,
     /// First height at which the unlocked coins of `DEV_FUND_VESTING` move to `DEV_FUND` (ADR 0158); `u64::MAX` when it is not active.
@@ -95,13 +97,19 @@ pub fn expected_fields(store: &Store, chain: &ChainView<'_>) -> Result<Expected,
 /// Computes table, version, L and b for block h whose timestamp is `timestamp` (§6.5, §6.8, ADR 0151): the draw does not
 /// depend on the timestamp, the global ASERT does once the block is late by more than the stall grace.
 pub fn expected_fields_at(store: &Store, chain: &ChainView<'_>, timestamp: u64) -> Result<Expected, BlockError> {
-    let view = Overlay::new(store);
+    expected_fields_over(&Overlay::new(store), chain, timestamp)
+}
+
+/// As [`expected_fields_at`], over any view of the state of block h − 1: the node reads the state of a fork point from the tip state and
+/// the undo records of the blocks above it, to check a side block before it stores it or switches to its branch.
+pub fn expected_fields_over(view: &Overlay<'_>, chain: &ChainView<'_>, timestamp: u64) -> Result<Expected, BlockError> {
     let h = chain.height();
     let ancestors = beacon_input(chain.ancestors, &chain.genesis_hash);
     let table_id = draw(&ancestors, &view.draw_candidates()?).map_err(|_| BlockError::Header("table_id"))?;
     let table = view.table(table_id)?.ok_or(BlockError::Header("table_id"))?;
     // Global ASERT, then the work of this table: static offset and self-correcting term (ADR 0118).
-    let asert_time = stall_relief_time(chain.parent.timestamp, timestamp, h, chain.stall_relief_from);
+    let asert_time =
+        stall_relief_time(chain.parent.timestamp, timestamp, h, chain.stall_relief_from, chain.stall_relief_scale);
     let l_global = asert_l_with(&view.difficulty_anchor()?, h, asert_time, chain.asert_half_life);
     let l = table_l(l_global, table.entry.work_offset, table.u_t);
     let s = split(l, table.entry.alpha_q16, table.c_t, table.entry.cal_min, table.entry.cal_max);
@@ -213,17 +221,19 @@ pub fn check_share(
         return Err(BlockError::Shares("share template is not of this round"));
     }
     let template_hash = t.hash()?;
+    // The public ticket is a hash of the claimed trace digest: it is checked before the simulator runs. A share is accepted only if
+    // every condition holds, so the order changes which message a bad share gets, never whether it is accepted.
+    if leaf.ticket != ticket(&leaf.trace_digest, &template_hash)
+        || !ticket_wins_share(&leaf.ticket, t.difficulty_bits, t.rarity_bits)
+    {
+        return Err(BlockError::Shares("share ticket"));
+    }
     let seed = attempt_seed(&template_hash, &leaf.nonce);
     let replayed = replay
         .replay(t.table_id, t.table_version, &seed, t.rarity_bits)
         .map_err(|_| BlockError::Shares("share replay"))?;
     if replayed.trace_digest != leaf.trace_digest || !replayed.wins_share {
         return Err(BlockError::Shares("share does not replay to its trace or misses the rarity threshold"));
-    }
-    if leaf.ticket != ticket(&leaf.trace_digest, &template_hash)
-        || !ticket_wins_share(&leaf.ticket, t.difficulty_bits, t.rarity_bits)
-    {
-        return Err(BlockError::Shares("share ticket"));
     }
     Ok(())
 }
@@ -414,7 +424,9 @@ fn run(
     // maturity and 40% vesting over 262,800 blocks from this block, tracked in closed form
     // (brief C, ADR 0087); the launch fund's extra share goes to operations (ADR 0099).
     let (operations, vesting) = founder_shares(&params, &allocation);
-    view.credit_maturing(&protocol(DEV_FUND), operations, h)?;
+    // ADR 0164: the fund account is the founder's payout address when the genesis has one, else `DEV_FUND`.
+    let fund = view.fund_account()?;
+    view.credit_maturing(&fund, operations, h)?;
     view.credit(&protocol(DEV_FUND_VESTING), vesting)?;
     if founder_vesting_credit(&params, h) != vesting {
         return Err(crate::StateError::Corrupt.into());
@@ -431,12 +443,12 @@ fn run(
             .saturating_sub(FOUNDER_RELEASE_KEEP);
         if release > 0 {
             view.debit(&vesting_account, release)?;
-            view.credit(&protocol(DEV_FUND), release)?;
+            view.credit(&fund, release)?;
         }
     }
     // Rounding remainders of the split go to the operations account (ADR 0140). The unpaid part of the previous round pool (a round
     // with no paid share, or the remainder of the division) is carried into this block's pool: it stays with the miners.
-    view.credit(&protocol(DEV_FUND), allocation.dust)?;
+    view.credit(&fund, allocation.dust)?;
     // The winner's reward matures after 720 blocks; there is no other miner lock (brief B).
     view.credit_reward(&r.miner, allocation.winner, h)?;
     view.credit(&protocol(BURN), allocation.fee_burn)?;
@@ -653,6 +665,55 @@ pub fn validate_block(
         return Err(BlockError::StateRoot);
     }
     Ok(executed)
+}
+
+/// The checks of a block that need no state and no parent, cheapest first: the encoding and size, version, chain id, flags, the range of
+/// L, the roots of the body against the header, and the public ticket against the header's own target. Every block that
+/// [`validate_block`] accepts passes them with the same fields, so a node can run them before it stores or relays a block it cannot yet
+/// execute (an orphan, or a block of a side branch).
+pub fn check_block_cheap(chain_id: u32, block: &Block) -> Result<(), BlockError> {
+    let header = &block.header;
+    let body = &block.body;
+    if header.version != PROTOCOL_VERSION || header.chain_id != chain_id || encode(block)?.len() > MAX_BLOCK_SIZE {
+        return Err(BlockError::Encoding);
+    }
+    if header.flags & !KNOWN_FLAGS != 0 {
+        return Err(BlockError::Header("flags"));
+    }
+    // The expected difficulty is clamped into [L_MIN, L_MAX] (`table_l`): a header outside it fails the field check of every node.
+    if !(L_MIN..=L_MAX).contains(&header.difficulty_bits) {
+        return Err(BlockError::Header("difficulty_bits"));
+    }
+    if tx_root(&body.transactions)? != header.tx_root {
+        return Err(BlockError::TxRoot);
+    }
+    if share_root(&body.share_payouts)? != header.share_root {
+        return Err(BlockError::Shares("share_root"));
+    }
+    let template_hash = header.template().hash()?;
+    let t = ticket(&header.trace_digest, &template_hash);
+    if !ticket_wins_block(&t, header.difficulty_bits, header.rarity_bits) {
+        return Err(BlockError::Ticket);
+    }
+    Ok(())
+}
+
+/// Replays the winning attempt of a block and checks it against the header: the rarity half of the proof of work, which needs the table
+/// engine and nothing else (step 8 of [`validate_block`]). Run after [`check_block_cheap`].
+pub fn check_winning_attempt(block: &Block, replay: &dyn AttemptReplay) -> Result<(), BlockError> {
+    let header = &block.header;
+    let template_hash = header.template().hash()?;
+    let seed = attempt_seed(&template_hash, &header.nonce);
+    let replayed = replay
+        .replay(header.table_id, header.table_version, &seed, header.rarity_bits)
+        .map_err(|_| BlockError::Replay("engine"))?;
+    if replayed.trace_digest != header.trace_digest {
+        return Err(BlockError::Replay("trace digest differs from the replay"));
+    }
+    if !replayed.wins_block {
+        return Err(BlockError::Replay("score below the rarity threshold"));
+    }
+    Ok(())
 }
 
 /// Completes a mined template into a block header (the nonce of the winning attempt goes in the clear).

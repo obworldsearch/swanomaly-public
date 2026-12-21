@@ -38,6 +38,7 @@ fn rendered() -> String {
         SHARE_RARITY_OFFSET,
         SHARE_HASH_OFFSET,
         MAX_PAID_SHARES,
+        SHARE_POOL_SLOTS,
         BEACON_DEPTH,
         CHECKPOINTS_DEFAULT,
         DESCRIPTOR_MAX,
@@ -46,6 +47,7 @@ fn rendered() -> String {
         STALL_RELIEF_ACTIVATION_HEIGHT,
         MAINNET_ASERT_HALF_LIFE,
         MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT,
+        MAINNET_STALL_RELIEF_SCALE,
         STALL_RELIEF_GRACE,
         STALL_RELIEF_STEP,
         RECOMMENDED_CONFIRMATIONS,
@@ -128,11 +130,12 @@ fn rendered() -> String {
     );
     for network in Network::ALL {
         s.push_str(&format!(
-            "{network:?}: coin_type = {:?}, founder_release_from = {}, asert_half_life = {}, stall_relief_from = {}\n",
+            "{network:?}: coin_type = {:?}, founder_release_from = {}, asert_half_life = {}, stall_relief_from = {}, stall_relief_scale = {}\n",
             network.coin_type(),
             network.founder_release_from(),
             network.asert_half_life(),
-            network.stall_relief_from()
+            network.stall_relief_from(),
+            network.stall_relief_scale()
         ));
     }
     s

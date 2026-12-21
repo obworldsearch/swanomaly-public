@@ -2,6 +2,8 @@
 // One place derives the status (running, paused, needs attention) and notices the block that was just found.
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
+import { type AiData } from "./ai-view.ts";
+import { type EngineEvent, type EngineView, engineByTable, engineView } from "./engine-view.ts";
 import { type Devices, type EarningsData, type Health, type MinerStatus, type State, commands, message } from "./commands.ts";
 import { type BlockEvent, type Prefs, PREFS_KEY, detectBlock, parsePrefs } from "./celebration.ts";
 import { type Sample, pushSample } from "./heartbeat.ts";
@@ -17,6 +19,15 @@ export interface Live {
   health: Health | null;
   devices: Devices | null;
   earnings: EarningsData | null;
+  /** The AI models of the chain; null until the first answer, or when the API does not serve them. */
+  ai: AiData | null;
+  aiError: string | null;
+  reloadAi: () => void;
+  /** The latest engine choice the miner logged for each table. */
+  engines: Map<number, EngineEvent>;
+  /** What to say about the engine of the table being mined. */
+  engine: EngineView;
+  logLines: string[];
   earningsError: string | null;
   reloadEarnings: () => void;
   online: boolean;
@@ -47,6 +58,8 @@ const loadMiner = () => commands.minerStatus();
 const loadHealth = () => commands.health();
 const loadDevices = () => commands.devices();
 const loadEarnings = () => commands.earnings();
+const loadAi = () => commands.ai();
+const loadLogs = () => commands.logs().then((r) => r.lines);
 
 function storedPrefs(): Prefs {
   try {
@@ -62,6 +75,8 @@ export function LiveProvider({ state, setState, children }: { state: State; setS
   const health = usePoll(loadHealth, 5_000);
   const devices = usePoll(loadDevices, 3_000);
   const earnings = usePoll(loadEarnings, 30_000);
+  const ai = usePoll(loadAi, 30_000);
+  const logs = usePoll(loadLogs, 4_000);
   const miner = minerPoll.data ?? state.miner;
 
   // The heartbeat's samples: one per reading while the miner runs; a stop starts a fresh trace next time.
@@ -113,6 +128,21 @@ export function LiveProvider({ state, setState, children }: { state: State; setS
 
   const hasPayout = Boolean(state.wallet.address || state.wallet.payout_only || state.config.wallet_address || state.config.payout_address);
   const table = tableInfo(miner.table);
+  const logLines = useMemo(() => logs.data ?? [], [logs.data]);
+  const engines = useMemo(() => engineByTable(logLines), [logLines]);
+  const gpus = devices.data?.gpus ?? [];
+  const logged = miner.table ? (engines.get(miner.table[0]) ?? null) : null;
+  // A table the miner says it has no engine for is "left to others" whatever an older line said.
+  const event: EngineEvent | null = miner.running && miner.table && !miner.mining_table && logged?.kind !== "none-card-only" ? { table: miner.table[0], kind: "none" } : logged;
+  const engine = engineView({
+    mining: miner.running,
+    event,
+    gpuCount: gpus.length,
+    gpuVendor: gpus[0]?.vendor ?? null,
+    gpuEnabled: devices.data?.settings.gpu_enabled ?? false,
+    cpuEnabled: devices.data?.settings.cpu_enabled ?? true,
+    tableName: table?.name ?? null,
+  });
   const status = useMemo(
     () =>
       deriveStatus({
@@ -135,6 +165,12 @@ export function LiveProvider({ state, setState, children }: { state: State; setS
     health: health.data,
     devices: devices.data,
     earnings: earnings.data,
+    ai: ai.data,
+    aiError: ai.error,
+    reloadAi: () => void ai.reload(),
+    engines,
+    engine,
+    logLines,
     earningsError: earnings.error,
     reloadEarnings: () => void earnings.reload(),
     online,

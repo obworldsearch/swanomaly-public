@@ -1,4 +1,4 @@
-// Web wallet shell (§17.2). Not deployed before the founder approves (§0).
+// Web wallet shell (§17.2).
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
@@ -9,11 +9,12 @@ import { Logo } from "@swanomaly/ui/react";
 import interLatin from "../../../packages/ui/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2";
 import groteskLatin from "../../../packages/ui/node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2";
 import { ThemeButton } from "../components/ThemeButton.tsx";
+import { networkLabel } from "../lib/network.ts";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Swanomaly Wallet",
-  description: "Non-custodial Swanomaly wallet: keys and signing stay in this browser.",
+  description: "The Swanomaly web wallet: non-custodial, with hybrid quantum-resistant addresses. Keys and signing stay in this browser.",
   robots: { index: false, follow: false },
 };
 
@@ -47,8 +48,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <header className="w-header">
           <div className="w-header__inner">
             <Logo label="Wallet" size="md" />
-            <span className="w-net">{network}</span>
+            <span className="w-net" data-network={network}>{networkLabel(network as "mainnet" | "testnet" | "devnet")}</span>
             <div className="w-header__end">
+              <div id="w-account" />
               <div id="w-actions" />
               <ThemeButton />
             </div>

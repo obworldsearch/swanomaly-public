@@ -23,6 +23,9 @@ export function siteOrigin(): string {
   return domain ? `https://${domain}` : "http://localhost:3200";
 }
 
+/** The public source repository (Apache-2.0): the node, the miner, the table simulators and the applications. */
+export const SOURCE_URL = "https://github.com/obworldsearch/swanomaly-public";
+
 /** The explorer, the web wallet and the API: explicit variables win, else the names under the same domain. */
 export function companion(kind: "explorer" | "wallet" | "api"): string {
   const explicit = { explorer: process.env.SWANOMALY_EXPLORER_URL, wallet: process.env.SWANOMALY_WALLET_URL, api: process.env.SWANOMALY_PUBLIC_API }[kind];
@@ -58,16 +61,22 @@ export function isMissingPage(pathname: string): boolean {
   return false;
 }
 
+/** Where a link to another place of the project points. */
+export function linkTarget(kind: "explorer" | "wallet" | "api" | "source"): string {
+  return kind === "source" ? SOURCE_URL : companion(kind);
+}
+
 export interface NavLink {
   href: string;
   label: string;
   /** A link to another app of the project (opens in the same tab, marked with an arrow). */
-  external?: "explorer" | "wallet" | "api";
+  external?: "explorer" | "wallet" | "api" | "source";
 }
 
 /** The header's main links, in reading order: what it is, try it, build on it. */
 export const NAV_MAIN: readonly NavLink[] = [
   { href: "/how-it-works", label: "How it works" },
+  { href: "/ai", label: "AI" },
   { href: "/testnet", label: "Testnet" },
   { href: "/mine", label: "Mine" },
   { href: "/wallet", label: "Wallet" },
@@ -98,6 +107,7 @@ export const FOOTER: readonly FooterColumn[] = [
     title: "Project",
     links: [
       { href: "/how-it-works", label: "How it works" },
+      { href: "/ai", label: "The AI trained by miners" },
       { href: "/domains", label: "Domains and tables" },
       { href: "/token", label: "SWNM" },
       { href: "/roadmap", label: "Roadmap" },
@@ -122,6 +132,7 @@ export const FOOTER: readonly FooterColumn[] = [
       { href: "/download", label: "Download" },
       { href: "/wallet", label: "Wallet" },
       { href: "/docs", label: "Documentation" },
+      { href: "/source", label: "Source code", external: "source" },
       { href: "/whitepaper", label: "White paper" },
       { href: "/faq", label: "FAQ" },
     ],
@@ -146,6 +157,7 @@ export const FOOTER: readonly FooterColumn[] = [
 export const ALL_PATHS: readonly string[] = [
   "/",
   "/how-it-works",
+  "/ai",
   "/testnet",
   "/mine",
   "/wallet",
@@ -221,16 +233,114 @@ export function minerCommand(opts: { gpu?: boolean } = {}): string {
   return lines.join("\n");
 }
 
+/** The kind of real-data task a launch table carries. */
+export type TaskKind = "event" | "vetting" | "correlation";
+
 export interface LaunchTable {
   code: string;
   id: number;
   name: string;
-  /** An NVIDIA CUDA engine ships in the testnet packages (ADR 0122). */
+  /** The table has an NVIDIA CUDA engine in its sources (ADR 0122); the signed packages published so far carry the processor engine only. */
   cuda: boolean;
+  /** What the table's small model learns from, in plain words (mainnet launch tables only). */
+  learns?: string;
+  /** What the table simulates and searches, in plain words (section 1 of its signed design document). */
+  simulates?: string;
+  /** The kind of real-data task: an event the next day, a vetting of candidates, or a correlation in particle data. */
+  task?: TaskKind;
+  /** Where the data comes from, short. The full credits are in DATA_CREDITS. */
+  source?: string;
+  /** The short credit and non-endorsement line shown on the table's card. */
+  credit?: string;
 }
 
-/** The twelve launch tables (ADR 0135). The registry on the API is the source of truth; this list is the page's fallback and its explanation. */
+/**
+ * The seven launch tables of the mainnet (ADR 0157, with SWX-04 added by ADR 0166): equal base weight, so each is drawn one block in seven.
+ * The registry on the API is the source of truth; this list is the page's fallback and its explanation. Each table trains a small model on a
+ * real public data file (`learns`): a modest pattern scored on held-out records, never a discovery.
+ */
 export const LAUNCH_TABLES: readonly LaunchTable[] = [
+  {
+    code: "ATM-03",
+    id: 1003,
+    name: "Extreme rainfall",
+    cuda: true,
+    learns: "whether a station records at least 25.4 mm of rain the next day, from public daily precipitation records",
+    simulates: "A space and time model of rainstorms whose cells grow stronger with temperature, searched for the rarest 24-hour downpours at catchment scale.",
+    task: "event",
+    source: "NOAA GHCN-Daily",
+    credit: "NOAA GHCN-Daily daily precipitation records. NOAA does not endorse this table.",
+  },
+  {
+    code: "ATM-04",
+    id: 1004,
+    name: "Tropical cyclone intensity",
+    cuda: true,
+    learns: "whether the wind of a cyclone rises sharply within 24 hours, from public hurricane records",
+    simulates: "A reduced model of cyclone intensity run through a random environment, searched for the strongest winds and the fastest intensification.",
+    task: "event",
+    source: "NOAA HURDAT2",
+    credit: "NOAA National Hurricane Center hurricane records (HURDAT2). NOAA does not endorse this table.",
+  },
+  {
+    code: "SWX-01",
+    id: 9001,
+    name: "Geomagnetic superstorm",
+    cuda: true,
+    learns: "whether the Kp geomagnetic index reaches 5 within 24 hours, from public records of the solar wind and of the Kp index",
+    simulates: "The solar wind pushing on the Earth's magnetic field, with random coronal mass ejections, searched for the deepest geomagnetic storm.",
+    task: "event",
+    source: "NASA OMNI2 and GFZ Kp",
+    credit: "NASA OMNI2 solar-wind records and the GFZ Potsdam Kp index (CC BY 4.0). Neither NASA nor GFZ endorses this table.",
+  },
+  {
+    code: "SWX-04",
+    id: 9004,
+    name: "Ionospheric blackout",
+    cuda: true,
+    learns: "a vetting task on public Kepler candidates: it predicts the archive's confirmed or false-positive disposition for stars held out at random",
+    simulates: "Solar flares that black out high-frequency radio on the sunlit Earth, searched for the largest cumulative blackout over about one solar rotation.",
+    task: "vetting",
+    source: "NASA Exoplanet Archive, Kepler",
+    credit: "NASA Exoplanet Archive, Kepler Objects of Interest. NASA and the archive do not endorse this table.",
+  },
+  {
+    code: "SPA-06",
+    id: 8006,
+    name: "Superflare",
+    cuda: true,
+    learns: "a vetting task on public TESS candidates: it predicts the archive's planet or false-positive disposition for candidates found after those it trained on",
+    simulates: "A random build-up and release of energy in a star, searched for the largest superflare of a fixed period.",
+    task: "vetting",
+    source: "NASA Exoplanet Archive, TESS",
+    credit: "NASA Exoplanet Archive, TESS Objects of Interest. NASA and the archive do not endorse this table.",
+  },
+  {
+    code: "FIN-01",
+    id: 15001,
+    name: "Market crash",
+    cuda: true,
+    learns: "whether a euro foreign-currency reference rate moves by 1 % or more the next day, from public reference rates",
+    simulates: "A market model whose daily moves sometimes jump far beyond the usual, searched for the worst one-day fall.",
+    task: "event",
+    source: "ECB reference rates",
+    credit: "European Central Bank euro foreign exchange reference rates, modified. The ECB does not endorse this table.",
+  },
+  {
+    code: "PHY-12",
+    id: 23012,
+    name: "Dimuon bump search",
+    cuda: true,
+    learns: "a modest correlation between how pairs of muons look (isolation, track offsets, transverse momentum) and whether their mass lies in the J/psi window, on public CMS open data of 2012",
+    simulates: "Simulated counts of muon pairs by mass, with random counting noise, scanned for the largest excess over the smooth background.",
+    task: "correlation",
+    source: "CMS open data 2012",
+    credit: "CMS open data of 2012 (CERN Open Data portal, CC0). CERN and the CMS experiment do not endorse this table.",
+  },
+];
+
+/** The tables the running public testnet draws from: its own set of twelve (ADR 0135), not the mainnet's. */
+export const TESTNET_TABLES: readonly LaunchTable[] = [
   { code: "ATM-11", id: 1011, name: "Lorenz-96 extremes (reference)", cuda: false },
   { code: "ATM-03", id: 1003, name: "Extreme rainfall", cuda: false },
   { code: "ATM-04", id: 1004, name: "Tropical cyclone intensity", cuda: true },
@@ -244,3 +354,42 @@ export const LAUNCH_TABLES: readonly LaunchTable[] = [
   { code: "FIN-01", id: 15001, name: "Market crash", cuda: true },
   { code: "PHY-12", id: 23012, name: "Dimuon bump search", cuda: true },
 ];
+
+/** The credits and non-endorsement lines that go with the data the seven models learn from (public wording of ADR 0149, 0154, 0155 and 0166). */
+export const DATA_CREDITS: readonly string[] = [
+  "Trained on public daily precipitation records (NOAA GHCN-Daily) and on public hurricane records (NOAA National Hurricane Center, HURDAT2). NOAA does not endorse these tables.",
+  "Trained on public records of the solar wind (NASA OMNI2) and of the Kp index (GFZ Potsdam, CC BY 4.0).",
+  "Source: European Central Bank (ECB), euro foreign exchange reference rates. The records are modified: the daily changes and the 1 % label are computed from the rates. The ECB does not endorse this table or this work.",
+  "This research has made use of the NASA Exoplanet Archive, which is operated by the California Institute of Technology, under contract with the National Aeronautics and Space Administration under the Exoplanet Exploration Program. The Kepler task uses the archive's cumulative table of Kepler Objects of Interest (DOI 10.26133/NEA4); the TESS task uses its table of TESS Objects of Interest (the archive lists no DOI for that table). The archive asks to be cited as Christiansen et al. (2025), Planetary Science Journal, DOI 10.3847/PSJ/ade3c2. NASA and the archive do not endorse these tables or this work.",
+  "Trained on CMS open data of 2012 (CERN Open Data portal, CC0). CERN and the CMS experiment do not endorse this table or this work.",
+];
+
+/**
+ * THE MAINNET FACTS a visitor needs, in one place (wallet, download, docs, token and AI pages read them here). A test keeps each equal to the
+ * chain's own constant. Nothing here is a date or a promise.
+ */
+export const MAINNET = {
+  name: "Mainnet",
+  coin: "SWNM",
+  addressPrefix: "swnm1",
+  /** SLIP-0044 coin type of every mainnet wallet (ADR 0159). */
+  coinType: 1_000_000,
+  /** Both signatures are required on a hybrid address (ADR 0134 and 0144). */
+  signatures: "Ed25519 and ML-DSA-65",
+  /** Blocks in one scoring window of the AI models, and in one day (crates/swanomaly-primitives, TRAIN_WINDOW_BLOCKS). */
+  windowBlocks: 720,
+  /** The relief that lets a chain that lost most of its hash rate restart sooner: one bit of difficulty per 300 s of waiting after the grace (ADR 0165). */
+  stallReliefSeconds: 300,
+} as const;
+
+/**
+ * The address the Development Fund pays, fixed in the genesis for the life of the chain (ADR 0164). It stays null until the founder's launch
+ * genesis is built with it: the pages that print it show the design without the address until then. Set it to the address written in the genesis.
+ */
+export const FUND_PAYOUT_ADDRESS: string | null = null;
+
+/**
+ * True on the day the mainnet is running and the site's API answers with it. One switch for the few sentences that differ before and after
+ * (the notice bar, the wallet's address row). The founder or the release manager sets it with the release that goes live; it is never a date.
+ */
+export const MAINNET_LIVE = false;

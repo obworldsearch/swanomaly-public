@@ -1,86 +1,164 @@
-// Wallet (§17.2): the three ways to hold SWNM, what "non-custodial" means here, and what to do with the recovery phrase.
+// Wallet (§17.2): the three ways to hold SWNM, what "non-custodial" means here, hybrid addresses, and what to do with the recovery phrase.
+// Laid out like a product page: a hero with the wallet card, the three apps, the address facts, the recovery phrase, the quantum protection.
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { ButtonLink, Callout, Card, Cards, Facts, Page, PageHero, Section } from "@/components/blocks";
-import { NETWORK, companion } from "@/lib/site";
+import { ButtonLink, Callout, Facts, Page, Section, Steps } from "@/components/blocks";
+import { DeviceArt, WalletArt } from "@/components/LaunchArt";
+import { LinkButton } from "@/components/LinkButton";
+import { MAINNET, MAINNET_LIVE, NETWORK, companion } from "@/lib/site";
+
+import "../wow.css";
 
 export const metadata: Metadata = {
   title: "Wallet",
-  description: "Swanomaly wallets are non-custodial: your keys are created and kept on your device. Web, desktop and Android.",
+  description: "Swanomaly wallets are non-custodial and hybrid: your keys are created and kept on your device, and every address needs two signatures. Web, desktop and Android.",
 };
 
+const DEVICES = [
+  {
+    kind: "browser",
+    tag: "Any browser",
+    title: "Web wallet",
+    text: "Runs in your browser. The wallet is stored in your browser’s own storage, encrypted with your password, and never leaves your device. The right choice on iPhone, where no app is offered yet.",
+    state: "Opens in your browser",
+    ready: true,
+  },
+  {
+    kind: "laptop",
+    tag: "Windows, macOS, Linux",
+    title: "Desktop app",
+    text: "Wallet and miner in one app. It installs updates only when their signature matches our published key.",
+    state: "Signed builds appear on the download page",
+    ready: false,
+  },
+  {
+    kind: "phone",
+    tag: "Android",
+    title: "Android app",
+    text: "Pair your phone with your mining computer to watch it, and get a notification when a watched address is paid (optional).",
+    state: "Signed builds appear on the download page",
+    ready: false,
+  },
+] as const;
+
 export default function Wallet() {
+  const web = companion("wallet");
   return (
     <Page>
-      <PageHero
-        eyebrow="Wallet"
-        title="Your keys stay with you"
-        lead="Swanomaly wallets are non-custodial. The keys are created on your device, kept on your device, and never sent to us. We cannot see them, and we cannot recover them."
-        seed={31}>
-        <ButtonLink href={companion("wallet")} external>
-          Open the web wallet
-        </ButtonLink>
-        <ButtonLink href="/download" variant="secondary">
-          Desktop and Android
-        </ButtonLink>
-      </PageHero>
+      <header className="lp-hero grain vignette">
+        <div className="lp-hero-inner">
+          <div className="lp-copy">
+            <p className="t-eyebrow enter">Wallet</p>
+            <h1 className="t-page enter enter-1">Your keys stay with you.</h1>
+            <p className="t-lead enter enter-2">
+              Swanomaly wallets are non-custodial. The keys are created on your device, kept on your device, and never sent to us. We cannot see them, and we cannot recover them. Every address needs two
+              signatures, one classical and one post-quantum, so a break of either alone does not open it.
+            </p>
+            <ul className="lp-badges enter enter-2" role="list">
+              <li>Non-custodial</li>
+              <li>Hybrid: {MAINNET.signatures}</li>
+              <li>24-word recovery phrase</li>
+              <li>Web, desktop, Android</li>
+            </ul>
+            <div className="actions enter enter-3">
+              <LinkButton href={web} variant="primary" external arrow>
+                Open the web wallet
+              </LinkButton>
+              <ButtonLink href="/download" variant="secondary">
+                Desktop and Android
+              </ButtonLink>
+            </div>
+          </div>
+          <div className="lp-art enter enter-2">
+            <WalletArt />
+          </div>
+        </div>
+      </header>
 
       <Section id="ways" eyebrow="Choose" title="Three ways to hold your coins">
-        <Cards>
-          <Card title="Web wallet" tag="Any browser">
-            <p>
-              Runs in your browser. The wallet is stored in your browser’s own storage, encrypted with your password, and never leaves your device. The
-              right choice on iPhone, where no app is offered yet.
-            </p>
-          </Card>
-          <Card title="Desktop app" tag="Windows, macOS, Linux">
-            <p>Wallet and miner in one app. It installs updates only when their signature matches our published key.</p>
-          </Card>
-          <Card title="Android app" tag="Phone">
-            <p>Pair your phone with your mining computer to watch it, and get a notification when a watched address is paid (optional).</p>
-          </Card>
-        </Cards>
-        <p className="text-14">
-          Files for the desktop and Android apps, with their checksums and signatures, are on the{" "}
-          <Link href="/download" className="underline">
-            download page
-          </Link>{" "}
-          as soon as a signed release is published there.
-        </p>
+        <ul className="devices" role="list">
+          {DEVICES.map((d) => (
+            <li key={d.title} className="device reveal">
+              <div className="device-art">
+                <DeviceArt kind={d.kind} />
+              </div>
+              <p className="t-eyebrow">{d.tag}</p>
+              <h3>{d.title}</h3>
+              <p>{d.text}</p>
+              <p className={`device-state${d.ready ? " is-ready" : ""}`}>{d.state}</p>
+              <div className="device-action">
+                {d.ready ? (
+                  <LinkButton href={web} variant="secondary" external arrow>
+                    Open
+                  </LinkButton>
+                ) : (
+                  <Link href="/download" className="text-link">
+                    Downloads and signatures
+                  </Link>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
       </Section>
+
+      <Section id="start" eyebrow="Three minutes" title="From nothing to an address">
+        <Steps
+          items={[
+            ["Create", <p key="a">Open the web wallet or the app and choose a password. The keys are made on your device, both of them, in one go.</p>],
+            [
+              "Write down the 24 words",
+              <p key="b">
+                The app shows 24 words, the recovery phrase. Write them on paper, in two places. They are the only way back to your coins if you lose the device.
+              </p>,
+            ],
+            ["Share your address", <p key="c">Copy the address, or show its code. It is safe to share: it only lets people pay you.</p>],
+          ]}
+        />
+      </Section>
+
       <Section id="phrase" eyebrow="Important" title="The recovery phrase is everything">
         <Callout tone="risk" title="If you lose it, nobody can restore your coins.">
           <p>
-            When you create a wallet you get a list of words, the recovery phrase. Anyone who has it controls the wallet; if you lose it and your device,
-            the wallet is gone. Swanomaly cannot reset a password, recover a phrase or reverse a transaction.
+            When you create a wallet you get a list of words, the recovery phrase. Anyone who has it controls the wallet; if you lose it and your device, the wallet is gone. Swanomaly cannot reset a
+            password, recover a phrase or reverse a transaction.
           </p>
         </Callout>
         <ul className="list-disc pl-24">
           <li>Write it on paper, and keep the paper somewhere safe. Do not photograph it, and do not store it in a cloud note or an email.</li>
           <li>Never type it on a website that asks for it, and never give it to anyone. We will never ask for it, in any message, from anyone.</li>
+          <li>Restore it once on a fresh device or browser profile, and check that the same address appears, before you trust the wallet with more than a test amount.</li>
           <li>Transactions are final once they are in a block.</li>
         </ul>
       </Section>
+
       <Section id="addresses" eyebrow="Reference" title="Addresses and networks">
         <Facts
           items={[
+            [
+              "Mainnet address",
+              <>
+                Starts with <code key="m">{MAINNET.addressPrefix}</code>. Hybrid: spending needs both the {MAINNET.signatures.split(" and ")[0]} and the {MAINNET.signatures.split(" and ")[1]} signature.{" "}
+                {MAINNET_LIVE ? "Holds SWNM." : "The mainnet has not started: until it does, the wallets work on the testnet."}
+              </>,
+            ],
             ["Testnet address", <>Starts with <code key="t">{NETWORK.addressPrefix}</code>. Holds tSWNM, which has no value.</>],
-            ["Mainnet address", <>Starts with <code key="m">swnm1</code>. Does not exist yet: the mainnet has not launched.</>],
+            ["Same phrase, same addresses", `Every mainnet wallet derives its keys with coin type ${MAINNET.coinType.toLocaleString("en-US")}, so a recovery phrase gives the same addresses in every Swanomaly wallet.`],
             ["Amounts", "Shown in SWNM. The smallest unit is the cygnet: 1 SWNM is 100,000,000 cygnets."],
             ["Fees", "A plain transfer has a fee floor of 1,760 cygnets."],
           ]}
         />
       </Section>
 
-      <Section id="quantum" eyebrow="Security" title="Quantum protection">
+      <Section id="quantum" eyebrow="Security" title="Quantum protection built in">
         <p>
-          Swanomaly accounts can move from a classical signature to a hybrid one that pairs it with a post-quantum signature (ML-DSA-65). In the web
-          and mobile wallets, the Settings screen has a “Quantum protection” card that converts an account in two transactions, without changing its
-          address.
+          A mainnet address pairs a classical signature ({MAINNET.signatures.split(" and ")[0]}) with a post-quantum one ({MAINNET.signatures.split(" and ")[1]}). Both are checked by every node, and both are needed to
+          move coins: if a future computer breaks one of them, the other still holds the door.
         </p>
         <p className="text-14">
-          This is new: it has been tried against a local test network and in a browser, and not yet widely. On the testnet, try it with test coins.
+          Accounts that began with a classical signature on the testnet can convert in two transactions, without changing address: in the web and mobile wallets, open Settings and use the “Quantum
+          protection” card. The post-quantum library is young: it has been tried against local test networks and in a browser, not yet widely. Try it with test coins first.
         </p>
       </Section>
 

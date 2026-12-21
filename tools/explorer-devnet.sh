@@ -47,7 +47,7 @@ valkey-server --port 56380 --bind 127.0.0.1 --save '' --appendonly no --dir "$WO
 PIDS+=($!)
 wait_for "$WORK/valkey.log" "Ready to accept connections"
 : >/target/devnet-push.log
-"$BIN/swanomaly-device-relay" serve --listen 0.0.0.0:38560 --valkey redis://127.0.0.1:56380 \
+"$BIN/swanomaly-device-relay" serve --listen 0.0.0.0:38560 --public-host localhost:38560 --valkey redis://127.0.0.1:56380 \
     --api http://127.0.0.1:38550 --push-log /target/devnet-push.log >"$WORK/relay.log" 2>&1 &
 PIDS+=($!)
 wait_for "$WORK/relay.log" "device relay listening"

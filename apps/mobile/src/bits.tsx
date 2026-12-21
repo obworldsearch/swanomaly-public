@@ -106,3 +106,16 @@ function OfflineLink() {
   const p = usePalette();
   return <Text style={{ color: p.text, textDecorationLine: "underline", fontSize: 16 }}>Try again</Text>;
 }
+
+/** An amount with all eight decimals, as the review of a payment shows it: whole part large, decimals and unit quieter, never cut off. */
+export function ExactAmount({ cygnets, size = 38, testID }: { cygnets: number | bigint; size?: number; testID?: string }) {
+  const p = usePalette();
+  const parts = moneyParts(cygnets, 8);
+  return (
+    <Text testID={testID} accessibilityLabel={money(cygnets)} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: size, lineHeight: size * 1.15, letterSpacing: -size * 0.02, fontVariant: ["tabular-nums"] }}>
+      <Text>{parts.negative ? "\u2212" : ""}{parts.whole}</Text>
+      <Text style={{ color: p["text-secondary"], fontSize: size * 0.58 }}>.{parts.lead}</Text>
+      <Text style={{ color: p["text-secondary"], fontSize: size * 0.34, fontFamily: undefined, letterSpacing: 0.5 }}>{"  "}SWNM</Text>
+    </Text>
+  );
+}

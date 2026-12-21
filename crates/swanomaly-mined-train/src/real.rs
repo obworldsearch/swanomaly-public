@@ -180,7 +180,7 @@ impl Dataset {
 
 /// The real-data tasks of this build and the pinned hash of each file. A table that is not here has only its simulator task.
 /// The hashes are `tagged_hash(HASH_TAG, file bytes)`, printed by `examples/real_data_hash.rs`.
-pub const PINNED: [Pinned; 8] = [
+pub const PINNED: [Pinned; 9] = [
     Pinned {
         table_id: 1_003,
         dim: 7,
@@ -232,6 +232,17 @@ pub const PINNED: [Pinned; 8] = [
         ],
     },
     Pinned {
+        // SWX-04 (ADR 0166): the NASA Kepler Objects of Interest cumulative table, confirmed planet or false positive, file F0 of
+        // an internal working paper built at id 9004. A vetting task on public candidates, not the
+        // physics of an ionospheric blackout; credit the NASA Exoplanet Archive.
+        table_id: 9_004,
+        dim: 10,
+        hash: [
+            0x64, 0xee, 0xc7, 0x05, 0x36, 0x42, 0x9f, 0xc1, 0x76, 0xe8, 0x74, 0xff, 0x2f, 0x6d, 0xb2, 0x45, 0x19, 0x20,
+            0x78, 0x24, 0xc8, 0x71, 0x56, 0xca, 0xf3, 0x67, 0x27, 0x43, 0x41, 0xab, 0x9c, 0x82,
+        ],
+    },
+    Pinned {
         table_id: 15_001,
         dim: 6,
         hash: [
@@ -257,16 +268,8 @@ pub fn real_dim(table_id: u32) -> Option<usize> {
     PINNED.iter().find(|p| p.table_id == table_id).map(|p| p.dim)
 }
 
-static INSTALLED: [OnceLock<Arc<Dataset>>; 8] = [
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-];
+/// One slot per pinned file, so a new row of [`PINNED`] cannot leave a table without a slot.
+static INSTALLED: [OnceLock<Arc<Dataset>>; PINNED.len()] = [const { OnceLock::new() }; PINNED.len()];
 
 /// Installs a dataset for its table: the table must have a real-data task, the file the right number of features and the pinned hash.
 /// Installing the same file twice is fine.

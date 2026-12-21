@@ -34,6 +34,7 @@ impl RelayClient {
     /// # Errors
     /// Network failure or a refused signature.
     pub async fn connect(url: &str, key: &KeyPair) -> anyhow::Result<RelayClient> {
+        let relay = crate::relay_id(url).ok_or_else(|| anyhow::anyhow!("not a relay url"))?;
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("{}/v1/relay", url.trim_end_matches('/'))).await?;
         let challenge = match next_frame(&mut ws).await? {
             Frame::Challenge(c) => c,
@@ -41,7 +42,7 @@ impl RelayClient {
         };
         let challenge: [u8; 32] = hex::decode(challenge)?.try_into().map_err(|_| anyhow::anyhow!("challenge size"))?;
         let auth =
-            Frame::Auth { key: hex::encode(key.public_key()), sig: hex::encode(key.sign(&auth_message(&challenge))) };
+            Frame::Auth { key: hex::encode(key.public_key()), sig: hex::encode(key.sign(&auth_message(&relay, &challenge))) };
         ws.send(Message::Text(serde_json::to_string(&auth)?.into())).await?;
         match next_frame(&mut ws).await? {
             Frame::Ready(m) if m == hex::encode(mailbox_of(&key.public_key())) => {}

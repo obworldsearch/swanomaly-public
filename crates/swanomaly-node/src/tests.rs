@@ -74,20 +74,24 @@ fn chain_survives_a_restart() {
 fn each_network_applies_its_own_half_life_and_relief_height() {
     use crate::chain::network_difficulty_rules;
     use swanomaly_primitives::address::Network;
-    for (network, half_life, relief_from, release_from) in [
-        (Network::Mainnet, 1_200, 1, 1),
-        (Network::Testnet, 3_600, 1_618, u64::MAX),
-        (Network::Devnet, 3_600, 1_618, u64::MAX),
+    for (network, half_life, relief_from, release_from, scale) in [
+        (Network::Mainnet, 1_200, 1, 1, 4),
+        (Network::Testnet, 3_600, 1_618, u64::MAX, 1),
+        (Network::Devnet, 3_600, 1_618, u64::MAX, 1),
     ] {
-        assert_eq!(network_difficulty_rules(network.chain_id()), (half_life, relief_from, release_from), "{network:?}");
+        assert_eq!(
+            network_difficulty_rules(network.chain_id()),
+            (half_life, relief_from, release_from, scale),
+            "{network:?}"
+        );
     }
     // An unknown chain id reads the testnet's rules.
-    assert_eq!(network_difficulty_rules(99), (3_600, 1_618, u64::MAX));
+    assert_eq!(network_difficulty_rules(99), (3_600, 1_618, u64::MAX, 1));
     // A devnet chain carries them.
     let (_keys, g) = devnet();
     let dir = tempfile::tempdir().unwrap();
     let chain = open(dir.path(), Some(&g));
-    assert_eq!((chain.asert_half_life(), chain.stall_relief_from()), (3_600, 1_618));
+    assert_eq!((chain.asert_half_life(), chain.stall_relief_from(), chain.stall_relief_scale()), (3_600, 1_618, 1));
 }
 
 /// ADR 0151: a block that is late by more than the grace is mined at a lower difficulty, every node with the rule agrees, a node
@@ -154,6 +158,45 @@ fn rewind_disconnects_the_last_blocks_and_a_replacement_is_accepted() {
     // Rewinding past genesis stops at genesis.
     chain.rewind(50).unwrap();
     assert_eq!(chain.height(), 0);
+}
+
+/// A block of a competing branch that does not (yet) outweigh the tip is still gossiped when it is submitted locally, so that the nodes on
+/// the other branch can follow the repaired chain; an already known block is not gossiped again.
+#[test]
+fn a_side_chain_block_submitted_locally_is_gossiped() {
+    let (keys, g) = devnet();
+    let (d1, d2, d3) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut main = open(d1.path(), Some(&g));
+    let mut side = open(d2.path(), Some(&g));
+    let (gossip_tx, mut gossip_rx) = tokio::sync::mpsc::channel(64);
+    let shared = Shared::new(Node::open(d3.path(), Some(&g)).unwrap(), Some(gossip_tx));
+    let mut rng = StdRng::seed_from_u64(5);
+    for i in 1..=2u64 {
+        let blk = mine(&main, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120 * i, &mut rng);
+        main.submit(blk.clone(), CLOCK).unwrap();
+        side.submit(blk.clone(), CLOCK).unwrap();
+        shared.accept(blk, false).unwrap();
+    }
+    let published = |rx: &mut tokio::sync::mpsc::Receiver<swanomaly_p2p::Command>| {
+        let mut n = 0;
+        while let Ok(c) = rx.try_recv() {
+            n += usize::from(matches!(c, swanomaly_p2p::Command::PublishBlock(_)));
+        }
+        n
+    };
+    assert_eq!(published(&mut gossip_rx), 0, "blocks that arrive by gossip are not sent back");
+    // The node's own branch: a tip extension is gossiped.
+    let a3 = mine(&main, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 360, &mut rng);
+    assert!(matches!(shared.accept(a3, true).unwrap(), Accepted::Extended { .. }));
+    assert_eq!(published(&mut gossip_rx), 1);
+    // A competing block of equal work is a side-chain block, and it is gossiped too.
+    let other_miner = Address::from_ed25519_public_key(&keys.founders[0].public_key());
+    let b3 = mine(&side, &keys, other_miner, DEVNET_GENESIS_TIME + 365, &mut rng);
+    assert!(matches!(shared.accept(b3.clone(), true).unwrap(), Accepted::SideChain { .. }));
+    assert_eq!(published(&mut gossip_rx), 1);
+    // Submitting it again changes nothing and publishes nothing.
+    assert_eq!(shared.accept(b3, true).unwrap(), Accepted::AlreadyKnown);
+    assert_eq!(published(&mut gossip_rx), 0);
 }
 
 #[test]
@@ -339,6 +382,45 @@ fn deep_reorganisations_wait_for_the_operator() {
     assert_eq!(a.pending_reorg(), None);
 }
 
+/// Review 2026-12-19, M3: a pending deep reorganisation was never cleared when the chain moved on, and the confirmation did not compare the work
+/// again: after a partition healed in favour of the main chain, confirming the old entry would have disconnected more than the guard of the now
+/// heavier chain. The confirmation is refused, and forgotten, once its branch is no longer heavier than the tip.
+#[test]
+fn a_pending_deep_reorganisation_cannot_be_confirmed_once_the_main_chain_is_heavier() {
+    let (keys, g) = devnet();
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = open(d1.path(), Some(&g));
+    let mut b = open(d2.path(), Some(&g));
+    a.set_reorg_guard(2);
+    let mut rng = StdRng::seed_from_u64(9);
+    for i in 1..=3u64 {
+        let blk = mine(&a, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120 * i, &mut rng);
+        a.submit(blk, CLOCK).unwrap();
+    }
+    let other = Address::from_ed25519_public_key(&keys.founders[1].public_key());
+    let mut branch = Vec::new();
+    for i in 1..=4u64 {
+        let blk = mine(&b, &keys, other, DEVNET_GENESIS_TIME + 120 * i + 7, &mut rng);
+        b.submit(blk.clone(), CLOCK).unwrap();
+        branch.push(blk);
+    }
+    for blk in &branch[..3] {
+        a.submit(blk.clone(), CLOCK).unwrap();
+    }
+    assert!(matches!(a.submit(branch[3].clone(), CLOCK), Err(ChainError::DeepReorg { depth: 3 })));
+    let tip_b = b.tip_hash();
+    assert!(a.pending_reorg().is_some());
+    // The main chain of A grows by three blocks: it is now heavier than the pending branch.
+    for i in 4..=6u64 {
+        let blk = mine(&a, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120 * i, &mut rng);
+        a.submit(blk, CLOCK).unwrap();
+    }
+    let tip_a = a.tip_hash();
+    assert!(matches!(a.confirm_reorg(&tip_b, CLOCK), Err(ChainError::NoPendingReorg)), "a branch that is no longer heavier is not confirmed");
+    assert_eq!(a.tip_hash(), tip_a, "the chain was not touched");
+    assert_eq!(a.pending_reorg(), None, "and the stale entry is forgotten");
+}
+
 #[test]
 fn snapshots_verify_and_pruning_drops_old_bodies() {
     let dir = tempfile::tempdir().unwrap();
@@ -439,6 +521,172 @@ fn compact_blocks_rebuild_from_the_mempool() {
     assert_eq!(decode_gossip(&[9, 1, 2]), None, "unknown kind byte");
 }
 
+/// A compact block names its transactions by 8-byte ids, and gossip lets it carry about 275,000 of them: the same id repeated made the node clone
+/// the pooled transaction that many times (about 1.5 GB for a hybrid one) and hash them all, under the node lock and before any check of the
+/// header (H2 of the 2026-12-19 node review). A block never holds one transaction twice, and never more than a block can hold.
+#[test]
+fn a_compact_block_that_repeats_an_id_or_names_too_many_is_refused_before_any_lookup() {
+    use crate::compact::{CompactBlock, short_id};
+    use std::cell::Cell;
+    let (keys, g) = devnet();
+    let dir = tempfile::tempdir().unwrap();
+    let chain = open(dir.path(), Some(&g));
+    let to = Address::from_ed25519_public_key(&[5; 32]);
+    let tx = faucet_transfer(&keys, to, 1_000);
+    let req = TemplateRequest {
+        miner: keys.miner_address(),
+        timestamp: DEVNET_GENESIS_TIME + 120,
+        candidates: vec![tx.clone()],
+        share_payouts: vec![],
+    };
+    let block = keys.mine(&chain.template(&req).unwrap(), vec![], chain.replay().as_ref()).unwrap();
+    let mut compact = CompactBlock::of(&block);
+    let id = short_id(&tx);
+
+    let calls = Cell::new(0usize);
+    let pool = |s: &[u8; 8]| {
+        calls.set(calls.get() + 1);
+        (*s == id).then(|| tx.clone())
+    };
+    compact.short_ids = vec![id; 270_000];
+    assert_eq!(compact.rebuild(pool), None);
+    assert!(calls.get() <= 1, "a repeated id must not be looked up {} times", calls.get());
+
+    calls.set(0);
+    compact.short_ids = (0..270_000u32).map(|i| { let mut s = [0u8; 8]; s[..4].copy_from_slice(&i.to_be_bytes()); s }).collect();
+    assert_eq!(compact.rebuild(pool), None);
+    assert_eq!(calls.get(), 0, "a list longer than a block can hold is refused before any lookup");
+}
+
+/// A peer answers our status request with blocks we never asked for. Those blocks used to be accepted with their errors only logged: a forged one
+/// cost a check, or a whole replay, and the sender was never banned (H1 of the 2026-12-19 node review). A block that shows false work now bans.
+#[tokio::test]
+async fn a_peer_that_answers_with_blocks_showing_false_work_is_banned() {
+    use crate::service::{NetState, on_response};
+    use swanomaly_p2p::{Command, PeerId, SyncResponse};
+    let (keys, g) = devnet();
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), None);
+    let mut block = {
+        let node = shared.lock().unwrap();
+        let req = TemplateRequest {
+            miner: keys.miner_address(),
+            timestamp: DEVNET_GENESIS_TIME + 120,
+            candidates: vec![],
+            share_payouts: vec![],
+        };
+        keys.mine(&node.chain.template(&req).unwrap(), vec![], node.chain.replay().as_ref()).unwrap()
+    };
+    // The same block with another parent and a digest that is not its own: the work it shows is false.
+    block.header.prev_hash = [9u8; 32];
+    block.header.trace_digest = [8u8; 32];
+    let (commands, mut sent) = tokio::sync::mpsc::channel(16);
+    let (mut net, peer) = (NetState::default(), PeerId::random());
+    on_response(&shared, &commands, &mut net, peer, SyncResponse::Blocks(vec![encode(&block).unwrap()])).await;
+    let mut banned = false;
+    while let Ok(command) = sent.try_recv() {
+        banned |= matches!(command, Command::Ban(p) if p == peer);
+    }
+    assert!(banned, "the sender of a block with false work is banned");
+}
+
+/// Drill of 2026-12-20: a node syncing from genesis with a fast-synced peer (which holds no early bodies) among its peers asked that peer for one
+/// body batch in every few and lost each one for the body timeout (137 blocks not downloaded in ten minutes). A peer that sends no body of those
+/// asked is now put aside, what was asked of it goes back to the queue at once, and the next batches go to the other peers.
+#[tokio::test]
+async fn a_peer_that_holds_no_bodies_is_put_aside_and_its_batch_asked_again() {
+    use crate::service::{NetState, on_response};
+    use swanomaly_p2p::{PeerId, SyncResponse};
+    let (_keys, g) = devnet();
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), None);
+    let (commands, _sent) = tokio::sync::mpsc::channel(64);
+    let (mut net, pruned, healthy) = (NetState::default(), PeerId::random(), PeerId::random());
+    net.test_add_peer(pruned);
+    net.test_add_peer(healthy);
+    net.test_request(1, [1u8; 32], pruned);
+    net.test_request(2, [2u8; 32], pruned);
+    net.test_request(3, [3u8; 32], healthy);
+    on_response(&shared, &commands, &mut net, pruned, SyncResponse::Blocks(vec![])).await;
+    let (cold, _queued, _in_flight, ask) = net.test_state(pruned);
+    assert!(cold, "the peer that sent no body is put aside");
+    assert_eq!(ask, vec![healthy], "the next batches go to the other peer only");
+    // Its two hashes went back to the queue and were handed to the healthy peer at once: nothing is left waiting on the pruned peer.
+    let (_, queued, in_flight, _) = net.test_state(healthy);
+    assert_eq!(queued + in_flight, 3, "no hash was lost");
+    // With no other peer to ask, nothing changes: the batch stays with its peer until the body timeout (asking the same peer again at once would
+    // only be refused when it is throttling us; the full-sync test of the node lost 6 % of its speed when it did).
+    let (mut alone, only) = (NetState::default(), PeerId::random());
+    alone.test_add_peer(only);
+    alone.test_request(1, [1u8; 32], only);
+    on_response(&shared, &commands, &mut alone, only, SyncResponse::Blocks(vec![])).await;
+    let (cold, queued, in_flight, ask) = alone.test_state(only);
+    assert!(!cold && queued == 0 && in_flight == 1 && ask == vec![only]);
+}
+
+/// Review 2026-12-19, M4: a peer could ask for blocks, headers or snapshot pieces as fast as it liked, each answer reading the database under the
+/// node lock. A peer has a budget; above it the answer is empty, and a peer that goes on is banned. A peer that stays within it is never refused.
+#[test]
+fn a_peer_that_asks_for_more_than_its_budget_is_refused_and_then_banned() {
+    use crate::service::{Admission, PeerBudgets};
+    use std::time::{Duration, Instant};
+    use swanomaly_p2p::PeerId;
+    let (greedy, honest) = (PeerId::random(), PeerId::random());
+    let mut budgets = PeerBudgets::default();
+    let start = Instant::now();
+    // An honest sync: a batch of 32 blocks (cost 36) every second, for a minute.
+    for s in 0..60 {
+        assert_eq!(budgets.admit(honest, 36, start + Duration::from_secs(s)), Admission::Serve, "second {s}");
+    }
+    // A peer that asks for 32 blocks a thousand times in one instant: the burst is served, then refused, then banned.
+    let (mut served, mut refused, mut banned) = (0, 0, false);
+    for _ in 0..1000 {
+        match budgets.admit(greedy, 36, start) {
+            Admission::Serve => served += 1,
+            Admission::Refuse => refused += 1,
+            Admission::Ban => {
+                banned = true;
+                break;
+            }
+        }
+    }
+    assert!((4..=6).contains(&served), "the burst is a few batches, served {served}");
+    assert!(refused > 100 && banned);
+    // Status is always answered, whatever the budget.
+    assert_eq!(budgets.admit(greedy, 1, start), Admission::Serve);
+    // A refusal is forgotten once the peer is served again after a pause.
+    let later = start + Duration::from_secs(30);
+    assert_eq!(budgets.admit(greedy, 36, later), Admission::Serve);
+}
+
+/// Review 2026-12-19, M2: a peer that sends, for a hash we asked for, a body that does not go with the header (here a transaction the header's
+/// `tx_root` does not commit to) made the sync start over and was never held to it: it could do it at every attempt. The sender of the body is
+/// known and banned when the block is refused for its content.
+#[tokio::test]
+async fn a_peer_that_sends_a_body_that_does_not_match_its_header_is_banned() {
+    use crate::service::{NetState, connect_ready};
+    use swanomaly_p2p::PeerId;
+    let (keys, g) = devnet();
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), None);
+    let mut block = {
+        let node = shared.lock().unwrap();
+        let req = TemplateRequest {
+            miner: keys.miner_address(),
+            timestamp: DEVNET_GENESIS_TIME + 120,
+            candidates: vec![],
+            share_payouts: vec![],
+        };
+        keys.mine(&node.chain.template(&req).unwrap(), vec![], node.chain.replay().as_ref()).unwrap()
+    };
+    // The header is the real one; the body carries a transaction it does not commit to.
+    block.body.transactions.push(faucet_transfer(&keys, Address::from_ed25519_public_key(&[5; 32]), 1_000));
+    let (mut net, peer) = (NetState::default(), PeerId::random());
+    net.received.insert(1, (block, peer));
+    assert_eq!(connect_ready(&shared, &mut net), Some(peer), "the sender of the bad body is named");
+    assert!(net.idle(), "and the sync starts over");
+}
+
 /// Gate G2 end to end, public replay (ADR 0139): the devnet draws ATM-11, the miner runs real Lorenz-96 attempts with the reference
 /// engine, a share and a block go to the node in the clear, the node replays both with the same simulator and accepts them, and the
 /// next template pays the share. Refusals: a nonce that does not lead to the stated trace digest, and a non-winning ticket.
@@ -459,6 +707,8 @@ fn a_real_atm11_block_and_share_are_replayed_and_accepted() {
     let keys = Arc::new(keys);
     let (gossip_tx, mut gossip_rx) = tokio::sync::mpsc::channel(64);
     let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), Some(gossip_tx)).with_devnet(Arc::clone(&keys));
+    // This test builds a template at each of the blocks that lead to ATM-11: the budget of builds is out of the way.
+    shared.set_template_budget(1_000_000, std::time::Duration::from_millis(1));
     let backend: &dyn Backend = &shared;
     let miner = keys.miner_address();
     let mut rng = StdRng::seed_from_u64(11);
@@ -644,6 +894,28 @@ fn a_reorganisation_rolls_the_persisted_tree_back() {
     let a = open(d1.path(), None);
     assert!(a.store().is_backed() && !a.store().rebuilt());
     assert_eq!((a.tip_hash(), a.store().root()), (b.tip_hash(), b.store().root()));
+}
+
+/// Review 2026-12-19, H4 (b): `get_balance_at` read the undo record of every block above the height asked, under the node lock, for an address
+/// that never transacted: the whole chain. It looks back over a bounded window only, and says "unknown" beyond it, as it already does once the
+/// undo records are pruned.
+#[test]
+fn balance_history_is_read_over_a_bounded_window_only() {
+    use swanomaly_primitives::address::protocol_accounts::DEV_FUND;
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let mut rng = StdRng::seed_from_u64(37);
+    let mut chain = open(dir.path(), Some(&g));
+    chain.set_balance_window(3);
+    let pool = swanomaly_state::exec::protocol(DEV_FUND);
+    for i in 1..=6u64 {
+        let b = mine(&chain, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120 * i, &mut rng);
+        chain.submit(b, CLOCK).unwrap();
+    }
+    assert_eq!(chain.balance_after(&pool, 0).unwrap(), None, "six blocks back is outside a window of three");
+    assert_eq!(chain.balance_after(&pool, 2).unwrap(), None, "four back too");
+    assert!(chain.balance_after(&pool, 3).unwrap().is_some(), "three back is inside");
+    assert!(chain.balance_after(&pool, 6).unwrap().is_some());
 }
 
 #[test]
@@ -1040,7 +1312,7 @@ fn a_registry_ceiling_never_exceeds_the_end_of_its_curve() {
     assert!(problems[0].contains(&file.tables[idx].code));
 }
 
-/// ADR 0135 and ADR 0157: the launch template has the six tables at one weight, the founder's policies, and is refused until the
+/// ADR 0135, ADR 0157 and ADR 0166: the launch template has the seven tables at one weight, the founder's policies, and is refused until the
 /// ceremony, the packages and the calibrations are filled in.
 #[test]
 fn the_launch_template_is_refused_until_it_is_filled_in() {
@@ -1053,14 +1325,14 @@ fn the_launch_template_is_refused_until_it_is_filled_in() {
     assert_eq!(codes, LAUNCH_TABLES);
     assert!(file.tables.iter().all(|t| t.base_weight == genesis::LAUNCH_BASE_WEIGHT));
     assert!(file.dev_fund_policy.threshold == 2 && file.dev_fund_policy.keys.len() == 3);
-    // The launch list is the six tables whose AI task beats its baseline on real public data (ADR 0157); every other table is out.
-    for code in ["ATM-03", "ATM-04", "SWX-01", "SPA-06", "FIN-01", "PHY-12"] {
+    // The launch list is the six tables whose AI task beats its baseline on real public data (ADR 0157) and SWX-04, the host of the Kepler task (ADR 0166); every other table is out.
+    for code in ["ATM-03", "ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"] {
         assert!(codes.contains(&code), "{code}");
     }
-    for code in ["ATM-11", "OCE-01", "SWX-04", "ENE-01", "CYB-01", "SPA-02", "MTH-02", "GEO-08"] {
+    for code in ["ATM-11", "OCE-01", "ENE-01", "CYB-01", "SPA-02", "MTH-02", "GEO-08"] {
         assert!(!codes.contains(&code), "{code}");
     }
-    assert_eq!(codes.len(), 6);
+    assert_eq!(codes.len(), 7);
     // Nothing a ceremony, a package or a calibration must give is there: the todo list is long and the check refuses it.
     let todo = launch_template_todo(&file);
     assert!(todo.iter().any(|l| l.contains("ATM-03")) && todo.iter().any(|l| l.contains("genesis time")));
@@ -1320,6 +1592,36 @@ fn schedule_time_puts_a_template_on_the_120_second_schedule() {
     assert_eq!(node.chain.height(), 3);
 }
 
+/// Review 2026-12-19, H4 (a): a template for a miner address the node has not served costs the node lock for a whole build (0.5 to 1.4 s on a
+/// busy chain), and the address is free to choose, so a client could hold the lock for ever with a new address per call. Builds for new
+/// addresses draw on a budget: a burst, then a slow refill. A template already built is still handed out again without cost.
+#[test]
+fn templates_for_new_miner_addresses_draw_on_a_budget() {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let keys = Arc::new(keys);
+    let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), None).with_devnet(Arc::clone(&keys));
+    let backend: &dyn Backend = &shared;
+    let mut refused_at = None;
+    for i in 0..60u8 {
+        let miner = Address::from_ed25519_public_key(&[i + 1; 32]);
+        match backend.template(miner) {
+            Ok(_) => {}
+            Err(e) => {
+                assert_eq!(e.code, swanomaly_rpc::codes::RATE_LIMITED);
+                refused_at = Some(i);
+                break;
+            }
+        }
+    }
+    let refused_at = refused_at.expect("a stream of new addresses must be refused at some point");
+    assert!((15..=25).contains(&refused_at), "the burst is twenty builds, refused at {refused_at}");
+    // The first address still gets its cached template for nothing.
+    assert!(backend.template(Address::from_ed25519_public_key(&[1; 32])).is_ok());
+}
+
 #[test]
 fn a_template_is_built_once_per_miner_and_tip() {
     use std::sync::Arc;
@@ -1343,4 +1645,241 @@ fn a_template_is_built_once_per_miner_and_tip() {
     let third = backend.template(miner).unwrap();
     assert_eq!(third.template.height, first.template.height + 1);
     assert_eq!(shared.cached_templates(), 1);
+}
+
+/// W7: a round whose pool is full answers `RoundFull` (label `round_full`), not `Stale`: the share belongs to the right round, the pool just
+/// cannot hold more, and the share is forgotten so that it can be sent again to another node.
+#[test]
+fn a_full_round_pool_says_round_full_and_not_stale() {
+    use crate::service::{Node, ShareStatus};
+    use swanomaly_primitives::block::{ShareLeaf, Template};
+    use swanomaly_primitives::hash::Hash;
+    use swanomaly_state::transition::RoundParams;
+    let (keys, g) = devnet();
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = Node::open(dir.path(), Some(&g)).unwrap();
+    let height = node.chain.height() + 1;
+    let prev_hash = node.chain.tip_hash();
+    let round =
+        RoundParams { height, prev_hash, table_id: 1_001, table_version: 1, difficulty_bits: 786_432, rarity_bits: 0 };
+    let leaf = |n: u32| {
+        let mut nonce = [0u8; 32];
+        nonce[..4].copy_from_slice(&n.to_le_bytes());
+        ShareLeaf {
+            template: Template {
+                version: 1,
+                chain_id: node.chain.tip().chain_id,
+                height,
+                prev_hash,
+                timestamp: DEVNET_GENESIS_TIME + 120,
+                table_id: 1_001,
+                table_version: 1,
+                difficulty_bits: 786_432,
+                rarity_bits: 0,
+                flags: 0,
+                tx_root: Hash::default(),
+                share_root: Hash::default(),
+                state_root: Hash::default(),
+                miner: keys.miner_address(),
+            },
+            nonce,
+            trace_digest: Hash::default(),
+            ticket: Hash::default(),
+        }
+    };
+    let leaves: Vec<ShareLeaf> = (0..1_026).map(leaf).collect();
+    for l in &leaves[..1_024] {
+        assert!(matches!(node.keep_share(&round, l.clone()), ShareStatus::Kept { .. }));
+    }
+    assert_eq!(node.keep_share(&round, leaves[1_024].clone()), ShareStatus::RoundFull);
+    // Forgotten: the same share is still "full", not "already known", and a share already kept is still a duplicate.
+    assert_eq!(node.keep_share(&round, leaves[1_024].clone()), ShareStatus::RoundFull);
+    assert_eq!(node.keep_share(&round, leaves[0].clone()), ShareStatus::Duplicate);
+}
+
+/// Review 2026-12-19, G-1: `genesis check` must show the founder payout address, the one irreversible consensus parameter it did not print: a genesis
+/// file with another valid address passed with a new valid hash and nothing on the screen said so.
+#[test]
+fn the_genesis_check_shows_the_founder_payout_address() {
+    use crate::genesis_file::FounderKeys;
+    let key = |n: u8| hex::encode([n; 32]);
+    let keys = FounderKeys { dev_fund: vec![key(1), key(2), key(3)], table_council: vec![key(4), key(5), key(6)] };
+    let mut file = GenesisFile::launch_template(Network::Mainnet, &keys).unwrap();
+    assert!(file.founder_payout_line().unwrap().contains("NOT SET"), "an unset address is said to be unset");
+    let payout = Address::from_ed25519_public_key(&[20; 32]).encode(Network::Mainnet).unwrap();
+    file.set_founder_payout(&payout).unwrap();
+    let line = file.founder_payout_line().unwrap();
+    assert!(line.contains(&payout), "the address itself is printed: {line}");
+}
+
+/// Review F6: the genesis tools refuse an allocation to the founder payout address, whichever of the two is set first.
+#[test]
+fn the_genesis_tools_keep_the_founder_payout_address_out_of_the_allocations() {
+    use crate::genesis_file::{AllocationFile, FounderKeys};
+    let key = |n: u8| hex::encode([n; 32]);
+    let keys = FounderKeys { dev_fund: vec![key(1), key(2), key(3)], table_council: vec![key(4), key(5), key(6)] };
+    let mut file = GenesisFile::launch_template(Network::Mainnet, &keys).unwrap();
+    let payout = Address::from_ed25519_public_key(&[20; 32]).encode(Network::Mainnet).unwrap();
+    let other = Address::from_ed25519_public_key(&[21; 32]).encode(Network::Mainnet).unwrap();
+    let entry = |address: &str, amount| AllocationFile { address: address.to_owned(), amount };
+    file.set_founder_payout(&payout).unwrap();
+    assert!(file.set_allocations(vec![entry(&other, 5), entry(&payout, 6)]).is_err());
+    assert!(file.allocations.is_empty(), "the list is left as it was");
+    assert_eq!(file.set_allocations(vec![entry(&other, 5)]).unwrap(), 1);
+    // The other order: an address that already holds an allocation cannot become the payout address.
+    assert!(file.set_founder_payout(&other).is_err());
+    assert_eq!(file.founder_payout.as_deref(), Some(payout.as_str()));
+}
+
+/// Review 2026-12-19, L1: the peer count went up at each connect and down at each disconnect, so a disconnect of a peer that had not been counted
+/// made it wrap round to a huge number (it only feeds the metrics).
+#[tokio::test]
+async fn the_peer_count_cannot_wrap_round() {
+    use crate::service::{NetState, on_p2p};
+    use std::sync::atomic::Ordering;
+    use swanomaly_p2p::{Event, PeerId};
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    drop(keys);
+    let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), None);
+    let (commands, _kept) = tokio::sync::mpsc::channel(64);
+    let mut net = NetState::default();
+    let peer = PeerId::random();
+    on_p2p(&shared, &commands, &mut net, Event::Disconnected(peer)).await;
+    assert_eq!(shared.peer_count().load(Ordering::Relaxed), 0, "a disconnect of a peer never counted");
+    on_p2p(&shared, &commands, &mut net, Event::Connected(peer)).await;
+    on_p2p(&shared, &commands, &mut net, Event::Connected(peer)).await;
+    assert_eq!(shared.peer_count().load(Ordering::Relaxed), 1, "the same peer twice is one peer");
+    on_p2p(&shared, &commands, &mut net, Event::Disconnected(peer)).await;
+    assert_eq!(shared.peer_count().load(Ordering::Relaxed), 0);
+}
+
+/// Review 2026-12-19, L3: the p2p key file is private to its owner and is the same key at the next start.
+#[test]
+fn the_p2p_identity_file_is_private_and_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p2p.key");
+    let first = crate::service::load_identity(&path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let again = crate::service::load_identity(&path).unwrap();
+    assert_eq!(first.public().to_peer_id(), again.public().to_peer_id());
+    assert!(!dir.path().join("p2p.key.new").exists(), "no half-written file is left");
+}
+
+/// ADR 0167, option B: `genesis check` compares the registry's commitments with the curves of this build, on the testnet and the mainnet.
+#[test]
+fn a_genesis_whose_commitment_is_not_this_builds_curve_is_listed() {
+    use crate::genesis_file::FounderKeys;
+    let key = |n: u8| hex::encode([n; 32]);
+    let keys = FounderKeys { dev_fund: vec![key(1), key(2), key(3)], table_council: vec![key(4), key(5), key(6)] };
+    let mut file = GenesisFile::launch_template(Network::Mainnet, &keys).unwrap();
+    // The template has zero commitments: every launch table is listed.
+    assert_eq!(file.commitment_problems().len(), file.tables.len());
+    // `genesis set-calibration` writes this build's commitments: nothing is left to list.
+    for t in &mut file.tables {
+        t.calibration_commitment = hex::encode(crate::calibration::reference_commitment(t.table_id, t.version).unwrap());
+    }
+    assert_eq!(file.commitment_problems(), Vec::<String>::new());
+    // One commitment from another curve: only that table is named, with both hashes.
+    let other = hex::encode([7u8; 32]);
+    let own = file.tables[2].calibration_commitment.clone();
+    file.tables[2].calibration_commitment = other.clone();
+    let problems = file.commitment_problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains(&file.tables[2].code) && problems[0].contains(&other) && problems[0].contains(&own));
+    // The devnet is exempt.
+    file.network = "devnet".into();
+    assert_eq!(file.commitment_problems(), Vec::<String>::new());
+}
+
+/// ADR 0167, option A: a node whose build does not match the registry refuses to run, and one whose registry changes under it stops connecting blocks
+/// and does not ban anyone.
+#[test]
+fn a_node_whose_build_does_not_match_the_registry_stops_instead_of_splitting() {
+    use crate::chain::ChainError;
+    let (keys, g) = devnet();
+    let dir = tempfile::tempdir().unwrap();
+    let mut node = crate::service::Node::open(dir.path(), Some(&g)).unwrap();
+    // The devnet genesis commits to devnet-grade curves, not to the compiled ones: with the guard on, the node refuses.
+    let problems = crate::calibration::registry_problems(&Overlay::new(node.chain.store()).tables().unwrap());
+    assert!(!problems.is_empty(), "the devnet registry should differ from the compiled curves");
+    // The same registry with each commitment set to the build's own curve (and a table the build has no curve for retired) has nothing to report.
+    let mut fixed = Overlay::new(node.chain.store()).tables().unwrap();
+    for t in &mut fixed {
+        match crate::calibration::reference_commitment(t.entry.table_id, t.entry.version) {
+            Some(c) => t.entry.calibration_commitment = c,
+            None => t.status = 3,
+        }
+    }
+    assert_eq!(crate::calibration::registry_problems(&fixed), Vec::<String>::new());
+    let err = node.guard_tables().unwrap_err();
+    assert!(matches!(err, ChainError::BuildMismatch(_)), "{err}");
+    assert!(node.table_halt().is_some());
+    // Halted: a valid block is not connected, and the error is not one that bans the sender.
+    let mut rng = StdRng::seed_from_u64(5);
+    let probe = {
+        let other = tempfile::tempdir().unwrap();
+        let chain = open(other.path(), Some(&g));
+        mine(&chain, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120, &mut rng)
+    };
+    let e = node.accept_block(probe, CLOCK).unwrap_err();
+    assert!(matches!(e, ChainError::BuildMismatch(_)));
+    assert!(!crate::service::is_false_proof(&e), "a refusal for our own build is not held against the sender");
+    assert_eq!(node.chain.height(), 0);
+}
+
+/// A sponsorship from the faucet (nonce 0) on devnet table 9001, with the fee raised by `extra_percent`.
+fn faucet_sponsorship(keys: &DevnetKeys, weight: u64, extra_percent: u64) -> SignedTransaction {
+    let k = &keys.faucet;
+    let make = |fee: u64| {
+        let tx = Transaction {
+            chain_id: Network::Devnet.chain_id(),
+            sender: k.address(),
+            nonce: 0,
+            fee,
+            kind: TxKind::SponsorTable {
+                table_id: 9001,
+                amount: weight * 720 * swanomaly_primitives::params::SPONSOR_P0,
+                duration_blocks: 720,
+            },
+        };
+        let id = tx.id().unwrap();
+        SignedTransaction { tx, signatures: vec![KeySignature::ed25519(0, k.public_key(), k.sign(&id))] }
+    };
+    make(minimum_fee(encode(&make(0)).unwrap().len()) * (100 + extra_percent) / 100)
+}
+
+/// ADR 0171 follow-up: a sponsorship over the cap is refused by block assembly and must not keep its nonce in the pool, so the sender can
+/// send the same nonce again at the ordinary fee (before this, the answer was "replacement fee too low").
+#[test]
+fn a_transaction_refused_by_a_consensus_rule_is_dropped_from_the_pool() {
+    use swanomaly_mempool::StoreView;
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let mut node = Node::open(dir.path(), Some(&g)).unwrap();
+    let over_cap = faucet_sponsorship(&keys, 2_000, 0);
+    let ok = faucet_sponsorship(&keys, 20, 0);
+    {
+        let Node { chain, mempool, .. } = &mut node;
+        let view = StoreView { store: chain.store(), next_height: chain.height() + 1 };
+        mempool.insert(over_cap.clone(), &view).expect("the pool does not check the sponsorship cap");
+        assert!(mempool.insert(ok.clone(), &view).is_err(), "same nonce, same fee: not a replacement yet");
+    }
+    let assembled = node.template(keys.miner_address(), DEVNET_GENESIS_TIME + 120).unwrap();
+    assert!(assembled.executed.transactions.is_empty(), "the sponsorship over the cap is left out of the block");
+    assert_eq!(assembled.executed.rejected.len(), 1);
+    assert_eq!(node.drop_refused(&assembled), 1);
+    assert!(node.mempool.is_empty());
+    {
+        let Node { chain, mempool, .. } = &mut node;
+        let view = StoreView { store: chain.store(), next_height: chain.height() + 1 };
+        mempool.insert(ok.clone(), &view).expect("the same nonce is free again");
+    }
+    let assembled = node.template(keys.miner_address(), DEVNET_GENESIS_TIME + 120).unwrap();
+    assert_eq!(assembled.executed.transactions.len(), 1, "the sponsorship within the cap is included");
+    assert_eq!(node.drop_refused(&assembled), 0);
 }

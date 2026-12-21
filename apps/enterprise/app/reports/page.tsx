@@ -10,8 +10,7 @@ import { date } from "@/lib/format";
 export const metadata: Metadata = { title: "Reports" };
 export const dynamic = "force-dynamic";
 
-export default async function ReportsPage({ searchParams }: { searchParams: Promise<{ done?: string; error?: string }> }) {
-  const q = await searchParams;
+export default async function ReportsPage() {
   const [reports, cards, schedules] = await Promise.all([
     get<{ id: string; title: string; created: number }[]>("/v1/reports"),
     get<{ id: string; table: string; received: number }[]>("/v1/report-cards"),
@@ -20,7 +19,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <Title intro="Interactive reports with a PDF export and a methodology appendix. Build one from a study result (on the study page) or from a sealed result released to you.">Reports</Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       {reports.ok ? (
         <Section title="Reports">
           <Ledger head={["Report", "Created", "PDF"]} rows={reports.data.map((r) => [<Link key={r.id} href={`/reports/${r.id}`}>{r.title}</Link>, date(r.created), <a key="pdf" href={`/reports/${r.id}/pdf`}>Download</a>])} empty="No reports yet." />

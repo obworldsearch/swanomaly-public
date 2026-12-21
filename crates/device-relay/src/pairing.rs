@@ -13,6 +13,8 @@ use crate::MailboxId;
 pub const NOISE_PARAMS: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
 /// Prologue bound into every handshake.
 pub const PROLOGUE: &[u8] = b"swanomaly/v1/rig-pairing";
+/// How long a pairing code is good for, from the moment the rig shows it (review 2026-12-19, F4).
+pub const PAIRING_WINDOW_SECS: u64 = 600;
 /// A device's Noise static key is replaced once it is this old (ADR 0017, Q-05).
 pub const ROTATE_AFTER_SECS: u64 = 30 * 24 * 3600;
 const URI_PREFIX: &str = "swanomaly-pair:v1:";
@@ -31,6 +33,8 @@ pub enum PairingError {
     UnknownPeerKey,
     /// An application message that is not valid JSON of [`RigMessage`].
     BadMessage,
+    /// The pairing code was used already, or is older than [`PAIRING_WINDOW_SECS`].
+    CodeExpired,
 }
 
 impl std::fmt::Display for PairingError {
@@ -41,6 +45,7 @@ impl std::fmt::Display for PairingError {
             PairingError::Noise(e) => write!(f, "noise: {e}"),
             PairingError::UnknownPeerKey => f.write_str("the peer's key is not the paired one"),
             PairingError::BadMessage => f.write_str("unknown rig message"),
+            PairingError::CodeExpired => f.write_str("the pairing code expired or was already used"),
         }
     }
 }
@@ -52,8 +57,76 @@ fn noise(e: snow::Error) -> PairingError {
     PairingError::Noise(e.to_string())
 }
 
-/// What the rig shows as a QR code: the relay, the rig's mailbox and a fresh pre-shared key.
+/// A pairing code as the rig holds it while it waits for a phone: good for [`PAIRING_WINDOW_SECS`] and for one pairing. The code is a bearer
+/// secret (whoever has seen the QR can start the handshake), and the first handshake to finish pins its phone key: left on screen for ever,
+/// a photo of it would let someone else pair first and lock the real phone out (review 2026-12-19, F4). The rig answers hellos and completes a
+/// first pairing only through the offer, which refuses once the window has closed or a pairing has succeeded. (After that the pairing key
+/// stays in the rig's `Peer` for later sessions of the same phone, whose key is pinned.)
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingOffer {
+    code: PairingCode,
+    issued: u64,
+    used: bool,
+}
+
+impl PairingOffer {
+    /// A new offer, shown from `now` (unix seconds).
+    #[must_use]
+    pub fn new(relay: &str, mailbox: MailboxId, now: u64) -> PairingOffer {
+        PairingOffer { code: PairingCode::new(relay, mailbox), issued: now, used: false }
+    }
+
+    /// The code to show.
+    #[must_use]
+    pub fn code(&self) -> &PairingCode {
+        &self.code
+    }
+
+    /// Whether the offer can still start or finish a pairing at `now`.
+    #[must_use]
+    pub fn is_open(&self, now: u64) -> bool {
+        !self.used && now.saturating_sub(self.issued) < PAIRING_WINDOW_SECS
+    }
+
+    /// Answers a phone's hello with the offer's key.
+    ///
+    /// # Errors
+    /// [`PairingError::CodeExpired`] when the offer is closed; the errors of [`Responder::answer`].
+    pub fn answer(
+        &self,
+        now: u64,
+        me: MailboxId,
+        key: &NoiseKey,
+        hello: &Envelope,
+    ) -> Result<(Responder, Vec<u8>), PairingError> {
+        if !self.is_open(now) {
+            return Err(PairingError::CodeExpired);
+        }
+        Responder::answer(me, key, hello, &self.code.psk)
+    }
+
+    /// Completes the pairing; the offer is spent only if it succeeds (a failed handshake does not use up the code).
+    ///
+    /// # Errors
+    /// [`PairingError::CodeExpired`] when the offer is closed; the errors of [`Responder::complete`].
+    pub fn complete(
+        &mut self,
+        now: u64,
+        responder: Responder,
+        finish: &Envelope,
+        peer: &mut Peer,
+    ) -> Result<Session, PairingError> {
+        if !self.is_open(now) {
+            return Err(PairingError::CodeExpired);
+        }
+        let session = responder.complete(finish, peer)?;
+        self.used = true;
+        Ok(session)
+    }
+}
+
+/// What the rig shows as a QR code: the relay, the rig's mailbox and a fresh pre-shared key.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PairingCode {
     /// Relay WebSocket URL.
     pub relay: String,
@@ -61,6 +134,26 @@ pub struct PairingCode {
     pub mailbox: MailboxId,
     /// Pre-shared key (Noise psk3).
     pub psk: [u8; 32],
+}
+
+// The pre-shared key is a secret: it is never written by `{:?}`, so that a log line or a panic message cannot carry it (review 2026-12-19, F9).
+impl std::fmt::Debug for PairingCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingCode")
+            .field("relay", &self.relay)
+            .field("mailbox", &hex::encode(self.mailbox))
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Peer")
+            .field("mailbox", &hex::encode(self.mailbox))
+            .field("pinned", &self.pinned.map(hex::encode))
+            .field("announced", &self.announced.map(hex::encode))
+            .finish_non_exhaustive()
+    }
 }
 
 impl PairingCode {
@@ -250,7 +343,7 @@ pub enum RigMessage {
 }
 
 /// A paired peer as one side remembers it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Peer {
     /// The peer's mailbox.
     pub mailbox: MailboxId,
@@ -267,6 +360,21 @@ impl Peer {
     #[must_use]
     pub fn from_code(code: &PairingCode) -> Peer {
         Peer { mailbox: code.mailbox, psk: code.psk, pinned: None, announced: None }
+    }
+
+    /// Whether `remote` may be this rig's key: the pinned one, an announced rotation, or any key while none is pinned yet. Changes nothing.
+    fn allows(&self, remote: &[u8; 32]) -> bool {
+        self.pinned.is_none_or(|p| p == *remote) || self.announced == Some(*remote)
+    }
+
+    /// Pins the key a session proved after its first authenticated message (see [`Session::confirmed_key`]); nothing to do for a session that
+    /// has proved none. The phone does not pin from the rig's reply: that message is not covered by the pre-shared key (`XXpsk3` mixes the key
+    /// in the third message), so a forged reply would pin the forger's key for good (review 2026-12-19, F3).
+    pub fn admit_confirmed(&mut self, session: &mut Session) -> Result<(), PairingError> {
+        match session.confirmed_key() {
+            Some(key) => self.admit(Some(&key)),
+            None => Ok(()),
+        }
     }
 
     fn admit(&mut self, remote: Option<&[u8]>) -> Result<(), PairingError> {
@@ -292,6 +400,9 @@ pub struct Session {
     pub id: u64,
     me: MailboxId,
     transport: snow::TransportState,
+    /// The rig's key from the handshake, not pinned until a message from it has opened.
+    pending: Option<[u8; 32]>,
+    authenticated: bool,
 }
 
 impl std::fmt::Debug for Session {
@@ -323,7 +434,13 @@ impl Session {
         }
         let mut buf = vec![0u8; MAX_NOISE];
         let n = self.transport.read_message(&envelope.body, &mut buf).map_err(noise)?;
+        self.authenticated = true;
         serde_json::from_slice(buf.get(..n).ok_or(PairingError::BadMessage)?).map_err(|_| PairingError::BadMessage)
+    }
+
+    /// The remote key to pin, once a message of the session has opened (that proves the peer knows the pairing key); once only.
+    pub fn confirmed_key(&mut self) -> Option<[u8; 32]> {
+        if self.authenticated { self.pending.take() } else { None }
     }
 
     /// Records a `Rotate` received in this session on the peer.
@@ -384,18 +501,22 @@ impl Initiator {
     ///
     /// # Errors
     /// Wrong step, wrong pre-shared key, or a rig key that is not the paired one.
-    pub fn finish(mut self, reply: &Envelope, peer: &mut Peer) -> Result<(Session, Vec<u8>), PairingError> {
+    pub fn finish(mut self, reply: &Envelope, peer: &Peer) -> Result<(Session, Vec<u8>), PairingError> {
         if reply.kind != Kind::Reply || reply.session != self.session || reply.from != self.peer_mailbox {
             return Err(PairingError::BadEnvelope);
         }
         let mut buf = vec![0u8; MAX_NOISE];
         self.hs.read_message(&reply.body, &mut buf).map_err(noise)?;
-        peer.admit(self.hs.get_remote_static())?;
+        let remote: [u8; 32] =
+            self.hs.get_remote_static().and_then(|r| r.try_into().ok()).ok_or(PairingError::UnknownPeerKey)?;
+        if !peer.allows(&remote) {
+            return Err(PairingError::UnknownPeerKey);
+        }
         let n = self.hs.write_message(&[], &mut buf).map_err(noise)?;
         buf.truncate(n);
         let env = Envelope { from: self.me, kind: Kind::Finish, session: self.session, body: buf }.encode();
         let transport = self.hs.into_transport_mode().map_err(noise)?;
-        Ok((Session { peer: self.peer_mailbox, id: self.session, me: self.me, transport }, env))
+        Ok((Session { peer: self.peer_mailbox, id: self.session, me: self.me, transport, pending: Some(remote), authenticated: false }, env))
     }
 }
 
@@ -454,6 +575,6 @@ impl Responder {
         self.hs.read_message(&finish.body, &mut buf).map_err(noise)?;
         peer.admit(self.hs.get_remote_static())?;
         let transport = self.hs.into_transport_mode().map_err(noise)?;
-        Ok(Session { peer: self.peer_mailbox, id: self.session, me: self.me, transport })
+        Ok(Session { peer: self.peer_mailbox, id: self.session, me: self.me, transport, pending: None, authenticated: false })
     }
 }

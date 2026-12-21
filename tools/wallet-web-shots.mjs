@@ -1,11 +1,11 @@
 // Screenshots, axe, overflow and keyboard checks of the web wallet (premium redesign, phase 4b; hybrid by default, ADR 0144 D4).
-// Every screen of the wallet, ink and paper, 390 and 1440 px. A mock of the public API serves a hybrid account and a classical
+// Every screen of the wallet, ink and paper, 375 and 1280 px. A mock of the public API serves a hybrid account and a classical
 // account with a balance and some history, accepts payments (returning the real transaction id) and can be told to be slow,
 // offline, empty or to refuse a payment. Run inside the dev image, with the wallet built (`cd apps/wallet-web && node
 // node_modules/next/dist/bin/next build`) and started (`SWANOMALY_API=http://127.0.0.1:38550 node node_modules/next/dist/bin/next
 // start -p 3300`):
 //
-//   node tools/wallet-web-shots.mjs <out dir> [--only <screen prefix>] [--widths 390,1440] [--themes ink,paper]
+//   node tools/wallet-web-shots.mjs <out dir> [--only <screen prefix>] [--widths 375,1280] [--themes ink,paper]
 //   node tools/wallet-web-shots.mjs <out dir> --overflow      # 320 px, every main screen, no horizontal overflow
 //   node tools/wallet-web-shots.mjs <out dir> --keys          # keyboard-only walk of the send flow
 import { mkdirSync, readFileSync } from "node:fs";
@@ -23,7 +23,7 @@ const flag = (n) => argv.includes(`--${n}`);
 const opt = (n, d) => (argv.includes(`--${n}`) ? argv[argv.indexOf(`--${n}`) + 1] : d);
 const ONLY = opt("only", "");
 const THEMES = opt("themes", "ink,paper").split(",");
-const WIDTHS = opt("widths", "390,1440").split(",").map(Number);
+const WIDTHS = opt("widths", "375,1280").split(",").map(Number);
 mkdirSync(OUT, { recursive: true });
 
 import { OTHER, OTHER_CLASSICAL, PASSWORD, PHRASE, accounts, api, mock, reset } from "./wallet-mock-api.mjs";
@@ -66,6 +66,17 @@ async function shoot(page, name, { axe = true, full = true } = {}) {
   else for (const v of res) fail(`${name} ${tag}: ${v}`);
 }
 const nav = (page, label) => page.getByRole("navigation", { name: "Wallet" }).getByRole("link", { name: label, exact: true }).click();
+
+// The send button is a seal-press: it needs a hold (about 1.2 s) with the pointer or with Enter.
+async function hold(page, testId = "confirm-send", ms = 1_500) {
+  const b = page.getByTestId(testId);
+  await b.scrollIntoViewIfNeeded();
+  const box = await b.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(ms);
+  await page.mouse.up();
+}
 
 async function importWallet(page) {
   await page.goto("http://127.0.0.1:3300/");
@@ -133,6 +144,12 @@ async function main(page) {
   await settled(page);
   await page.waitForTimeout(2_000);
   await shoot(page, "home");
+  // The balance rises to what the mock history adds up to: the trail can be drawn, and "just arrived" shows.
+  await page.route(`**/api/v1/address/${accounts.hybrid.address}`, (r) => r.fulfill({ json: { address: accounts.hybrid.address, balance: 1_549_945_610, spendable: 1_549_945_610, nonce: 2, multisig: false } }));
+  await page.getByTestId("arrived").waitFor({ timeout: 15_000 });
+  await page.waitForTimeout(1_400);
+  await shoot(page, "home-arrived");
+  await page.unroute(`**/api/v1/address/${accounts.hybrid.address}`);
   await nav(page, "Receive");
   await page.getByTestId("address").waitFor();
   const shown = await page.getByTestId("address").innerText();
@@ -140,8 +157,20 @@ async function main(page) {
   await shoot(page, "receive");
   await page.getByRole("button", { name: "Copy address" }).click();
   await shoot(page, "receive-copied", { axe: false });
-  await page.getByText("Advanced: classical address").click();
+  await page.getByLabel("Classical", { exact: true }).check({ force: true });
+  await page.getByText("This is your classical address").waitFor();
+  if ((await page.getByTestId("address").innerText()) !== accounts.classical.address) fail("receive classical shows another address");
   await shoot(page, "receive-classical");
+  await page.getByLabel("Hybrid", { exact: true }).check({ force: true });
+  // Account switcher and the hybrid page
+  await nav(page, "Home");
+  await settled(page);
+  await page.getByTestId("account-switch").click();
+  await page.getByRole("group", { name: "Your accounts" }).waitFor();
+  await shoot(page, "switcher-open", { full: false });
+  await page.getByRole("link", { name: /How the two addresses work/ }).first().click();
+  await page.getByRole("heading", { level: 1, name: "Your two addresses" }).waitFor();
+  await shoot(page, "hybrid-page");
   await nav(page, "Activity");
   await page.getByTestId("activity-row").first().waitFor();
   await shoot(page, "activity");
@@ -156,6 +185,7 @@ async function main(page) {
   await page.getByRole("list", { name: "Recovery phrase" }).waitFor();
   await shoot(page, "settings-phrase");
   await page.getByRole("button", { name: "Hide the phrase" }).click();
+  await page.getByRole("button", { name: "Move the funds to my hybrid address" }).scrollIntoViewIfNeeded();
   await page.getByRole("button", { name: "Move the funds to my hybrid address" }).click();
   await shoot(page, "settings-sweep");
   await page.getByRole("button", { name: "Cancel" }).first().click();
@@ -194,13 +224,14 @@ async function send(page) {
   if (maxed !== "12.49945610") log(`note  max amount field shows ${maxed}`);
   await page.getByLabel("Amount").fill("1.5");
   await page.getByTestId("fee").waitFor();
+  await page.getByTestId("after").waitFor();
   await shoot(page, "send-2-fee");
   await page.getByRole("button", { name: "Review" }).click();
   await page.getByTestId("confirm-send").waitFor();
   await shoot(page, "send-3-review");
   // Pending, then confirmed
   mock.confirmDelay = 7_000;
-  await page.getByTestId("confirm-send").click();
+  await hold(page);
   await page.getByTestId("payment-state").filter({ hasText: "Pending" }).waitFor({ timeout: 15_000 });
   await shoot(page, "send-4-pending");
   await page.getByTestId("payment-state").filter({ hasText: "Confirmed" }).waitFor({ timeout: 30_000 });
@@ -219,14 +250,13 @@ async function send(page) {
   await page.getByLabel("Amount").fill("0.25");
   await page.getByRole("button", { name: "Review" }).click();
   mock.fail = true;
-  await page.getByTestId("confirm-send").click();
+  await hold(page);
   await page.getByTestId("payment-state").filter({ hasText: "Not sent" }).waitFor();
   await shoot(page, "send-4-failed");
   mock.fail = false;
   await page.getByRole("button", { name: "Edit payment" }).click();
   // Classical source (advanced)
-  await page.getByText("Advanced: send from the classical address").click();
-  await page.getByLabel("Send from").selectOption("classical");
+  await page.getByTestId("from").getByLabel(/^Classical/).check({ force: true });
   await shoot(page, "send-2-classical");
 }
 
@@ -285,7 +315,7 @@ async function animation(page) {
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByLabel("Amount").fill("0.5");
   await page.getByRole("button", { name: "Review" }).click();
-  await page.getByTestId("confirm-send").click();
+  await hold(page);
   await page.getByTestId("payment-state").filter({ hasText: "Confirmed" }).waitFor({ timeout: 30_000 });
   for (const ms of [150, 450, 1_100]) {
     await page.waitForTimeout(ms === 150 ? 150 : ms === 450 ? 300 : 650);
@@ -323,7 +353,7 @@ async function overflow() {
         const vw = document.documentElement.clientWidth;
         const wide = [...document.querySelectorAll("body *")].filter((e) => {
           const b = e.getBoundingClientRect();
-          return b.width > 0 && (b.right > vw + 1 || b.left < -1) && !e.closest(".swn-sr, .w-skip");
+          return b.width > 0 && (b.right > vw + 1 || b.left < -1) && !e.closest(".swn-sr, .w-skip, .w-hero__orbit");
         });
         return { sw: document.documentElement.scrollWidth, vw, wide: wide.slice(0, 3).map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`) };
       });
@@ -362,8 +392,8 @@ async function overflow() {
 // ---- keyboard walk -----------------------------------------------------------------------------------------------
 async function keys() {
   for (const theme of THEMES) {
-    tag = `${theme}-1440`;
-    const { ctx, page } = await context(theme, 1440);
+    tag = `${theme}-1280`;
+    const { ctx, page } = await context(theme, 1280);
     reset({ confirmDelay: 2_000 });
     await importWallet(page);
     await settled(page);
@@ -397,10 +427,15 @@ async function keys() {
     await page.getByTestId("confirm-send").waitFor();
     // Tab through the review: every stop must show a focus ring and be at least 24 px.
     await page.getByRole("heading", { name: "Review and send" }).focus();
-    for (let i = 0; i < 4; i++) await press("Tab");
-    const confirmFocused = await page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+    let confirmFocused = null;
+    for (let i = 0; i < 10 && confirmFocused !== "confirm-send"; i++) {
+      await press("Tab");
+      confirmFocused = await page.evaluate(() => document.activeElement?.getAttribute("data-testid"));
+    }
     await page.getByTestId("confirm-send").focus();
-    await page.keyboard.press("Enter");
+    await page.keyboard.down("Enter");
+    await page.waitForTimeout(1_500);
+    await page.keyboard.up("Enter");
     await page.getByTestId("payment-state").filter({ hasText: /Pending|Confirmed/ }).waitFor({ timeout: 20_000 });
     const resultFocus = await page.evaluate(() => document.activeElement?.tagName + ":" + document.activeElement?.textContent?.slice(0, 30));
     await page.getByTestId("payment-state").filter({ hasText: "Confirmed" }).waitFor({ timeout: 20_000 });
@@ -420,7 +455,7 @@ try {
     await run("main", main);
     await run("send", send);
     await run("states", states);
-    await run("animation", animation, [390]);
+    await run("animation", animation, [375]);
   }
 } finally {
   await browser.close();

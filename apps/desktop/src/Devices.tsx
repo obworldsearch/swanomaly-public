@@ -1,5 +1,5 @@
-// Devices (§17.3): the processor and every graphics card with their readings, the power profile, the temperature limits, and a
-// short benchmark. The dashboard shows the same devices as cards; this is where they are set up.
+// Devices (§17.3): the processor and every graphics card with their readings, which engine mines each table, the power profile, the
+// temperature limits, and a short benchmark. The dashboard shows the same devices as cards; this is where they are set up.
 import { useState } from "react";
 
 import { t } from "@swanomaly/i18n";
@@ -8,9 +8,13 @@ import { Badge, Button, Input, Switch } from "@swanomaly/ui/components";
 
 import { type DeviceSettings, type Devices, type GpuInfo, type State, commands, message } from "./commands.ts";
 import { GPU_MISSING, cpuHealth, gpuHealth, threadsText } from "./devices-view.ts";
+import { EngineCallout } from "./EngineCallout.tsx";
+import { engineBadge } from "./engine-view.ts";
 import { Glyph } from "./glyphs.tsx";
+import { LAUNCH_TABLES } from "./launch-tables.ts";
 import { useLive } from "./live.tsx";
 import { PowerChoice } from "./Onboarding.tsx";
+import { tableInfo } from "./table-view.ts";
 import { Card, ErrorNote, Figure, Loading, Note, Page, Saved } from "./ui.tsx";
 
 type Props = { state: State; onState: (s: State) => void };
@@ -20,7 +24,8 @@ function Reading({ label, v, unit }: { label: string; v: number | null; unit: st
 }
 
 function GpuSettings({ g, settings, onChange, running }: { g: GpuInfo; settings: DeviceSettings; onChange: (s: DeviceSettings) => void; running: boolean }) {
-  const health = gpuHealth(g, { enabled: settings.gpu_enabled, mining: running, limitC: settings.gpu_temp_limit_c });
+  const L = useLive();
+  const health = gpuHealth(g, { enabled: settings.gpu_enabled, mining: running, limitC: settings.gpu_temp_limit_c, engine: L.engine });
   return (
     <Card as="article">
       <div className="dk-device__head">
@@ -54,7 +59,7 @@ function GpuSettings({ g, settings, onChange, running }: { g: GpuInfo; settings:
         />
         <Input
           label={t("desktop.devices.powerLimit")}
-          hint={t("desktop.devices.powerLimitHint")}
+          hint="Optional. Leave it empty to keep the card's own limit."
           type="number"
           min={30}
           max={600}
@@ -67,12 +72,43 @@ function GpuSettings({ g, settings, onChange, running }: { g: GpuInfo; settings:
   );
 }
 
+/** Which engine mines each of the tables, as far as the miner has said in its log: the answer to "why is my card not working". */
+function EngineTable() {
+  const L = useLive();
+  const net = L.state.config.network;
+  const ids = net === "mainnet" ? LAUNCH_TABLES.map((x) => x.id) : [...L.engines.keys()];
+  const mined = L.miner.running && L.miner.table ? L.miner.table[0] : null;
+  return (
+    <Card title="Engine of each table" description="The miner picks, for every table, the fastest engine in its signed package that fits this computer: the graphics card or the processor. It writes its choice to the log when the table is first drawn.">
+      <EngineCallout view={L.engine} testId="engine-devices" />
+      {ids.length ? (
+        <ul className="dk-engines" aria-label="Engine of each table">
+          {ids.map((id) => {
+            const info = tableInfo([id, 1]);
+            const e = L.engines.get(id);
+            const b = engineBadge(e?.kind);
+            return (
+              <li key={id} data-current={mined === id || undefined}>
+                <span className="dk-engines__name">
+                  {info?.launch ? info.launch.code : `Table ${id}`} <span className="dk-engines__desc">{info?.name}</span>
+                </span>
+                <Badge tone={b.tone === "live" ? "live" : b.tone === "warning" ? "warning" : "neutral"}>{b.text}</Badge>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      <p className="dk-muted">A table is only listed as "Not seen yet" until the miner has been given it by the node.{net === "mainnet" ? " Each of the seven launch tables is drawn one block in seven." : ""}</p>
+    </Card>
+  );
+}
+
 function Benchmark() {
   const [result, setResult] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   return (
-    <Card title={t("desktop.devices.benchmarkTitle")} description="Ten seconds of real attempts, to see what this computer does now.">
+    <Card title="Benchmark" description="Ten seconds of real attempts on the built-in reference engine, to see what this computer's processor does now. It does not measure the graphics card.">
       <div className="dk-row">
         <Button
           variant="secondary"
@@ -82,7 +118,7 @@ function Benchmark() {
             setError(null);
             commands
               .benchmark(10)
-              .then((r) => setResult(t("desktop.devices.benchmarkResult", { rate: hashrate(r.attempts_per_second), table: r.table, threads: r.threads })))
+              .then((r) => setResult(`${hashrate(r.attempts_per_second)} on the reference engine with ${r.threads} threads`))
               .catch((e: unknown) => setError(message(e)))
               .finally(() => setBusy(false));
           }}
@@ -133,6 +169,7 @@ export function DevicesScreen({ state, onState }: Props) {
   const health = cpuHealth({ mining: data.mining, pausedForHeat: data.paused_for_heat, temperatureC: cpu.temperature_c, limitC: settings.cpu_temp_limit_c });
   return (
     <Page title={t("desktop.devices.title")} subtitle={t("desktop.devices.intro")}>
+      <EngineTable />
       <Card as="article">
         <div className="dk-device__head">
           <span className="dk-device__icon" aria-hidden="true">
@@ -148,13 +185,10 @@ export function DevicesScreen({ state, onState }: Props) {
             {health.label}
           </Badge>
         </div>
-        <dl className="dk-figs dk-figs--six">
+        <dl className="dk-figs">
           <Figure label={t("desktop.devices.rate")} value={data.mining ? hashrate(cpu.attempts_per_second) : null} />
-          <Figure label={t("desktop.devices.perJoule")} value={null} />
           <Reading label={t("desktop.devices.temperature")} v={cpu.temperature_c} unit="°C" />
-          <Figure label={t("desktop.devices.power")} value={null} />
-          <Figure label={t("desktop.devices.fan")} value={null} />
-          <Figure label={t("desktop.devices.engine")} value={cpu.engine} />
+          <Figure label="Threads" value={`${cpu.threads}`} unit={`of ${cpu.cores}`} />
         </dl>
         <Note icon={health.tone === "warning" ? "alert" : "info"} tone={health.tone === "warning" ? "warning" : "neutral"}>
           {health.detail}

@@ -49,6 +49,8 @@ pub struct Chain {
     /// borsh(MultisigPolicy) the account reports when `multisig` is set.
     pub multisig_policy: Vec<u8>,
     pub sent: Vec<Vec<u8>>,
+    /// When set, `SendTransaction` refuses with this message.
+    pub refuse_send: Option<String>,
     pub shares: Vec<Vec<u8>>,
     pub submitted_blocks: Vec<Vec<u8>>,
     pub share_status: String,
@@ -183,7 +185,11 @@ impl Node for Fake {
         Ok(Response::new(pb::BalanceAtReply { balance }))
     }
     async fn send_transaction(&self, r: Request<pb::RawRequest>) -> Result<Response<pb::TransactionReply>, Status> {
-        self.chain.lock().unwrap().sent.push(r.into_inner().raw);
+        let mut c = self.chain.lock().unwrap();
+        if let Some(why) = &c.refuse_send {
+            return Err(Status::invalid_argument(why.clone()));
+        }
+        c.sent.push(r.into_inner().raw);
         Ok(Response::new(pb::TransactionReply { id: vec![0; 32] }))
     }
     async fn get_template(&self, _: Request<pb::TemplateRequest>) -> Result<Response<pb::TemplateReply>, Status> {
@@ -209,7 +215,7 @@ impl Node for Fake {
         Ok(Response::new(pb::SubmitReply { hash: vec![2; 32], status }))
     }
     async fn get_table_registry(&self, _: Request<pb::Empty>) -> Result<Response<pb::RegistryReply>, Status> {
-        Ok(Response::new(pb::RegistryReply { tables: vec![] }))
+        Ok(Response::new(pb::RegistryReply { tables: vec![], sponsorships: vec![] }))
     }
     async fn get_difficulty(&self, _: Request<pb::Empty>) -> Result<Response<pb::DifficultyReply>, Status> {
         no()
@@ -307,6 +313,22 @@ pub async fn start_pool(
     rate_per_second: u32,
     dir: &Path,
 ) -> Running {
+    let journal = Ledger::open(dir).unwrap().shares().unwrap();
+    start_pool_with(node_url, pool, replay, bits, fee_bps, rate_per_second, dir, journal).await
+}
+
+/// Like [`start_pool`], with the shares file given.
+#[allow(clippy::too_many_arguments)]
+pub async fn start_pool_with(
+    node_url: &str,
+    pool: Address,
+    replay: Arc<dyn AttemptReplay>,
+    bits: u32,
+    fee_bps: u32,
+    rate_per_second: u32,
+    dir: &Path,
+    journal: swanomaly_pool::ledger::Journal,
+) -> Running {
     let channel = tonic::transport::Endpoint::from_shared(node_url.to_string()).unwrap().connect().await.unwrap();
     let upstream = Upstream::new(channel);
     let ledger = Ledger::open(dir).unwrap();
@@ -320,10 +342,12 @@ pub async fn start_pool(
         min_payout: 1,
         rate_per_second,
         max_workers: 8,
+        max_streams_per_client: 4,
         max_replays: 4,
+        proxies: swanomaly_rpc::TrustedProxies::none(),
     };
     let pool_text = cfg.pool_text.clone();
-    let state = PoolState::new(cfg, upstream, replay, Arc::clone(&shares), ledger.shares().unwrap());
+    let state = PoolState::new(cfg, upstream, replay, Arc::clone(&shares), journal);
     tokio::spawn(Arc::clone(&state).follow_upstream());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

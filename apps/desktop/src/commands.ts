@@ -2,6 +2,8 @@
 // Tauri's IPC; in a browser during development, through the local bridge (swanomaly-desktop-bridge).
 import { invoke } from "@tauri-apps/api/core";
 
+import { type AiData, parseAiData } from "./ai-view.ts";
+
 export type Network = "devnet" | "testnet" | "mainnet";
 export type Power = "quiet" | "balanced" | "max";
 
@@ -249,6 +251,8 @@ export const commands = {
   devices: () => call<Devices>("devices"),
   saveDevices: (s: DeviceSettings) => call<Devices>("devices_save", s),
   earnings: () => call<EarningsData>("earnings"),
+  /** The AI models trained by the blocks (GET /v1/ai, and the history of closed windows when the API has it); null when the answer is not the expected shape. */
+  ai: () => call<unknown>("ai").then(parseAiData),
   /** Saves a file to the Downloads folder; resolves to its path. */
   exportFile: (e: Export) => call<{ path: string }>("export_save", e),
   /** Checks the update endpoint; only the installed app can (the shell answers it, not the core). */

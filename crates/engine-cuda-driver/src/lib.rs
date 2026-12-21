@@ -12,5 +12,5 @@
 mod driver;
 mod table;
 
-pub use driver::{CuPtr, Driver, DriverError, Function, Module};
+pub use driver::{CuPtr, Driver, DriverError, Function, Module, WINDOWS_DRIVER_LOAD_FLAGS};
 pub use table::TableBackend;

@@ -712,12 +712,23 @@ fn e2e_difficulty_above_the_floor_follows_the_asert_rule() {
 
 /// One JSON-RPC call over a raw TCP connection (the node's server answers `Connection: close`).
 async fn call(port: u16, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    call_as(port, None, method, params).await
+}
+
+/// `call` with the bearer token of the admin methods.
+async fn call_as(
+    port: u16,
+    token: Option<&str>,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let auth = token.map_or_else(String::new, |t| format!("Authorization: Bearer {t}\r\n"));
     for _ in 0..40 {
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
         let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
         let request = format!(
-            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         socket.write_all(request.as_bytes()).await.map_err(|e| e.to_string())?;
@@ -767,6 +778,20 @@ fn start_peer(
     producer: Option<Arc<DevnetKeys>>,
     fast_sync: Option<crate::fast_sync::Checkpoint>,
 ) -> Peer {
+    start_peer_guarded(dir, g, ports, boot, producer, fast_sync, 720)
+}
+
+/// `start_peer` with the deep-reorganisation guard of the node set to `reorg_guard` blocks.
+#[allow(clippy::too_many_arguments)]
+fn start_peer_guarded(
+    dir: &Path,
+    g: &Genesis,
+    ports: (u16, u16),
+    boot: Option<String>,
+    producer: Option<Arc<DevnetKeys>>,
+    fast_sync: Option<crate::fast_sync::Checkpoint>,
+    reorg_guard: u64,
+) -> Peer {
     std::fs::create_dir_all(dir).unwrap();
     let identity = dir.join("p2p-identity");
     if !identity.exists() {
@@ -777,6 +802,7 @@ fn start_peer(
         genesis: Some(g.clone()),
         rpc: Some(format!("127.0.0.1:{}", ports.0).parse().unwrap()),
         grpc: None,
+        trusted_proxies: swanomaly_rpc::TrustedProxies::none(),
         metrics: None,
         p2p_listen: vec![format!("/ip4/127.0.0.1/tcp/{}", ports.1).parse().unwrap()],
         bootnodes: boot.into_iter().map(|b| b.parse().unwrap()).collect(),
@@ -788,7 +814,7 @@ fn start_peer(
         produce_every: producer.map(|_| std::time::Duration::from_millis(5)),
         leave_to_miners: Vec::new(),
         schedule_time: true,
-        reorg_guard: 720,
+        reorg_guard,
         prune: false,
     };
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
@@ -1021,5 +1047,648 @@ fn e2e_producer_does_not_run_the_training_step_of_a_table_left_to_miners() {
         calls.load(Ordering::SeqCst),
         before,
         "the producer ran the training step of table {table}, which it then left to the miners (a step of 0.5 to 1.4 s on the heavy tables, under the node lock, at every tick)"
+    );
+}
+
+// ---- (E) over the network: a node on a lighter branch adopts the heavier branch of a peer (runbook W3) --------------------------------
+//
+// The testnet stalled at height 1,051 on 2026-12-14. A replacement of the stuck block was mined elsewhere and the nodes did not follow it: it had
+// to be submitted to every node by hand. These tests rebuild that situation with two real nodes (`service::run`, real gossip and request/response
+// sync on loopback): the nodes share a chain of `FORK_PREFIX` blocks (far above the first 64 heights, as on the testnet), node B then sits on a
+// lighter branch of `k` blocks and node A on a heavier one. B must end on A's branch with no block submitted to B. The devnet difficulty stays at
+// its floor, so a branch weighs its number of blocks.
+
+/// Blocks both nodes share before the fork.
+const FORK_PREFIX: u64 = 120;
+
+/// What a fork test needs: the shared blocks, the branch node B sits on, and the heavier branch (one block longer).
+struct Branches {
+    prefix: Vec<Block>,
+    old: Vec<Block>,
+    repair: Vec<Block>,
+}
+
+/// Mines `n` blocks on the tip of `chain` for miner `who` (the skew makes the blocks of two branches differ).
+fn extend_branch(chain: &mut Chain, keys: &DevnetKeys, n: u64, who: usize, skew: u64) -> Vec<Block> {
+    let from = chain.height();
+    (1..=n).map(|i| extend(chain, keys, miner(keys, who), ts(from + i, skew))).collect()
+}
+
+/// A shared prefix, a branch of `k` blocks (the old tip of node B) and a branch of `k + 1` blocks (the repair), both from the prefix.
+fn fork_branches(keys: &DevnetKeys, g: &Genesis, root: &Path, k: u64) -> Branches {
+    std::fs::create_dir_all(root.join("builder-repair")).unwrap();
+    std::fs::create_dir_all(root.join("builder-old")).unwrap();
+    let mut repair_chain = open_at(&root.join("builder-repair"), Some(g));
+    let prefix = extend_branch(&mut repair_chain, keys, FORK_PREFIX, 0, 0);
+    let mut old_chain = open_at(&root.join("builder-old"), Some(g));
+    for block in &prefix {
+        assert!(matches!(old_chain.submit(block.clone(), CLOCK).unwrap(), Accepted::Extended { .. }));
+    }
+    let old = extend_branch(&mut old_chain, keys, k, 1, 7);
+    let repair = extend_branch(&mut repair_chain, keys, k + 1, 2, 11);
+    assert!(old_chain.tip_work() < repair_chain.tip_work(), "the repair branch is the heavier one");
+    assert_ne!(old[0].header.hash().unwrap(), repair[0].header.hash().unwrap(), "two different branches");
+    Branches { prefix, old, repair }
+}
+
+/// Writes the chain `parts` (in order) into the data directory of a node that is not running.
+fn seed_node(dir: &Path, g: &Genesis, parts: &[&[Block]]) {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut chain = open_at(dir, Some(g));
+    for block in parts.iter().copied().flatten() {
+        assert!(matches!(chain.submit(block.clone(), CLOCK).unwrap(), Accepted::Extended { .. }));
+    }
+}
+
+fn hash_hex(block: &Block) -> String {
+    hex::encode(block.header.hash().unwrap())
+}
+
+/// `submit_block` on a node's JSON-RPC: what a miner or an operator does (the node gossips what it accepts). Returns the node's verdict.
+fn rpc_submit(client: &tokio::runtime::Runtime, port: u16, block: &Block) -> String {
+    let raw = hex::encode(swanomaly_primitives::hash::encode(block).unwrap());
+    let reply = client.block_on(call(port, "submit_block", json!({ "raw": raw }))).unwrap();
+    assert_eq!(reply["hash"], hash_hex(block));
+    reply["status"].as_str().unwrap().to_string()
+}
+
+/// `get_network_info`, waiting for the RPC server of a node that has just started.
+fn network_info(client: &tokio::runtime::Runtime, port: u16) -> serde_json::Value {
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match client.block_on(call(port, "get_network_info", json!({}))) {
+            Ok(info) => return info,
+            Err(e) => assert!(Instant::now() < deadline, "node on port {port} does not answer: {e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn wait_peers(client: &tokio::runtime::Runtime, port: u16, seconds: u64) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(seconds);
+    while network_info(client, port)["peers"].as_u64().unwrap() == 0 {
+        assert!(Instant::now() < deadline, "node on port {port} has no peer after {seconds} s");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Waits until the node on `port` has `tip` as its best block; the failure message names where it stayed.
+fn wait_tip(client: &tokio::runtime::Runtime, label: &str, port: u16, tip: &Block, seconds: u64) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(seconds);
+    let want = hash_hex(tip);
+    loop {
+        let info = network_info(client, port);
+        if info["tip"] == want.as_str() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{label}: the node stayed at height {} (tip {}) instead of {} (tip {want}) after {seconds} s",
+            info["height"],
+            info["tip"],
+            tip.header.height
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// How the heavier branch reaches node B.
+#[derive(Clone, Copy, Debug)]
+enum Reach {
+    /// A holds the heavier branch when B connects (a node that was on the old branch restarts, or a new peer joins).
+    OnConnect,
+    /// A and B are connected and both on the old branch; the repair is submitted to A only, block by block (the 2026-12-14 repair).
+    Gossip,
+    /// As `Gossip`, but B never hears of the first block of the repair: it receives the next ones, whose parent it does not know.
+    OrphansWithoutTheFirstBlock,
+    /// As `Gossip`, but the message of the last block of the repair, the one that makes the branch heavier, never reaches B (a gossip
+    /// message lost): B is connected, hears nothing more, and has to find out by itself, with the periodic status of its peer.
+    MissedLastBlock,
+}
+
+/// Two real nodes on one loopback network: B ends on A's heavier branch of `k + 1` blocks with no block submitted to B.
+fn adopt_the_heavier_branch(reach: Reach, k: u64, base: u16) {
+    let t0 = Instant::now();
+    let (keys, g) = devnet();
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let branches = fork_branches(&keys, &g, root.path(), k);
+    let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
+    let (a_ports, b_ports) = ((base + 1, base), (base + 11, base + 10));
+    let top = branches.repair.last().unwrap();
+    assert_eq!(top.header.height, FORK_PREFIX + k + 1);
+    eprintln!("E/{reach:?} k={k}: branches built in {:.1} s", t0.elapsed().as_secs_f64());
+
+    let (a, b) = match reach {
+        Reach::OnConnect => {
+            seed_node(&a_dir, &g, &[&branches.prefix, &branches.repair]);
+            seed_node(&b_dir, &g, &[&branches.prefix, &branches.old]);
+            let a = start_peer(&a_dir, &g, a_ports, None, None, None);
+            wait_height(&client, a.rpc, FORK_PREFIX + k + 1, 60);
+            let b = start_peer(&b_dir, &g, b_ports, Some(peer_multiaddr(&a_dir, base)), None, None);
+            wait_height(&client, b.rpc, FORK_PREFIX + k, 60);
+            (a, b)
+        }
+        Reach::Gossip | Reach::OrphansWithoutTheFirstBlock | Reach::MissedLastBlock => {
+            seed_node(&a_dir, &g, &[&branches.prefix, &branches.old]);
+            seed_node(&b_dir, &g, &[&branches.prefix, &branches.old]);
+            let a = start_peer(&a_dir, &g, a_ports, None, None, None);
+            wait_height(&client, a.rpc, FORK_PREFIX + k, 60);
+            let mut first = 0;
+            if let Reach::OrphansWithoutTheFirstBlock = reach {
+                // The first block of the repair reaches A while B is not connected: it is never gossiped to B.
+                assert_eq!(rpc_submit(&client, a.rpc, &branches.repair[0]), "side_chain");
+                first = 1;
+            }
+            let b = start_peer(&b_dir, &g, b_ports, Some(peer_multiaddr(&a_dir, base)), None, None);
+            wait_peers(&client, a.rpc, 30);
+            wait_peers(&client, b.rpc, 30);
+            // Time for the gossip mesh to form (heartbeat of one second).
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            for (i, block) in branches.repair.iter().enumerate().skip(first) {
+                let last = i == branches.repair.len() - 1;
+                if last && let Reach::MissedLastBlock = reach {
+                    crate::service::hooks::lose_block_gossip(&b_dir, true);
+                }
+                let verdict = rpc_submit(&client, a.rpc, block);
+                assert_eq!(verdict, if last { "reorganised" } else { "side_chain" }, "repair block {}", i + 1);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            if let Reach::MissedLastBlock = reach {
+                // The gossip of the last block reached B and was dropped: only the periodic status of the peer can tell B about it.
+                let deadline = Instant::now() + std::time::Duration::from_secs(10);
+                while crate::service::hooks::served(&b_dir, "lost_block") == 0 {
+                    assert!(Instant::now() < deadline, "the gossip of the last block never reached B");
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            (a, b)
+        }
+    };
+    wait_tip(&client, &format!("{reach:?} k={k}"), b.rpc, top, 60);
+    wait_tip(&client, "A keeps its branch", a.rpc, top, 5);
+    same_view(&client, &format!("{reach:?} k={k}"), a.rpc, b.rpc, top.header.height, &[]);
+    assert_eq!(
+        header_at(&client, b.rpc, FORK_PREFIX + 1)["hash"],
+        hash_hex(&branches.repair[0]),
+        "B is on the repair branch from the fork"
+    );
+    eprintln!(
+        "E/{reach:?} k={k}: B (old branch of {k}) ended on the {} blocks of A, same header and state root; whole test {:.1} s",
+        k + 1,
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+macro_rules! fork_tests {
+    ($($name:ident: $reach:expr, $k:expr, $base:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                adopt_the_heavier_branch($reach, $k, $base);
+            }
+        )*
+    };
+}
+
+fork_tests! {
+    e2e_node_adopts_a_heavier_branch_on_connect_1: Reach::OnConnect, 1, 39_000;
+    e2e_node_adopts_a_heavier_branch_on_connect_2: Reach::OnConnect, 2, 39_100;
+    e2e_node_adopts_a_heavier_branch_on_connect_3: Reach::OnConnect, 3, 39_200;
+    e2e_node_adopts_a_heavier_branch_on_connect_6: Reach::OnConnect, 6, 39_300;
+    e2e_node_follows_a_repair_gossiped_block_by_block_1: Reach::Gossip, 1, 39_400;
+    e2e_node_follows_a_repair_gossiped_block_by_block_2: Reach::Gossip, 2, 39_500;
+    e2e_node_follows_a_repair_gossiped_block_by_block_3: Reach::Gossip, 3, 39_600;
+    e2e_node_follows_a_repair_gossiped_block_by_block_6: Reach::Gossip, 6, 39_700;
+    e2e_node_holding_orphans_fetches_the_missing_first_block_1: Reach::OrphansWithoutTheFirstBlock, 1, 39_800;
+    e2e_node_holding_orphans_fetches_the_missing_first_block_2: Reach::OrphansWithoutTheFirstBlock, 2, 39_900;
+    e2e_node_holding_orphans_fetches_the_missing_first_block_3: Reach::OrphansWithoutTheFirstBlock, 3, 40_000;
+    e2e_node_holding_orphans_fetches_the_missing_first_block_6: Reach::OrphansWithoutTheFirstBlock, 6, 40_100;
+    e2e_node_that_missed_the_reorganising_block_catches_up_1: Reach::MissedLastBlock, 1, 40_200;
+    e2e_node_that_missed_the_reorganising_block_catches_up_3: Reach::MissedLastBlock, 3, 40_300;
+    e2e_node_that_missed_the_reorganising_block_catches_up_6: Reach::MissedLastBlock, 6, 40_400;
+    e2e_node_adopts_a_fork_of_20_blocks_on_connect: Reach::OnConnect, 20, 40_500;
+    e2e_node_adopts_a_fork_of_40_blocks_on_connect: Reach::OnConnect, 40, 40_600;
+    e2e_node_adopts_a_fork_of_100_blocks_on_connect: Reach::OnConnect, 100, 40_700;
+    e2e_node_adopts_a_fork_of_20_blocks_gossiped_block_by_block: Reach::Gossip, 20, 40_800;
+    e2e_node_that_missed_the_reorganising_block_of_a_fork_of_40_catches_up: Reach::MissedLastBlock, 40, 40_900;
+}
+
+/// What a node on a branch it cannot leave does to a peer ahead of it: `guard` is the deep-reorganisation guard of B, `k` the length of its own
+/// branch (the fork depth), and the branch of A has `k + 1` blocks. Returns B, A and the directories after the ticks have gone by.
+struct Standoff {
+    client: tokio::runtime::Runtime,
+    _a: Peer,
+    b: Peer,
+    a_dir: std::path::PathBuf,
+    b_dir: std::path::PathBuf,
+    old_tip: Block,
+    top: Block,
+}
+
+fn standoff(k: u64, guard: u64, base: u16) -> (Standoff, tempfile::TempDir) {
+    let (keys, g) = devnet();
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let branches = fork_branches(&keys, &g, root.path(), k);
+    let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
+    seed_node(&a_dir, &g, &[&branches.prefix, &branches.repair]);
+    seed_node(&b_dir, &g, &[&branches.prefix, &branches.old]);
+    let a = start_peer(&a_dir, &g, (base + 1, base), None, None, None);
+    wait_height(&client, a.rpc, FORK_PREFIX + k + 1, 60);
+    let b =
+        start_peer_guarded(&b_dir, &g, (base + 11, base + 10), Some(peer_multiaddr(&a_dir, base)), None, None, guard);
+    wait_peers(&client, b.rpc, 30);
+    let (old_tip, top) = (branches.old.last().unwrap().clone(), branches.repair.last().unwrap().clone());
+    (Standoff { client, _a: a, b, a_dir, b_dir, old_tip, top }, root)
+}
+
+/// Lets `ticks` sync ticks go by and returns what A was asked in that time: (headers, blocks, by hash, status).
+fn requests_during(s: &Standoff, ticks: u64) -> (u64, u64, u64, u64) {
+    let count = |kind: &str| crate::service::hooks::served(&s.a_dir, kind);
+    let before = (count("headers"), count("blocks"), count("by_hash"), count("status"));
+    std::thread::sleep(std::time::Duration::from_secs(ticks) + std::time::Duration::from_millis(500));
+    (count("headers") - before.0, count("blocks") - before.1, count("by_hash") - before.2, count("status") - before.3)
+}
+
+/// A fork deeper than the guard of B (45 blocks against a guard of 30): B looks back as far as its guard allows (16, then 30 blocks), finds no
+/// link, and stops. A is asked a handful of header requests once, then only for its status at every tick: no request loop, and B stays on its branch.
+#[test]
+fn e2e_a_fork_beyond_the_guard_is_not_followed_and_does_not_loop() {
+    let t0 = Instant::now();
+    let (s, _root) = standoff(45, 30, 41_000);
+    // Time for the first attempt: the status on connection, then the header requests.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let first = crate::service::hooks::served(&s.a_dir, "headers");
+    assert!((1..=4).contains(&first), "one search for the fork point: {first} header requests");
+    let (headers, blocks, by_hash, statuses) = requests_during(&s, 8);
+    assert_eq!(
+        (headers, blocks, by_hash),
+        (0, 0, 0),
+        "no further sync request while the peer and our tip are unchanged"
+    );
+    assert!(statuses >= 6, "the node keeps asking the status of its peer at every tick ({statuses})");
+    wait_tip(&s.client, "B stays on its branch", s.b.rpc, &s.old_tip, 1);
+    eprintln!(
+        "E/beyond the guard: {first} header requests, then {statuses} status requests and nothing else in 8 ticks, {:.1} s",
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+/// A fork one block deeper than the guard of B can be reached: B fetches the branch, the chain refuses the reorganisation (it waits for the
+/// operator, §6.9) and B does not ask again at every tick.
+#[test]
+fn e2e_a_fork_deeper_than_the_guard_waits_for_the_operator_and_does_not_loop() {
+    let t0 = Instant::now();
+    let (s, _root) = standoff(31, 30, 41_100);
+    let token = std::fs::read_to_string(s.b_dir.join("admin-token")).unwrap();
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    let pending = loop {
+        let pending =
+            s.client.block_on(call_as(s.b.rpc, Some(token.trim()), "admin_pending_reorg", json!({}))).unwrap();
+        if !pending.is_null() {
+            break pending;
+        }
+        assert!(Instant::now() < deadline, "B never refused the deep reorganisation");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(pending["depth"], 31, "{pending}");
+    wait_tip(&s.client, "B stays on its branch", s.b.rpc, &s.old_tip, 1);
+    let served = |kind: &str| crate::service::hooks::served(&s.a_dir, kind);
+    let first = (served("headers"), served("by_hash"));
+    let (headers, blocks, by_hash, statuses) = requests_during(&s, 8);
+    assert_eq!((headers, blocks, by_hash), (0, 0, 0), "the refused branch is not fetched again ({first:?} before)");
+    assert!(statuses >= 6);
+    wait_tip(&s.client, "B still on its branch", s.b.rpc, &s.old_tip, 1);
+    // The operator confirms: B switches to the branch of A.
+    let confirmed = s
+        .client
+        .block_on(call_as(s.b.rpc, Some(token.trim()), "admin_confirm_reorg", json!({ "tip": pending["tip"] })))
+        .unwrap();
+    assert_eq!(confirmed["status"], "reorganised");
+    wait_tip(&s.client, "after the operator", s.b.rpc, &s.top, 20);
+    eprintln!(
+        "E/refused by the guard: {first:?} requests, nothing more in 8 ticks, {:.1} s",
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+/// A peer that is lighter than B is never followed and never asked for blocks: B asks its status at every tick and nothing else.
+#[test]
+fn e2e_a_lighter_peer_costs_one_status_per_tick() {
+    let t0 = Instant::now();
+    let (keys, g) = devnet();
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let branches = fork_branches(&keys, &g, root.path(), 3);
+    let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
+    // A (lighter: the 3 blocks of the old branch) and B (heavier: 4 blocks). B must never ask A for headers or blocks; A follows B.
+    seed_node(&a_dir, &g, &[&branches.prefix, &branches.old]);
+    seed_node(&b_dir, &g, &[&branches.prefix, &branches.repair]);
+    let base = 41_200;
+    let b = start_peer(&b_dir, &g, (base + 11, base + 10), None, None, None);
+    wait_height(&client, b.rpc, FORK_PREFIX + 4, 60);
+    let a = start_peer(&a_dir, &g, (base + 1, base), Some(peer_multiaddr(&b_dir, base + 10)), None, None);
+    wait_peers(&client, a.rpc, 30);
+    wait_tip(&client, "the lighter node follows", a.rpc, branches.repair.last().unwrap(), 30);
+    // Everything B was asked is what A asked it while it caught up; nothing B asks A's way for headers or blocks, and it stays quiet afterwards.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let asked = |kind: &str| crate::service::hooks::served(&a_dir, kind);
+    assert_eq!(
+        (asked("headers"), asked("blocks"), asked("by_hash")),
+        (0, 0, 0),
+        "B never asked the lighter node for blocks"
+    );
+    let b_before = (crate::service::hooks::served(&b_dir, "headers"), crate::service::hooks::served(&b_dir, "by_hash"));
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let b_after = (crate::service::hooks::served(&b_dir, "headers"), crate::service::hooks::served(&b_dir, "by_hash"));
+    assert_eq!(b_before, b_after, "once A has caught up nobody asks anybody for blocks");
+    drop((a, b));
+    eprintln!(
+        "E/lighter peer: no block request from B to A, nothing after the catch-up, {:.1} s",
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+// ---- (W3, work) the weight of a branch is its cumulative work, not its number of blocks ----------------------------------------------------
+//
+// Fork choice compares cumulative work (§6.9), and with a difficulty that moves (ASERT) a branch of fewer blocks can weigh more than a longer one.
+// The status a node sends carries the cumulative work of its tip (sync protocol 2), and a node follows a peer whose work is greater than its own,
+// whatever the heights. These tests start the devnet genesis at 18 bits, well above its 12-bit floor, so that the timestamps of a branch change
+// its work: blocks stamped a few seconds apart (early against the 120 s schedule) raise the difficulty of the next ones, blocks stamped two hours
+// late lower it (half-life 3,600 s on the devnet).
+
+/// Blocks both nodes share before the fork, on the 120 s schedule (the difficulty stays at its starting value).
+const WORK_PREFIX: u64 = 20;
+
+/// The devnet genesis with an initial difficulty of 18 bits (as the `mainnet-rules` corpus of `spec-vectors`).
+fn devnet_above_floor() -> (DevnetKeys, Genesis) {
+    let keys = DevnetKeys::derive().unwrap();
+    let mut config = keys.genesis_config().unwrap();
+    config.initial_difficulty_bits = 18 * 65_536;
+    let g = genesis::build(&config).unwrap();
+    (keys, g)
+}
+
+/// Timestamp of the last block of the shared prefix.
+fn fork_time() -> u64 {
+    ts(WORK_PREFIX, 0)
+}
+
+/// `n` blocks stamped one second apart from the fork: early against the schedule, so each block raises the difficulty of the next.
+fn early_stamps(n: u64) -> Vec<u64> {
+    (1..=n).map(|i| fork_time() + i).collect()
+}
+
+/// `n` blocks the first of which is two hours late, then on the 120 s schedule: the difficulty of the blocks after the first one is lower.
+fn late_stamps(n: u64) -> Vec<u64> {
+    (1..=n).map(|i| fork_time() + 7_200 + 120 * i).collect()
+}
+
+/// `n` blocks exactly on the 120 s schedule: whoever mines them, the work is the same.
+fn on_time_stamps(n: u64) -> Vec<u64> {
+    (1..=n).map(|i| fork_time() + 120 * i).collect()
+}
+
+/// The shared prefix, mined once.
+fn work_prefix(keys: &DevnetKeys, g: &Genesis, root: &Path) -> Vec<Block> {
+    let dir = root.join("builder-prefix");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut chain = open_at(&dir, Some(g));
+    extend_branch(&mut chain, keys, WORK_PREFIX, 0, 0)
+}
+
+/// A branch from the end of `prefix`, mined by miner `who` at `stamps`, and the cumulative work of its tip.
+fn work_branch(
+    keys: &DevnetKeys,
+    g: &Genesis,
+    root: &Path,
+    name: &str,
+    prefix: &[Block],
+    who: usize,
+    stamps: &[u64],
+) -> (Vec<Block>, ruint::aliases::U256) {
+    let dir = root.join(format!("builder-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut chain = open_at(&dir, Some(g));
+    for block in prefix {
+        assert!(matches!(chain.submit(block.clone(), CLOCK).unwrap(), Accepted::Extended { .. }));
+    }
+    let blocks = stamps.iter().map(|t| extend(&mut chain, keys, miner(keys, who), *t)).collect();
+    (blocks, chain.tip_work())
+}
+
+/// How many requests of each sync kind a node was asked: (headers, blocks, by hash).
+fn block_requests(dir: &Path) -> (u64, u64, u64) {
+    let count = |kind: &str| crate::service::hooks::served(dir, kind);
+    (count("headers"), count("blocks"), count("by_hash"))
+}
+
+/// How the two chains of a work test are laid out and how they meet.
+#[derive(Clone, Copy, Debug)]
+enum Meet {
+    /// A holds its branch and B restarts on its own, lighter one: they meet on connection.
+    OnConnect,
+    /// A and B are connected on the shared prefix, B hears no gossiped block; each gets its branch by `submit_block`. B finds out from the
+    /// periodic status of A alone.
+    DeafAndPeriodic,
+}
+
+/// Two nodes at the SAME height (`k` blocks after the prefix) where A's branch has more work than B's: B must adopt A's branch with no
+/// block submitted to B after the connection and no new gossip.
+fn adopt_a_branch_of_more_work_at_the_same_height(meet: Meet, k: u64, base: u16) {
+    let t0 = Instant::now();
+    let (keys, g) = devnet_above_floor();
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let prefix = work_prefix(&keys, &g, root.path());
+    let (heavy, heavy_work) = work_branch(&keys, &g, root.path(), "heavy", &prefix, 1, &early_stamps(k));
+    let (light, light_work) = work_branch(&keys, &g, root.path(), "light", &prefix, 2, &late_stamps(k));
+    assert_eq!(heavy.len(), light.len(), "the same height");
+    assert!(heavy_work > light_work, "A's branch has more work than B's at the same height");
+    let (top, light_top) = (heavy.last().unwrap(), light.last().unwrap());
+    assert_ne!(top.header.hash().unwrap(), light_top.header.hash().unwrap());
+    eprintln!("W/{meet:?} k={k}: branches built in {:.1} s", t0.elapsed().as_secs_f64());
+    let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
+    let (a_ports, b_ports) = ((base + 1, base), (base + 11, base + 10));
+
+    let (a, b) = match meet {
+        Meet::OnConnect => {
+            seed_node(&a_dir, &g, &[&prefix, &heavy]);
+            seed_node(&b_dir, &g, &[&prefix, &light]);
+            let a = start_peer(&a_dir, &g, a_ports, None, None, None);
+            wait_height(&client, a.rpc, WORK_PREFIX + k, 60);
+            let b = start_peer(&b_dir, &g, b_ports, Some(peer_multiaddr(&a_dir, base)), None, None);
+            wait_height(&client, b.rpc, WORK_PREFIX + k, 60);
+            (a, b)
+        }
+        Meet::DeafAndPeriodic => {
+            seed_node(&a_dir, &g, &[&prefix]);
+            seed_node(&b_dir, &g, &[&prefix]);
+            let a = start_peer(&a_dir, &g, a_ports, None, None, None);
+            wait_height(&client, a.rpc, WORK_PREFIX, 60);
+            let b = start_peer(&b_dir, &g, b_ports, Some(peer_multiaddr(&a_dir, base)), None, None);
+            wait_peers(&client, a.rpc, 30);
+            wait_peers(&client, b.rpc, 30);
+            crate::service::hooks::lose_block_gossip(&b_dir, true);
+            // B builds its own (lighter) branch; A first hears of it and follows, then receives its own heavier branch and reorganises.
+            for block in &light {
+                rpc_submit(&client, b.rpc, block);
+            }
+            wait_tip(&client, "A follows the first blocks", a.rpc, light_top, 30);
+            for block in &heavy {
+                rpc_submit(&client, a.rpc, block);
+            }
+            wait_tip(&client, "A is on its heavy branch", a.rpc, top, 30);
+            assert_eq!(network_info(&client, b.rpc)["tip"], hash_hex(light_top).as_str(), "B has not moved");
+            (a, b)
+        }
+    };
+    // From here nobody submits or gossips anything: B has the status of A and nothing else.
+    wait_tip(&client, &format!("{meet:?} k={k}"), b.rpc, top, 60);
+    wait_tip(&client, "A keeps its branch", a.rpc, top, 5);
+    same_view(&client, &format!("{meet:?} k={k}"), a.rpc, b.rpc, top.header.height, &[]);
+    assert_eq!(
+        header_at(&client, b.rpc, WORK_PREFIX + 1)["hash"],
+        hash_hex(&heavy[0]),
+        "B is on A's branch from the fork"
+    );
+    eprintln!(
+        "W/{meet:?} k={k}: B (work of its branch below A's, same height {}) ended on A's branch, same header and state root; whole test {:.1} s",
+        WORK_PREFIX + k,
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+fn e2e_node_adopts_the_branch_of_a_peer_at_the_same_height_with_more_work_on_connect() {
+    adopt_a_branch_of_more_work_at_the_same_height(Meet::OnConnect, 6, 41_300);
+}
+
+#[test]
+fn e2e_node_adopts_the_branch_of_a_peer_at_the_same_height_with_more_work_on_connect_two_block_fork() {
+    // The first block after a fork has the difficulty of its parent on both branches: the work differs from the second block on.
+    adopt_a_branch_of_more_work_at_the_same_height(Meet::OnConnect, 2, 41_400);
+}
+
+#[test]
+fn e2e_node_adopts_the_branch_of_a_peer_at_the_same_height_with_more_work_from_the_periodic_status() {
+    adopt_a_branch_of_more_work_at_the_same_height(Meet::DeafAndPeriodic, 6, 41_500);
+}
+
+/// B holds MORE blocks (6) than A (4), and A's branch has more work: B follows A and goes down to A's height. A, which sees B taller but lighter,
+/// never asks B for a block.
+#[test]
+fn e2e_node_follows_a_peer_with_fewer_blocks_and_more_work_and_ignores_a_taller_lighter_one() {
+    let t0 = Instant::now();
+    let (keys, g) = devnet_above_floor();
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let prefix = work_prefix(&keys, &g, root.path());
+    let (heavy, heavy_work) = work_branch(&keys, &g, root.path(), "heavy", &prefix, 1, &early_stamps(4));
+    let (light, light_work) = work_branch(&keys, &g, root.path(), "light", &prefix, 2, &late_stamps(6));
+    assert!(light.len() > heavy.len() && heavy_work > light_work, "B has more blocks, A has more work");
+    let (top, light_top) = (heavy.last().unwrap(), light.last().unwrap());
+    let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
+    seed_node(&a_dir, &g, &[&prefix, &heavy]);
+    seed_node(&b_dir, &g, &[&prefix, &light]);
+    let base = 41_600;
+    let a = start_peer(&a_dir, &g, (base + 1, base), None, None, None);
+    wait_height(&client, a.rpc, WORK_PREFIX + 4, 60);
+    let b = start_peer(&b_dir, &g, (base + 11, base + 10), Some(peer_multiaddr(&a_dir, base)), None, None);
+    wait_height(&client, b.rpc, WORK_PREFIX + 4, 60);
+    wait_tip(&client, "B goes to the branch of A", b.rpc, top, 60);
+    assert_eq!(network_info(&client, b.rpc)["height"], WORK_PREFIX + 4);
+    wait_tip(&client, "A keeps its branch", a.rpc, top, 5);
+    // A never asked B for headers or blocks: B was taller but lighter.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(
+        block_requests(&b_dir),
+        (0, 0, 0),
+        "A never fetched the taller, lighter branch of B ({:?})",
+        hash_hex(light_top)
+    );
+    eprintln!(
+        "W/fewer blocks, more work: B (6 blocks) moved to the 4 blocks of A; A asked B for no block; {:.1} s",
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+/// Two branches of the same height and EXACTLY the same work (same timestamps, other miners): nobody switches, nobody fetches anything, and
+/// the only traffic is one status request per peer per tick.
+#[test]
+fn e2e_a_peer_with_equal_work_causes_no_switch_and_no_request_loop() {
+    let t0 = Instant::now();
+    let (keys, g) = devnet_above_floor();
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let prefix = work_prefix(&keys, &g, root.path());
+    let (one, work_one) = work_branch(&keys, &g, root.path(), "one", &prefix, 1, &on_time_stamps(4));
+    let (two, work_two) = work_branch(&keys, &g, root.path(), "two", &prefix, 2, &on_time_stamps(4));
+    assert_eq!(work_one, work_two, "equal work");
+    let (a_top, b_top) = (one.last().unwrap(), two.last().unwrap());
+    assert_ne!(a_top.header.hash().unwrap(), b_top.header.hash().unwrap(), "two different branches");
+    let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
+    seed_node(&a_dir, &g, &[&prefix, &one]);
+    seed_node(&b_dir, &g, &[&prefix, &two]);
+    let base = 41_700;
+    let a = start_peer(&a_dir, &g, (base + 1, base), None, None, None);
+    wait_height(&client, a.rpc, WORK_PREFIX + 4, 60);
+    let b = start_peer(&b_dir, &g, (base + 11, base + 10), Some(peer_multiaddr(&a_dir, base)), None, None);
+    wait_peers(&client, a.rpc, 30);
+    wait_peers(&client, b.rpc, 30);
+    let before = (crate::service::hooks::served(&a_dir, "status"), crate::service::hooks::served(&b_dir, "status"));
+    std::thread::sleep(std::time::Duration::from_secs(8) + std::time::Duration::from_millis(500));
+    let statuses = (
+        crate::service::hooks::served(&a_dir, "status") - before.0,
+        crate::service::hooks::served(&b_dir, "status") - before.1,
+    );
+    assert_eq!(
+        (block_requests(&a_dir), block_requests(&b_dir)),
+        ((0, 0, 0), (0, 0, 0)),
+        "nobody asked for a header or a block"
+    );
+    assert!(
+        statuses.0 >= 6 && statuses.1 >= 6,
+        "each node keeps asking the status of its peer at every tick ({statuses:?})"
+    );
+    wait_tip(&client, "A stays", a.rpc, a_top, 1);
+    wait_tip(&client, "B stays", b.rpc, b_top, 1);
+    eprintln!(
+        "W/equal work: no switch, no block request, {statuses:?} statuses in 8 ticks; {:.1} s",
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+/// A peer at our height with more work, on a fork deeper than the guard of B (6 blocks against a guard of 3): B looks for the fork point as far
+/// as its guard allows, finds none, and stops. It then asks only for the status at every tick: the same (peer tip, our tip) pair is not tried twice.
+#[test]
+fn e2e_a_same_height_peer_with_more_work_beyond_the_guard_is_not_followed_and_does_not_loop() {
+    let t0 = Instant::now();
+    let (keys, g) = devnet_above_floor();
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let prefix = work_prefix(&keys, &g, root.path());
+    let (heavy, heavy_work) = work_branch(&keys, &g, root.path(), "heavy", &prefix, 1, &early_stamps(6));
+    let (light, light_work) = work_branch(&keys, &g, root.path(), "light", &prefix, 2, &late_stamps(6));
+    assert!(heavy_work > light_work);
+    let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
+    seed_node(&a_dir, &g, &[&prefix, &heavy]);
+    seed_node(&b_dir, &g, &[&prefix, &light]);
+    let base = 41_800;
+    let a = start_peer(&a_dir, &g, (base + 1, base), None, None, None);
+    wait_height(&client, a.rpc, WORK_PREFIX + 6, 60);
+    let b = start_peer_guarded(&b_dir, &g, (base + 11, base + 10), Some(peer_multiaddr(&a_dir, base)), None, None, 3);
+    wait_peers(&client, b.rpc, 30);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let first = crate::service::hooks::served(&a_dir, "headers");
+    assert!((1..=6).contains(&first), "one search for the fork point: {first} header requests");
+    let before = block_requests(&a_dir);
+    std::thread::sleep(std::time::Duration::from_secs(8) + std::time::Duration::from_millis(500));
+    assert_eq!(block_requests(&a_dir), before, "no further sync request while the peer and our tip are unchanged");
+    wait_tip(&client, "B stays on its branch", b.rpc, light.last().unwrap(), 1);
+    eprintln!(
+        "W/beyond the guard: {first} header requests, nothing more in 8 ticks; {:.1} s",
+        t0.elapsed().as_secs_f64()
     );
 }

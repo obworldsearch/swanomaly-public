@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState } from "react";
 import { View } from "react-native";
 
 import { t } from "@swanomaly/i18n";
-import { ago, hashrate, short, swnm } from "@swanomaly/ui";
+import { FAMILY_NAMES, ago, hashrate, short, swnm } from "@swanomaly/ui";
 
 import { api } from "./api.ts";
 import { usePoll } from "./chain.tsx";
@@ -13,6 +13,8 @@ import { Rise, WaxChip } from "./motion.tsx";
 import { confirmWithBiometrics } from "./platform.ts";
 import { Scanner } from "./Scanner.tsx";
 import { Seals } from "./Seals.tsx";
+import { LAUNCH_TABLES, tableGroup, tableLabel, tableName } from "./tables.ts";
+import { usePalette } from "./theme.ts";
 import { Alert, Body, Button, Card, Field, H1, Segmented } from "./ui.tsx";
 
 export type { Ctx } from "./ctx.ts";
@@ -42,7 +44,7 @@ export function Rigs({ ctx }: { ctx: Ctx }) {
   };
   return (
     <Rise>
-      <H1>Rigs</H1>
+      <H1 lead="A rig mines a block by running a scientific simulation. The same block also trains the small AI model of its table, and every node recomputes it.">Rigs</H1>
       {ctx.rigs.map((r) => (
         <Card key={r.mailbox} title={r.name}>
           <WaxChip tone={r.state === "online" ? (r.stats?.status === "stopped" ? "warn" : "live") : r.state === "refused" ? "bad" : "neutral"} label={r.state} />
@@ -100,7 +102,7 @@ export function Explorer({ ctx }: { ctx: Ctx }) {
     try {
       if (/^\d+$/.test(t) || /^[0-9a-f]{64}$/.test(t)) {
         const b = await a.block(t);
-        setFound(`Block ${b.block.height.toLocaleString("en-US")} · table ${b.block.table_id} · ${b.transactions.length} transactions · miner ${short(b.block.miner, 8)}`);
+        setFound(`Block ${b.block.height.toLocaleString("en-US")} · ${tableName(b.block.table_id)} · ${b.transactions.length} transactions · miner ${short(b.block.miner, 8)}`);
       } else {
         const acc = await a.account(t);
         setFound(`${short(acc.address, 10)} · ${swnm(acc.balance)}`);
@@ -112,6 +114,7 @@ export function Explorer({ ctx }: { ctx: Ctx }) {
   return (
     <Rise>
       <H1>Explorer</H1>
+      <LaunchTables />
       <Card title="Look up">
         <Field label="Height, block hash or address" value={q} onChangeText={setQ} />
         <Button label="Look up" disabled={!q.trim()} onPress={() => void lookup()} />
@@ -122,7 +125,7 @@ export function Explorer({ ctx }: { ctx: Ctx }) {
         {(data ?? []).map((b) => (
           <View key={b.hash} style={{ flexDirection: "row", justifyContent: "space-between" }}>
             <Body>{b.height.toLocaleString("en-US")}</Body>
-            <Body muted>table {b.table_id}</Body>
+            <Body muted>{tableName(b.table_id)}</Body>
             <Body muted>{ago(b.timestamp)}</Body>
           </View>
         ))}
@@ -140,5 +143,33 @@ export function Explore({ ctx }: { ctx: Ctx }) {
       <Segmented<"chain" | "seals"> label="Explore" value={part} onChange={setPart} options={[{ value: "chain", label: "Chain" }, { value: "seals", label: "Seals" }]} />
       {part === "chain" ? <Explorer ctx={ctx} /> : <Seals ctx={ctx} />}
     </View>
+  );
+}
+
+/** The seven launch tables of the mainnet and what the AI score of each one means, in the words of the project. */
+export function LaunchTables() {
+  const p = usePalette();
+  return (
+    <Card title="Seven launch tables">
+      <Body muted>Every block is mined by running one of these simulations, and each table has the same weight: one seventh.</Body>
+      <View style={{ gap: 0 }}>
+        {LAUNCH_TABLES.map((id, i) => {
+          const label = tableLabel(id) ?? String(id);
+          const group = tableGroup(id);
+          const color = group ? p[`family-${group}`] : p["text-secondary"];
+          return (
+            <View key={id} testID={`launch-table-${id}`} accessible accessibilityLabel={`${label}, ${FAMILY_NAMES[label.slice(0, 3)] ?? ""}, one seventh of the weight`} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, borderBottomWidth: i === LAUNCH_TABLES.length - 1 ? 0 : 1, borderBottomColor: p.hairline }}>
+              <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: color }} />
+              <Body strong>{label}</Body>
+              <View style={{ flex: 1 }}>
+                <Body muted small>{FAMILY_NAMES[label.slice(0, 3)] ?? ""}</Body>
+              </View>
+              <Body muted small>1/7</Body>
+            </View>
+          );
+        })}
+      </View>
+      <Body muted small>Each block also trains the small AI model of its table. Every 720 blocks a model is scored on simulation runs it never trained on, against a constant guess. The score is a measurement only: it changes nothing that is accepted or paid.</Body>
+    </Card>
   );
 }

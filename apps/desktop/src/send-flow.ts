@@ -16,7 +16,7 @@ export function stepNumber(step: SendStep): number {
   return SEND_STEPS.findIndex((s) => s.id === step) + 1;
 }
 
-export const MEMO_MAX_BYTES = 128;
+export const MEMO_MAX_BYTES = 64;
 
 export interface Draft {
   to: string;

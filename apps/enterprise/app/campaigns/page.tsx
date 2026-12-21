@@ -13,15 +13,14 @@ export const dynamic = "force-dynamic";
 
 type Campaign = { id: string; table: string; duration_blocks: number; budget: number; state: string; estimate: { expected_extra_draws: number } | null };
 
-export default async function CampaignsPage({ searchParams }: { searchParams: Promise<{ done?: string; error?: string }> }) {
-  const q = await searchParams;
+export default async function CampaignsPage() {
   const list = await get<Campaign[]>("/v1/campaigns");
   return (
     <>
       <Title intro="Sponsor a public table for a period. After you sign the order and the payment is confirmed, the Swanomaly treasury funds the campaign on-chain; results reach you after the review pipeline and safety clearance.">
         Campaigns
       </Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       {list.ok ? (
         <Section title="Your campaigns">
           <Ledger

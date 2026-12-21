@@ -65,6 +65,7 @@ impl RateLimiter {
 
     /// Takes `count` tokens for `ip`, all or none, for a request that costs more than one.
     pub fn allow_many(&self, ip: IpAddr, count: u32, now: Instant) -> bool {
+        let ip = crate::connections::client_group(ip);
         let cap = u64::from(self.burst) * 1_000;
         let Ok(mut buckets) = self.buckets.lock() else { return false };
         if buckets.len() > 100_000 {
@@ -88,6 +89,7 @@ struct AppState {
     backend: Arc<dyn Backend>,
     limiter: RateLimiter,
     admin_token: Option<String>,
+    max_message: usize,
 }
 
 /// Constant-time comparison of the `Authorization: Bearer` header with the admin token.
@@ -134,7 +136,9 @@ async fn ws_handler(
     if !state.limiter.allow(peer.ip(), Instant::now()) {
         return limited();
     }
-    ws.on_upgrade(move |socket| ws_session(socket, state, peer.ip()))
+    // A message is capped like an HTTP body: the library default is 64 MiB, which a JSON array decodes to gigabytes of values (review 2026-12-19, H5).
+    let max = state.max_message;
+    ws.max_message_size(max).max_frame_size(max).on_upgrade(move |socket| ws_session(socket, state, peer.ip()))
 }
 
 async fn ws_session(socket: WebSocket, state: Arc<AppState>, ip: IpAddr) {
@@ -180,6 +184,7 @@ pub fn router(backend: Arc<dyn Backend>, config: &RpcConfig) -> Router {
         backend,
         limiter: RateLimiter::new(config.burst, config.per_second),
         admin_token: config.admin_token.clone(),
+        max_message: config.max_body,
     });
     Router::new()
         .route("/", post(http_handler))

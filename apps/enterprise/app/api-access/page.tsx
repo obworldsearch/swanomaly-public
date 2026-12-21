@@ -14,15 +14,14 @@ const SCOPES = ["studies:read", "studies:write", "reports:read", "reports:write"
 
 type Client = { client_id: string; name: string; scopes: string[]; created: number; revoked: boolean };
 
-export default async function ApiPage({ searchParams }: { searchParams: Promise<{ done?: string; error?: string }> }) {
-  const q = await searchParams;
+export default async function ApiPage() {
   const [clients, usage] = await Promise.all([get<Client[]>("/v1/api-clients"), get<{ usage: { month: string; meters: Record<string, number> }; quotas: Record<string, number> }>("/v1/usage")]);
   return (
     <>
       <Title intro="OAuth 2.0 client credentials: POST /oauth/token with grant_type=client_credentials, your client id and secret. Access tokens last one hour. The reference is at /v1/openapi.json on the API.">
         API
       </Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       {clients.ok ? (
         <Section title="Clients">
           <Ledger

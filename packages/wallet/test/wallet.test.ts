@@ -125,3 +125,12 @@ test("the vault round-trips and refuses a wrong password", async () => {
   const tampered = { ...record, source: { ...record.source, t: 2 } };
   await assert.rejects(unlock(tampered, "correct horse battery"), /wrong password/);
 });
+
+test("a memo holds at most 64 bytes, the limit the node enforces (spec §6.13, MEMO_MAX in the consensus parameters)", async () => {
+  const { MEMO_MAX, encodeTransfer } = await import("../src/index.ts");
+  const zero = new Uint8Array(21);
+  const draft = { chainId: 3, sender: zero, nonce: 0n, fee: 0n, to: zero, amount: 1n };
+  assert.equal(MEMO_MAX, 64);
+  assert.doesNotThrow(() => encodeTransfer({ ...draft, memo: new Uint8Array(64) }));
+  assert.throws(() => encodeTransfer({ ...draft, memo: new Uint8Array(65) }), /at most 64 bytes/);
+});

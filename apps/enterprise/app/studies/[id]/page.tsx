@@ -1,5 +1,6 @@
 // A study (§17.5): status timeline, reviewers' notes, client-side encrypted upload, results
 // workspace (exceedance, rare-event estimates, return levels, most severe events).
+import { segment } from "@/lib/path";
 import type { Metadata } from "next";
 
 import { createDataset, createReport, withdrawStudy } from "@/app/actions";
@@ -33,19 +34,18 @@ type Result = {
 
 type Statement = { pcc: string; expires: number; key: { epoch: number } };
 
-export default async function StudyPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ done?: string; error?: string }> }) {
+export default async function StudyPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const q = await searchParams;
-  const s = await get<Study>(`/v1/studies/${encodeURIComponent(id)}`);
+  const s = await get<Study>(`/v1/studies/${segment(id)}`);
   if (!s.ok) return <Problem status={s.status} detail={s.detail} />;
   const study = s.data;
   const reached = new Set(study.timeline.map(([state]) => state));
-  const result = study.has_result ? await get<Result>(`/v1/studies/${encodeURIComponent(id)}/results`) : null;
+  const result = study.has_result ? await get<Result>(`/v1/studies/${segment(id)}/results`) : null;
   const statement = study.state === "intake" ? await get<Statement>("/v1/pcc/statement") : null;
   return (
     <>
       <Title intro={`Template ${study.model}. Status: ${stateName(study.state)}.`}>{study.title}</Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       <ol className="timeline mb-24" aria-label="Status timeline">
         {STUDY_STEPS.map(([k, label]) => (
           <li key={k} data-done={reached.has(k) ? "true" : "false"}>

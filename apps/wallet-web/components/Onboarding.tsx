@@ -1,14 +1,14 @@
 "use client";
 // Create or restore a wallet (§17.2, §17.3): the recovery phrase with its safety copy, a check of three words, then how the
 // phrase is encrypted in this browser (a passkey, or a password).
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 
 import { Banner, Button, Checkbox, Icon, Input, type IconName } from "@swanomaly/ui/components";
-import { CHAIN_ID, type Network, type VaultRecord, isRecoveryPhrase, lockWithPasskey, lockWithPassword, newPrfSalt, newRecoveryPhrase } from "@swanomaly/wallet";
+import { type Network, type VaultRecord, isRecoveryPhrase, lockWithPasskey, lockWithPassword, newPrfSalt, newRecoveryPhrase } from "@swanomaly/wallet";
 
+import { addressPrefix, networkLabel, passwordStrength } from "../lib/network.ts";
 import { createPasskey, passkeysAvailable } from "../lib/passkey.ts";
 import { Card, Stepper, Words } from "./bits.tsx";
-import { HybridSentence } from "./Hybrid.tsx";
 
 type Step = { kind: "start" } | { kind: "write"; phrase: string } | { kind: "check"; phrase: string } | { kind: "import" } | { kind: "protect"; phrase: string; origin: "create" | "import" };
 
@@ -21,14 +21,17 @@ export function Onboarding({ network, onDone, onIntro }: { network: Network; onD
 
   if (step.kind === "start") {
     return (
-      <Card className="w-narrow">
-        <h2 className="w-card__title">Set up your wallet</h2>
+      <Card className="w-welcome">
+        <div className="w-welcome__head">
+          <h2 className="w-card__title">Set up your wallet</h2>
+          <p className="w-muted">About three minutes. Have a pen and paper ready: you will write down 24 words.</p>
+        </div>
         <ul className="w-points">
           <Point icon="lock" title="Your keys stay on this device">Nobody, Swanomaly included, can see them or recover them for you.</Point>
           <Point icon="shield-check" title="One recovery phrase is the only backup">24 words, written on paper. With them you can restore this wallet anywhere.</Point>
+          <Point icon="layers" title="Two keys on every payment">Your primary address is a hybrid address, starting with {addressPrefix(network)}: Ed25519 and the quantum-resistant ML-DSA-65 both sign.</Point>
           <Point icon="wallet" title="Made for everyday amounts">Keep savings in the desktop or mobile wallet.</Point>
         </ul>
-        <HybridSentence chainId={CHAIN_ID[network]} />
         <div className="w-actions w-actions--stack">
           <Button variant="primary" size="lg" fullWidth onClick={() => setStep({ kind: "write", phrase: newRecoveryPhrase() })}>
             Create a new wallet
@@ -37,7 +40,7 @@ export function Onboarding({ network, onDone, onIntro }: { network: Network; onD
             Import a recovery phrase
           </Button>
         </div>
-        <p className="w-muted w-center">Network: {network}</p>
+        <p className="w-muted w-center">Network: {networkLabel(network)}</p>
       </Card>
     );
   }
@@ -47,7 +50,7 @@ export function Onboarding({ network, onDone, onIntro }: { network: Network; onD
   return <Protect phrase={step.phrase} origin={step.origin} onBack={() => setStep(step.origin === "create" ? { kind: "check", phrase: step.phrase } : { kind: "import" })} onDone={onDone} />;
 }
 
-function Point({ icon, title, children }: { icon: IconName; title: string; children: string }) {
+function Point({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {
   return (
     <li>
       <span className="w-points__icon" aria-hidden="true">
@@ -68,12 +71,13 @@ function WritePhrase({ phrase, onBack, onNext }: { phrase: string; onBack: () =>
     <div className="w-flow">
       <Stepper steps={CREATE_STEPS} current={0} label="Wallet setup" />
       <Card>
+        <p className="w-eyebrow">Step 1 of 3</p>
         <h2 className="w-card__title">Write down your recovery phrase</h2>
         <Banner tone="warning" title="Anyone who has these words controls your funds">
           Swanomaly cannot recover them if you lose them, and will never ask you for them.
         </Banner>
         <ul className="w-list">
-          <li>Write the 24 words on paper, in this order, and keep the paper somewhere safe.</li>
+          <li>Write the 24 words on paper, in this order. Make two copies and keep them in two different safe places.</li>
           <li>Do not take a screenshot, copy them into a notes app, or store them online.</li>
           <li>Never type them into a website or tell them to anyone, even someone who says they work for Swanomaly.</li>
         </ul>
@@ -117,8 +121,9 @@ function CheckPhrase({ phrase, onBack, onNext }: { phrase: string; onBack: () =>
     <div className="w-flow">
       <Stepper steps={CREATE_STEPS} current={1} label="Wallet setup" />
       <Card>
+        <p className="w-eyebrow">Step 2 of 3</p>
         <h2 className="w-card__title">Check your recovery phrase</h2>
-        <p className="w-muted">Type the words you wrote down. This proves the paper is right before the wallet depends on it.</p>
+        <p className="w-muted">Type the words you wrote down. This proves the paper is right before the wallet depends on it. If a word is wrong, go back and read your paper again.</p>
         <form
           className="w-form"
           onSubmit={(e) => {
@@ -256,6 +261,7 @@ function Protect({ phrase, origin, onBack, onDone }: { phrase: string; origin: "
     <div className="w-flow">
       <Stepper steps={steps} current={steps.length - 1} label="Wallet setup" />
       <Card>
+        <p className="w-eyebrow">{origin === "create" ? "Step 3 of 3" : "Step 2 of 2"}</p>
         <h2 className="w-card__title">Choose how to unlock this wallet</h2>
         <p className="w-muted">The recovery phrase is encrypted in this browser before it is stored. Choose what opens it.</p>
         {canPasskey ? (
@@ -276,8 +282,9 @@ function Protect({ phrase, origin, onBack, onDone }: { phrase: string; origin: "
             void withPassword();
           }}
         >
-          <p className="w-setting__label">{canPasskey ? "Or a password" : "Password"}</p>
+          {canPasskey ? <p className="w-setting__label">Or a password</p> : null}
           <Input label="Password" type="password" autoComplete="new-password" value={password} onChange={(e) => { setPassword(e.target.value); setPasswordError(null); }} hint="At least 12 characters. It never leaves this browser, and nobody can reset it for you." />
+          <StrengthMeter password={password} />
           <Input label="Password again" type="password" autoComplete="new-password" value={confirm} onChange={(e) => { setConfirm(e.target.value); setPasswordError(null); }} error={passwordError ?? undefined} />
           {error ? <Banner tone="danger" title="Could not protect the wallet">{error}</Banner> : null}
           <div className="w-actions">
@@ -290,6 +297,22 @@ function Protect({ phrase, origin, onBack, onDone }: { phrase: string; origin: "
           </div>
         </form>
       </Card>
+    </div>
+  );
+}
+
+/** A three-segment meter and a sentence, by length only. It says what to do next, never that the password is "safe". */
+function StrengthMeter({ password }: { password: string }) {
+  const s = passwordStrength(password);
+  if (s.level === "empty") return null;
+  return (
+    <div className="w-meter" data-level={s.level} role="status">
+      <span className="w-meter__bars" aria-hidden="true">
+        {[1, 2, 3].map((n) => (
+          <span key={n} data-on={s.filled >= n || undefined} />
+        ))}
+      </span>
+      <span className="w-meter__label">{s.label}</span>
     </div>
   );
 }

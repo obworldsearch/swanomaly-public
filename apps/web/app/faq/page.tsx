@@ -1,5 +1,4 @@
-// FAQ (§17.2): answers drawn from the founder-approved public wording (an internal working paper and
-// public-wording-and-marketing-compliance.md). No price, no yield, no discovery claim, no comparison with other projects.
+// FAQ (§17.2): answers drawn from the founder-approved public wording. No price, no yield, no discovery claim, no comparison with other projects.
 import type { Metadata } from "next";
 import Link from "next/link";
 
@@ -42,6 +41,32 @@ const BASICS = [
     ),
   },
   {
+    q: "Does mining train an AI?",
+    a: (
+      <p>
+        Yes. Every block also trains the small model of its table, on real public data, and every node recomputes the step. Every 720 blocks each model is graded on records it never trained on, against a constant guess,
+        and the result is published whatever it is. The score changes no payout and no block, and we promise no result from it.{" "}
+        <Link href="/ai" className="underline">
+          The AI trained by the miners
+        </Link>
+        .
+      </p>
+    ),
+  },
+  {
+    q: "What is a hybrid address?",
+    a: (
+      <p>
+        An address that needs two signatures to spend: one classical (Ed25519) and one post-quantum (ML-DSA-65). It starts with swnm1 on the mainnet. If a future computer broke one of the two, the other would still
+        protect the coins. The keys are made and kept on your device, and a 24-word recovery phrase brings them back.{" "}
+        <Link href="/wallet" className="underline">
+          Wallets
+        </Link>
+        .
+      </p>
+    ),
+  },
+  {
     q: "Is this a forecast of real events?",
     a: <p>No. Results are simulation-based insight, not real-world forecasts. A rare scenario produced by a model is not a scientific finding, and none is claimed.</p>,
   },
@@ -50,8 +75,8 @@ const BASICS = [
     a: (
       <p>
         Yes, like everyone else: a winning attempt is public, and you can replay it with the table’s engine. Your app shows your shares, blocks and rewards.
-        Miners get their rewards and no right over any result, and a discovery is never announced by the protocol or by miners: the AI proposes and only the
-        founder confirms.
+        Miners get their rewards and no right over any result, and a discovery is never announced by the protocol, by miners or by a model score: only the
+        founder confirms one.
       </p>
     ),
   },
@@ -67,7 +92,7 @@ const BASICS = [
         </p>
         <p>
           A replay costs one simulator run. The specification estimates about 10 ms of one processor core on the slowest tables, a figure still to be
-          measured. The <Link href="/mine#cpu-gpu" className="underline">mining guide</Link> reports 357 and 411 attempts per second on a 24-thread processor for the two slowest tables, which is
+          measured. The <Link href="/mine#cpu-gpu" className="underline">mining guide</Link> reports 643 and 1,081 attempts per second on a 24-thread processor for the two slowest launch tables, which is
           tens of milliseconds per attempt per thread. A block with {MAX_PAID_SHARES} paid shares is about {MAX_PAID_SHARES + 1} runs. A public archive
           of winning attempts, served by the explorer, is planned.
         </p>
@@ -139,11 +164,11 @@ const COIN = [
       <>
         <p>
           Nothing is premined. The project receives a Development Fund of 10 % of every block reward, for life, earned block by block like any other reward.
-          It pays for servers, development of the software and the tables, security work and the people who do this work.
+          It pays for servers, development of the software and the tables, and security work.
         </p>
         <p>
-          80 % of it goes to a public operations account, spendable after the normal 24-hour maturity. 20 % vests linearly over 12 months (262,800 blocks).
-          Both accounts are labelled in the explorer so anyone can follow them. Like every reward, the fund halves every {n(ERA_LENGTH)} blocks.
+          80 % of it is paid to one fixed fund address, set in the genesis, after the normal 24-hour maturity. 20 % vests linearly over 12 months (262,800 blocks) in a locked account, and each unlocked part
+          moves to the same address by itself. The address is public and the explorer shows it like any other, so anyone can follow it. Like every reward, the fund halves every {n(ERA_LENGTH)} blocks.
         </p>
         <p>
           It is a visible cost to miners and we state it openly: of each {INITIAL_SUBSIDY_SWNM} SWNM block in era 0, {FUND.toFixed(2)} SWNM goes to the fund and{" "}
@@ -175,9 +200,9 @@ const COIN = [
     a: (
       <>
         <p>
-          It is set for the life of the network: {pct(DEV_FUND_BPS)} of every subsidy, fixed at genesis. Of each credit to the fund, 80 % is free on a
-          public operations account after the normal 720-block maturity, and 20 % vests over 262,800 blocks (12 months, rolling) and can only be spent
-          to sponsor tables.
+          It is set for the life of the network: {pct(DEV_FUND_BPS)} of every subsidy, fixed at genesis. The address that receives it is fixed in the genesis too. Of each credit to the fund, 80 % is
+          paid to that address after the normal 720-block maturity, and 20 % vests over 262,800 blocks (12 months, rolling) in a locked account that unlocks by itself, and can only be spent
+          to sponsor tables until then.
         </p>
         <p>
           Like every reward, it halves every {n(ERA_LENGTH)} blocks with the subsidy. The rate cannot be changed afterwards: a different rate would mean a new
@@ -258,8 +283,8 @@ const MINING = [
     q: "Which hardware works?",
     a: (
       <p>
-        Processors on every table, and NVIDIA graphics cards on the tables whose CUDA engines ship. Miners run on Windows (a native program, in test), Linux and
-        HiveOS. Run <code>swanomaly-miner benchmark --table 1011</code> to measure your machine. See the{" "}
+        Processors on every table. NVIDIA graphics cards too, in principle: all seven mainnet launch tables have a CUDA engine in their sources and a card is much faster on each of them, but the signed packages published so far carry the processor engine only, so today the miner uses the processor (with --gpu it warns and falls back). Once the packages carry the NVIDIA engines, mining will favour machines with a GPU. Miners run on Windows (a native program, in test), Linux and
+        HiveOS. Run <code>swanomaly-miner benchmark --table 1003</code> to measure your machine. See the{" "}
         <Link href="/mine" className="underline">
           mining guide
         </Link>
@@ -272,9 +297,10 @@ const MINING = [
     a: (
       <p>
         Yes, it is part of the protocol. For each block of a table that has a model, every node re-runs the same training step, in integer
-        arithmetic, on simulator runs derived from the parent block, and the block’s state root commits to the result. The model’s accuracy is
-        scored on held-out runs against a stated baseline and published in windows of 720 blocks: scoring starts at block 720, so no score exists
-        yet. We promise no result from it, and a model score is never a discovery.
+        arithmetic, on examples derived from the parent block, and the block’s state root commits to the result. On the seven mainnet launch tables the examples are records of a real
+        public data file fixed when the network starts (on the public testnet, simulator runs). The model’s accuracy is scored on held-out records against a stated baseline and published in
+        windows of 720 blocks: scoring starts at block 720, so no score exists yet. Small open models learn modest, verified patterns on real public data, scored on held-out data.
+        We promise no result from it, and a model score is never a discovery.
       </p>
     ),
   },
@@ -304,9 +330,8 @@ const TESTNET = [
     q: "When is the mainnet?",
     a: (
       <p>
-        We aim for about two weeks after the testnet opened, and only if the published conditions are met: every table signed, fourteen
-        consecutive days on target and zero consensus faults. It is a target, not a
-        promise. The date and hour will be announced in advance, and we give none before then. <Link href="/roadmap" className="underline">Roadmap</Link>.
+        There is no date. The mainnet starts only when the published conditions are met: every table signed, fourteen
+        consecutive days on target and zero consensus faults. When they are met, the date and hour will be announced in advance; we give none before then. <Link href="/roadmap" className="underline">Roadmap</Link>.
       </p>
     ),
   },
@@ -340,7 +365,7 @@ const LIMITS = [
         </li>
         <li>The cost of replaying an attempt is an estimate from the specification and has not been measured on every table yet.</li>
         <li>Where a table’s model was compared with real data, some tails are deeper than the historical record: those tables are stress ranges for rare scenarios, not forecasts.</li>
-        <li>The model trained by mining is built into the protocol, but its accuracy is not measured on this network yet: scoring starts at block 720. Earlier tests of mined training measured a very small benefit: on some tables a model beats a one-line rule by a small margin and on others it learns nothing useful. It only proposes and never decides.</li>
+        <li>The model trained by mining is built into the protocol, but its accuracy is not measured on this network yet: scoring starts at block 720. Earlier tests of mined training on simulator runs measured a very small benefit. The real-data tasks of the seven mainnet launch tables are modest patterns, scored on held-out records: the Kepler task says what the archive decided for stars held out at random and is not a prospective test, and no task finds a planet. It only proposes and never decides.</li>
         <li>Creating an account is cheap: a plain transfer has a fee floor of 1,760 cygnets and there is no minimum balance, so state growth is limited only by that fee.</li>
         <li>The usefulness of the network is not demonstrated. It is an exploration of rare scenarios, not a discovery claim.</li>
       </ul>

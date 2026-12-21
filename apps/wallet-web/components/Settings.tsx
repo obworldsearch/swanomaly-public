@@ -36,6 +36,8 @@ import {
 
 import { account, broadcast, history, openVault } from "../lib/api.ts";
 import { friendly, useChain } from "../lib/chain.tsx";
+import { addressPrefix, networkLabel } from "../lib/network.ts";
+import { hrefOf } from "../lib/route.ts";
 import { outbox, pendingNonce } from "../lib/outbox.ts";
 import type { Settings } from "../lib/store.ts";
 import { useTheme } from "../lib/theme.ts";
@@ -48,7 +50,7 @@ export function SettingsView({ session, settings, onSettings, onLock, onForget }
   const passkey = session.record.source.kind === "passkey";
   return (
     <>
-      <PageTitle lead="Security, appearance, the network and the classical address.">Settings</PageTitle>
+      <PageTitle lead="Security, your addresses, appearance and the network.">Settings</PageTitle>
       <div className="w-stack-lg">
         <Card title="Security">
           <div className="w-setting">
@@ -70,6 +72,18 @@ export function SettingsView({ session, settings, onSettings, onLock, onForget }
           <RecoveryPhrase session={session} />
         </Card>
 
+        <Card title="Your addresses">
+          <p className="w-muted">
+            One recovery phrase gives two accounts: the hybrid account, your primary address starting with <code className="w-code-inline">{addressPrefix(session.network)}</code>, and the classical account of earlier wallets.
+          </p>
+          <AddressBlock address={session.accounts.hybrid.address} />
+          <div>
+            <a className="swn-btn" data-variant="secondary" data-size="md" href={hrefOf("hybrid")}>
+              <span className="swn-btn__label">How the two addresses work</span>
+            </a>
+          </div>
+        </Card>
+
         <Card title="Appearance">
           <Segmented
             label="Theme"
@@ -84,7 +98,7 @@ export function SettingsView({ session, settings, onSettings, onLock, onForget }
 
         <Card title="Network">
           <dl className="w-facts">
-            <Fact label="Network">{session.network}</Fact>
+            <Fact label="Network">{networkLabel(session.network)}</Fact>
             <Fact label="Connection">
               <LiveIndicator state={chain.error ? "offline" : chain.hybrid ? "live" : "connecting"} />
             </Fact>

@@ -68,6 +68,10 @@ pub const SHARE_HASH_OFFSET: i64 = 2 * BIT_UNIT;
 /// Consensus. Maximum shares paid per round, lowest tickets first (§6.7). Every node replays each of them, so the cap is the
 /// worst-case replay work of a block: 128 (ADR 0139, OPEN-2; it was 512 when a committee did the replay).
 pub const MAX_PAID_SHARES: usize = 128;
+/// Consensus (ADR 0168). Slots of the share pool of a round: a paid share receives at most `pool / SHARE_POOL_SLOTS`, whatever the
+/// block lists, so a builder that lists only his own shares gains nothing; the unpaid part is carried into the next round pool.
+/// 64 is the expected number of shares of a round (a share is about 64 times easier than a block, §6.7).
+pub const SHARE_POOL_SLOTS: u64 = 64;
 /// Consensus. Number of ancestors hashed into the draw beacon (§6.5).
 pub const BEACON_DEPTH: usize = 6;
 /// Default. Checkpoints per attempt (§9.5).
@@ -91,6 +95,10 @@ pub const STALL_RELIEF_ACTIVATION_HEIGHT: u64 = 1_618;
 pub const MAINNET_ASERT_HALF_LIFE: i64 = 1_200;
 /// Consensus (ADR 0153, runbook D7). On the MAINNET the stall relief is active from the first block. The testnet keeps [`STALL_RELIEF_ACTIVATION_HEIGHT`].
 pub const MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT: u64 = 1;
+/// Consensus (ADR 0165, option C, chosen by the founder on 2026-12-18). On the MAINNET the stall relief counts four times the excess waiting time: with the
+/// half-life of 1,200 s, the difficulty asked of the next block then falls by one bit for every 300 s of waiting after the grace. The testnet and the devnet keep 1
+/// (their chains would fork).
+pub const MAINNET_STALL_RELIEF_SCALE: u64 = 4;
 /// Consensus (ADR 0151). Seconds after the parent's timestamp before the stall relief starts. Rounds shorter than this behave
 /// exactly as before, so the shares of a normal round all carry the same difficulty.
 pub const STALL_RELIEF_GRACE: u64 = 600;
@@ -207,8 +215,8 @@ pub const SPONSOR_DURATION_MAX: u32 = 262_800;
 pub const SPONSOR_P0: u64 = 40_000;
 /// Consensus. Price slope: price = P0 × (1 + 10 × s) (§6.15).
 pub const SPONSOR_PRICE_SLOPE: u64 = 10;
-/// Consensus. One table may hold at most 10% of total draw weight from sponsorship (§6.15).
-pub const SPONSOR_CAP_TABLE_BPS: u64 = 1_000;
+/// Consensus. The sponsored weight of one table (what sponsors added, not its base weight) is at most 5% of total draw weight (§6.15, ADR 0171).
+pub const SPONSOR_CAP_TABLE_BPS: u64 = 500;
 /// Consensus. All sponsorships together at most 40% of total draw weight (§6.15).
 pub const SPONSOR_CAP_TOTAL_BPS: u64 = 4_000;
 /// Consensus. Share of a sponsorship burned at once (§6.15).

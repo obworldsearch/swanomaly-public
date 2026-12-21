@@ -9,7 +9,8 @@ import { type BlockInfo, blockAt } from "../lib/api.ts";
 import { friendly, useChain } from "../lib/chain.tsx";
 import { useOutbox } from "../lib/outbox.ts";
 import { hrefOf } from "../lib/route.ts";
-import { Card, Fact, PageTitle, StatusMark, shortAddress } from "./bits.tsx";
+import { useNewIds } from "../lib/watch.ts";
+import { Card, Fact, PageTitle, StatusMark, Timeline, shortAddress } from "./bits.tsx";
 import type { Session } from "./Wallet.tsx";
 
 /** One line of the activity list: a payment on the chain or one that is pending. */
@@ -59,11 +60,11 @@ function AmountOf({ row, size = "md" }: { row: Row; size?: "md" | "lg" }) {
   return <Amount value={row.delta} delta signDisplay="always" size={size} />;
 }
 
-export function ActivityRow({ row }: { row: Row }) {
+export function ActivityRow({ row, fresh = false }: { row: Row; fresh?: boolean }) {
   const who = row.counterparty ? `${row.direction === "received" ? "from" : "to"} ${shortAddress(row.counterparty)}` : "";
   return (
     <li>
-      <a className="w-row" href={hrefOf("activity", row.id)} data-pending={row.pending || undefined} data-testid="activity-row">
+      <a className="w-row" href={hrefOf("activity", row.id)} data-pending={row.pending || undefined} data-fresh={fresh || undefined} data-testid="activity-row">
         <span className="w-row__icon" data-dir={row.direction} aria-hidden="true">
           <Icon name={DIR_ICON[row.direction]} size={20} />
         </span>
@@ -106,7 +107,7 @@ export function ActivityEmpty({ go, level = 3 }: { go?: () => void; level?: 2 | 
     <EmptyState
       headingLevel={level}
       icon="inbox"
-      title="No activity yet"
+      title="No payments yet"
       actions={
         go ? (
           <Button variant="secondary" iconStart="receive" onClick={go}>
@@ -115,7 +116,7 @@ export function ActivityEmpty({ go, level = 3 }: { go?: () => void; level?: 2 | 
         ) : undefined
       }
     >
-      Payments you send and receive appear here. Share your address from Receive to get paid.
+      Payments you send and receive appear here, each with its own status. Share your address from Receive to get paid.
     </EmptyState>
   );
 }
@@ -127,9 +128,12 @@ export function Activity({ session }: { session: Session }) {
   const chain = useChain();
   const [filter, setFilter] = useState("all");
   const shown = rows?.filter((r) => filter === "all" || r.direction === filter) ?? null;
+  const fresh = useNewIds(rows?.map((r) => r.id) ?? null);
+  const waiting = shown?.filter((r) => r.pending) ?? [];
+  const settled = shown?.filter((r) => !r.pending) ?? [];
   return (
     <>
-      <PageTitle lead="Every payment of your hybrid and classical addresses, newest first.">Activity</PageTitle>
+      <PageTitle lead="Every payment of your hybrid and classical addresses, newest first. Each one is pending until a block includes it.">Activity</PageTitle>
       <Card
         aside={
           <Segmented
@@ -160,11 +164,32 @@ export function Activity({ session }: { session: Session }) {
             <ActivityEmpty level={2} go={() => (window.location.hash = hrefOf("receive"))} />
           )
         ) : (
-          <ul className="w-rows" aria-label="Payments">
-            {shown.map((r) => (
-              <ActivityRow key={r.id} row={r} />
-            ))}
-          </ul>
+          <>
+            {waiting.length > 0 ? (
+              <section className="w-group" aria-labelledby="w-pending-h">
+                <h2 className="w-group__title" id="w-pending-h">
+                  Waiting for a block <span className="w-group__n">{waiting.length}</span>
+                </h2>
+                <ul className="w-rows" aria-label="Pending payments">
+                  {waiting.map((r) => (
+                    <ActivityRow key={r.id} row={r} fresh={fresh.has(r.id)} />
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+            {settled.length > 0 ? (
+              <section className="w-group" aria-labelledby="w-done-h">
+                <h2 className="w-group__title" id="w-done-h">
+                  Confirmed <span className="w-group__n">{settled.length}</span>
+                </h2>
+                <ul className="w-rows" aria-label="Confirmed payments">
+                  {settled.map((r) => (
+                    <ActivityRow key={r.id} row={r} fresh={fresh.has(r.id)} />
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </>
         )}
       </Card>
     </>
@@ -239,6 +264,21 @@ export function ActivityDetail({ session, id }: { session: Session; id: string }
           )}
           {slow ? <p className="w-muted">The network accepted this payment and it is waiting for a block. Nothing is lost: it confirms when a block includes it. You do not need to send it again.</p> : null}
         </div>
+        <Timeline
+          label="Progress of this payment"
+          items={
+            row.direction === "received"
+              ? [
+                  { label: "Sent by the other wallet", state: "done" },
+                  { label: row.pending ? "Waiting for a block" : "Included in a block", detail: row.height !== null ? `Block ${row.height.toLocaleString("en-US")}` : undefined, state: row.pending ? "current" : "done" },
+                ]
+              : [
+                  { label: "Signed on this device", detail: "Your keys never left it", state: "done" },
+                  { label: "Accepted by the network", state: "done" },
+                  { label: row.pending ? "Waiting for a block" : "Included in a block", detail: row.height !== null ? `Block ${row.height.toLocaleString("en-US")}` : undefined, state: row.pending ? "current" : "done" },
+                ]
+          }
+        />
         <dl className="w-facts">
           <Fact label="From">
             <Hash value={row.sender} kind="address" head={12} tail={8} />

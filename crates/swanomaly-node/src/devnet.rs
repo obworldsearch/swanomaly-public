@@ -83,6 +83,7 @@ impl DevnetKeys {
             tokenomics: TokenomicsParams::brief_defaults(Network::Devnet),
             devnet_faucet: vec![(self.faucet.address(), 2_000 * CYGNETS_PER_SWNM)],
             training,
+            founder_payout: None,
         })
     }
 

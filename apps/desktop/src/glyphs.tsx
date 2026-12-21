@@ -13,6 +13,16 @@ const PATHS = {
       <path d="M15 10.5h3M15 13.5h3M6 17v2.5" />
     </>
   ),
+  ai: (
+    <>
+      <circle cx="5" cy="7" r="1.8" />
+      <circle cx="5" cy="17" r="1.8" />
+      <circle cx="12" cy="12" r="2.2" />
+      <circle cx="19" cy="8" r="1.8" />
+      <circle cx="19" cy="16" r="1.8" />
+      <path d="M6.7 7.7 10 11M6.7 16.3 10 13M14 11l3.3-2.4M14 13l3.3 2.4" />
+    </>
+  ),
   pulse: <path d="M3 12h3.5l2-5 3.5 11 2.5-8 1.5 2H21" />,
   grid: <path d="M4 4h6.5v6.5H4ZM13.5 4H20v6.5h-6.5ZM4 13.5h6.5V20H4ZM13.5 13.5H20V20h-6.5Z" />,
   seal: (

@@ -149,6 +149,21 @@ impl Api {
         read(agent().get(format!("{}/v1/tables", self.base)).call())
     }
 
+    /// The AI models of the chain at its tip, as the API serves them (`GET /v1/ai`).
+    ///
+    /// # Errors
+    /// Network or API errors.
+    pub fn ai(&self) -> anyhow::Result<serde_json::Value> {
+        read(agent().get(format!("{}/v1/ai", self.base)).call())
+    }
+
+    /// The held-out windows that have closed, one list per model (`GET /v1/ai/history`). `None` when the server has no such endpoint or
+    /// does not answer: the screens then show the last closed window of each model only.
+    #[must_use]
+    pub fn ai_history(&self) -> Option<serde_json::Value> {
+        read(agent().get(format!("{}/v1/ai/history", self.base)).call()).ok()
+    }
+
     /// Broadcasts a signed transaction; returns its id.
     ///
     /// # Errors

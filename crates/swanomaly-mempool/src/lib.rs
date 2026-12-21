@@ -310,6 +310,12 @@ impl Mempool {
         Some(entry)
     }
 
+    /// Removes a transaction and the same sender's later nonces (a transaction the chain refused, which would otherwise keep its nonce
+    /// and make a replacement answer `replacement fee too low`). Returns the removed ids.
+    pub fn drop_with_descendants(&mut self, id: &Hash) -> Vec<Hash> {
+        self.remove_with_descendants(id)
+    }
+
     /// Removes a transaction and the same sender's later nonces.
     fn remove_with_descendants(&mut self, id: &Hash) -> Vec<Hash> {
         let Some(entry) = self.entries.get(id) else { return Vec::new() };

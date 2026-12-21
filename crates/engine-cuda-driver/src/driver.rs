@@ -8,6 +8,30 @@ const DRIVER: &str = "nvcuda.dll";
 #[cfg(not(windows))]
 const DRIVER: &str = "libcuda.so.1";
 
+/// `LoadLibraryExW` flags for the driver on Windows: `LOAD_LIBRARY_SEARCH_SYSTEM32` only (0x0800). The bare name `nvcuda.dll` is then looked
+/// for in the system directory and nowhere else: not next to the program, not in the current directory, not on `PATH`, where a planted
+/// file would be loaded in place of the driver (review 2026-12-19, L-2). Plain numbers, so that they can be checked on every platform; on
+/// Windows a compile-time check below ties them to the names `libloading` gives them.
+pub const WINDOWS_DRIVER_LOAD_FLAGS: u32 = 0x0000_0800;
+
+#[cfg(windows)]
+const _: () = assert!(WINDOWS_DRIVER_LOAD_FLAGS == libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32);
+
+/// Opens the driver library: the system directory only on Windows, the loader's normal rules elsewhere (`libcuda.so.1` comes from the
+/// driver package through the system's library path).
+fn open_driver() -> Result<libloading::Library, libloading::Error> {
+    #[cfg(windows)]
+    {
+        // SAFETY: loading runs the driver library's initialisers; it is the NVIDIA driver installed in the system directory.
+        unsafe { libloading::os::windows::Library::load_with_flags(DRIVER, WINDOWS_DRIVER_LOAD_FLAGS) }.map(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        // SAFETY: loading runs the driver library's initialisers; it is the NVIDIA driver installed on this machine.
+        unsafe { libloading::Library::new(DRIVER) }
+    }
+}
+
 type CuResult = i32;
 type Handle = *mut c_void;
 
@@ -78,8 +102,7 @@ impl Driver {
     /// # Errors
     /// [`DriverError`] if the driver does not load or does not initialise.
     pub fn load() -> Result<Arc<Driver>, DriverError> {
-        // SAFETY: loading runs the driver library's initialisers; it is the NVIDIA driver installed on this machine.
-        let library = unsafe { libloading::Library::new(DRIVER) }?;
+        let library = open_driver()?;
         // SAFETY: every signature below is the one of the driver API in `cuda.h`.
         let api = unsafe {
             Api {
@@ -290,6 +313,26 @@ impl Drop for Module {
             (api.ctx_set_current)(self.context);
             (api.module_unload)(self.binary);
             (api.primary_release)(self.device);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review 2026-12-19, L-2: on Windows the driver is looked for in the system directory only (`LOAD_LIBRARY_SEARCH_SYSTEM32`): not in
+    /// the current directory, not next to the program, not on `PATH`. Flags 0 would be the default search order.
+    #[test]
+    fn the_windows_driver_is_loaded_from_the_system_directory_only() {
+        assert_eq!(WINDOWS_DRIVER_LOAD_FLAGS, 0x0000_0800);
+    }
+
+    /// A machine without the NVIDIA driver is an error to report, never a crash.
+    #[test]
+    fn a_missing_driver_is_an_error() {
+        if open_driver().is_err() {
+            assert!(Driver::load().is_err());
         }
     }
 }

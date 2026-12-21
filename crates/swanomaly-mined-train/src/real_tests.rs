@@ -147,7 +147,8 @@ fn a_file_with_another_hash_is_refused_and_a_missing_file_fails_the_step() {
     }
     assert_eq!(task_dim(9_001, TASK_VERSION_REAL), Some(5));
     assert_eq!(task_dim(14_001, TASK_VERSION_REAL), None);
-    assert_eq!(PINNED.len(), 8);
+    // ADR 0166: nine pinned files (SWX-04 carries the Kepler task).
+    assert_eq!(PINNED.len(), 9);
 }
 
 /// With the real files (`SWANOMALY_REAL_DATA_DIR`, files named `<table id>.rds`): the hashes match the pins, and a logistic model trained

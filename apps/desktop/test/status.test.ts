@@ -100,7 +100,7 @@ test("errors are explained in plain English and keep the core's text apart", () 
     ["the wallet is locked", "The wallet is locked"],
     ["not enough spendable balance for the network fees", "There is not enough spendable balance"],
     ["payout address: bad checksum", "That address does not look right for this network"],
-    ["a memo holds at most 128 bytes", "The memo is too long"],
+    ["a memo holds at most 64 bytes", "The memo is too long"],
     ["refusing the template: it pays X, not your payout address Y", "The node offered work for another address"],
     ["error sending request for url (https://node.example)", "Could not reach the network"],
     ["set up a wallet or a payout address first", "There is nowhere to send rewards yet"],

@@ -1,5 +1,5 @@
 // Small hooks shared by the screens: polling, reduced motion, online state and a clipboard helper.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { message } from "./commands.ts";
 
@@ -76,4 +76,15 @@ export async function copyToClipboard(text: string): Promise<boolean> {
       area.remove();
     }
   }
+}
+
+/** A counter that goes up each time `value` goes up (not on the first reading): it keys an animation that should play once per real step. */
+export function usePulse(value: number | null): number {
+  const previous = useRef<number | null>(null);
+  const [pulses, setPulses] = useState(0);
+  useEffect(() => {
+    if (value !== null && previous.current !== null && value > previous.current) setPulses((n) => n + 1);
+    previous.current = value;
+  }, [value]);
+  return pulses;
 }

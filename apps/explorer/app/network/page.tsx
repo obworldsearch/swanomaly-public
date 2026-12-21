@@ -1,14 +1,20 @@
-// Network (§17.2): block time, difficulty, share rate and orphaned blocks over the latest blocks, from public chain data.
-// Nodes by region and client versions need a P2P crawler (not built yet) and are said to be unmeasured.
+// Network (§17.2): the distinct addresses the chain has shown and how that number grew (the showpiece), then block time,
+// difficulty, share rate and orphaned blocks over the latest blocks, from public chain data. Nodes by region and client versions
+// need a P2P crawler (not built yet) and are said to be unmeasured.
 import type { Metadata } from "next";
 
-import { EmptyState, ErrorState, StatTile } from "@swanomaly/ui/components";
+import { Badge, EmptyState, ErrorState, StatTile } from "@swanomaly/ui/components";
 import { t } from "@swanomaly/i18n";
 
 import { Chart } from "@/components/Chart";
 import { Crumbs } from "@/components/Crumbs";
-import { api } from "@/lib/api";
+import { NetAddresses } from "@/components/net-addresses";
+import { api, publicApiBase } from "@/lib/api";
 import { figure, utc } from "@/lib/format";
+import { loadNetworkHistory } from "@/lib/net-load";
+import { networkOfAddress, networkOfPrefix } from "@/lib/net-name";
+
+import "../net.css";
 
 export const metadata: Metadata = { title: "Network" };
 export const dynamic = "force-dynamic";
@@ -20,23 +26,34 @@ function tenths(numerator: number, denominator: number): string {
 }
 
 export default async function NetworkPage() {
-  const result = await api()
-    .network()
-    .then((n) => ({ n }))
-    .catch((e: unknown) => ({ n: null, missing: e instanceof Error && "status" in e && (e as { status: number }).status === 404 }));
-  const lead = result.n ? <p className="t-lead">{t("explorer.network.intro", { count: result.n.window_blocks })}</p> : null;
+  const [result, history] = await Promise.all([
+    api()
+      .network()
+      .then((n) => ({ n }))
+      .catch((e: unknown) => ({ n: null, missing: e instanceof Error && "status" in e && (e as { status: number }).status === 404 })),
+    loadNetworkHistory(),
+  ]);
+  const n = result.n;
+  const net = (n?.node ? networkOfPrefix(n.node.network) : null) ?? networkOfAddress(history?.latest[0]?.address);
+  const lead = n ? (
+    <p className="t-lead">
+      {t("explorer.network.intro", { count: n.window_blocks })}
+      {net?.id === "testnet" ? " This is the testnet: its figures and its addresses (tswnm1) belong to the test network." : ""}
+    </p>
+  ) : null;
   const head = (
     <div>
       <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Network" }]} />
       <header className="ex-pagehead">
         <div>
-          <h1 className="t-headline">{t("explorer.network.title")}</h1>
+          <h1 className="t-headline ex-eyebrow">
+            {t("explorer.network.title")} {net ? <Badge tone="neutral">{net.label}</Badge> : null}
+          </h1>
           {lead}
         </div>
       </header>
     </div>
   );
-  const n = result.n;
   if (!n) {
     return (
       <div className="ex-main ex-stack">
@@ -64,18 +81,17 @@ export default async function NetworkPage() {
   return (
     <div className="ex-main ex-stack">
       {head}
+      <NetAddresses initial={history} fallbackTotal={n.addresses_seen} apiBase={publicApiBase()} network={net} variant="page" />
       <section className="ex-figures ex-figures--page" aria-label="Network figures">
         <StatTile size="lg" label={t("explorer.network.height")} value={figure(n.height)} />
         <StatTile size="lg" label={t("explorer.network.blockTime")} value={known ? tenths(n.mean_block_time_ms, 1000) : null} unit="s" />
         <StatTile size="lg" label={t("explorer.network.difficulty")} value={n.difficulty_bits} unit="bits" />
         <StatTile size="lg" label={t("explorer.network.shareRate")} value={perMinute} unit="per minute" />
         <StatTile size="lg" label={t("explorer.network.orphans")} value={figure(n.reorgs_seen)} unit={n.reorgs_seen === 1 ? "reorganisation" : "reorganisations"} />
-        <StatTile size="lg" label={t("explorer.network.wallets")} value={figure(n.addresses_seen)} unit="on chain" />
         <StatTile size="lg" label={t("explorer.network.peers")} value={n.node ? figure(n.node.peers) : null} unit={n.node ? undefined : t("explorer.network.nodeUnavailable")} />
-        <StatTile size="lg" label={t("explorer.network.protocol")} value={n.node ? String(n.node.protocol_version) : null} />
+        <StatTile size="lg" label="Sync protocol" value={n.node ? `v${n.node.protocol_version}` : null} unit={n.node?.protocol_version === 2 ? "cumulative work" : undefined} />
         <StatTile size="lg" label={t("explorer.network.mempool")} value={n.node ? figure(n.node.mempool_transactions) : null} />
       </section>
-      <p className="card-note">{t("explorer.network.walletsNote")}</p>
       <p className="card-note">
         {t("explorer.network.meanDifficulty", { bits: n.mean_difficulty_bits })}. {t("explorer.network.orphansValue", { count: n.reorgs_seen, since: utc(n.reorgs_since) })}.
       </p>

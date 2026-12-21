@@ -11,6 +11,7 @@ const LINKS = [
   { href: "/miners", label: "Miners", match: (p: string) => p.startsWith("/miners") },
   { href: "/supply", label: "Supply", match: (p: string) => p.startsWith("/supply") },
   { href: "/ai", label: "AI", match: (p: string) => p.startsWith("/ai") },
+  { href: "/discoveries", label: "Discoveries", match: (p: string) => p.startsWith("/discoveries") },
 ] as const;
 
 export function ExNav() {

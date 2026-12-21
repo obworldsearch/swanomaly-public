@@ -16,7 +16,7 @@ const RULES: Array<[RegExp, string, string]> = [
   [/wrong password|bad password|decrypt|authentication failed|aead/i, "That password did not match", "Type it again, mind the capitals. If you forgot it, restore the wallet from your 24-word recovery phrase."],
   [/locked|unlock/i, "The wallet is locked", "Unlock it with your password, then try again."],
   [/recovery phrase|mnemonic|bad phrase|not a phrase|24 words/i, "The recovery phrase is not valid", "Check every word and their order. A recovery phrase has exactly 24 words."],
-  [/memo/i, "The memo is too long", "Shorten it to 128 bytes, or leave it empty."],
+  [/memo/i, "The memo is too long", "Shorten it to 64 bytes, or leave it empty."],
   [/not enough|insufficient|spendable|exceeds? the balance/i, "There is not enough spendable balance", "Lower the amount, or wait for the pending payments and the network fee to be covered."],
   [/positive|amount|whole number of cygnets/i, "The amount is not valid", "Enter a positive amount with at most 8 decimals."],
   [/set up a wallet|wallet or a payout address|no wallet or payout/i, "There is nowhere to send rewards yet", "Create a wallet, or add a payout address, then try again."],

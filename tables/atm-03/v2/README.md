@@ -2,9 +2,6 @@
 
 Version 2 is the simulator of v1 unchanged (ADR 0163, founder's choice "ATM-03 v2"): the version number, the golden vectors (seeded by table and version) and the calibration curve (a campaign of 10^6 attempts on the v2 seeds, ADR 0145) are what differ. The rest of this file is v1's and applies to both. The TDD is `docs/tdd/ATM-03-v1.md`, unchanged.
 
-Do not publish or share outside the private repository
-(§0).
-
 This crate implements `docs/tdd/ATM-03-v1.md`, signed under the founder's delegation (ADR 0055)
 with the recommendations of `docs/tdd/DECISIONS-batch1.md`: July parameters, 32 × 32 points 2 km
 apart, buffers 250 km and 20 km, 240 h spin-up and 768 observed hours, caps at mean + 10 standard

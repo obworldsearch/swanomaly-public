@@ -165,7 +165,20 @@ message Table {
   int64 work_offset = 22;  // static work offset, bit units (ADR 0118)
 }
 
-message RegistryReply { repeated Table tables = 1; }
+// A sponsorship campaign that is running (the record is removed when it ends).
+message Sponsorship {
+  bytes id = 1;               // the SponsorTable transaction id
+  uint32 table_id = 2;
+  uint64 weight = 3;          // draw weight it adds
+  uint64 start_height = 4;    // first block of the campaign
+  uint64 end_height = 5;      // block after the last block
+  uint64 pool_remaining = 6;  // cygnets not yet released to the round pools
+}
+
+message RegistryReply {
+  repeated Table tables = 1;
+  repeated Sponsorship sponsorships = 2;
+}
 
 message DifficultyReply {
   uint64 height = 1;

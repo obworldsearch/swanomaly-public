@@ -11,15 +11,14 @@ export const dynamic = "force-dynamic";
 
 type Dataset = { id: string; study: string; content: string; format: string; terms: string; bytes: number; created: number };
 
-export default async function DatasetsPage({ searchParams }: { searchParams: Promise<{ done?: string; error?: string }> }) {
-  const q = await searchParams;
+export default async function DatasetsPage() {
   const list = await get<Dataset[]>("/v1/datasets");
   return (
     <>
       <Title intro="Extracts of your results in CSV. Each download link is signed and expires after one hour; the licence terms are in the file header. Parquet and NetCDF exports are not available yet.">
         Datasets
       </Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       {list.ok ? (
         <Ledger
           head={["Content", "Study", "Format", "Size", "Created", "Licence", ""]}

@@ -1,6 +1,8 @@
 // The table being mined, with the colour and the label of its science family (design tokens: `family-*`, always with text).
 import { FAMILIES, type Family } from "@swanomaly/ui";
 
+import { type LaunchTable, launchTable } from "./launch-tables.ts";
+
 /** The token names of the eight family colours: the group "infrastructure" is `infra` in the tokens. */
 const TOKEN: Record<Family["group"], string> = {
   earth: "earth",
@@ -24,9 +26,11 @@ export interface TableInfo {
   tableId: number;
   version: number;
   family: Family | null;
-  /** "Hydrology and water", or "Table 2011" when the family is not known. */
+  /** The launch table (mainnet), when the id is one of the seven. */
+  launch: LaunchTable | null;
+  /** "Extreme rainfall" for a launch table, else the family ("Hydrology and water"), else "Table 2011". */
   name: string;
-  /** The family code and the table id: "HYD-11 · table 3011". */
+  /** The code and the table id: "ATM-03 · table 1003" for a launch table, "HYD · table 3011" for another. */
   code: string;
 }
 
@@ -39,11 +43,13 @@ export function tableInfo(table: readonly [number, number] | null): TableInfo | 
   if (!table) return null;
   const [tableId, version] = table;
   const family = familyOfTable(tableId);
+  const launch = launchTable(tableId);
   return {
     tableId,
     version,
     family,
-    name: family ? family.name : `Table ${tableId}`,
-    code: family ? `${family.code} · table ${tableId}` : `Table ${tableId}`,
+    launch,
+    name: launch ? launch.name : family ? family.name : `Table ${tableId}`,
+    code: launch ? `${launch.code} · table ${tableId}` : family ? `${family.code} · table ${tableId}` : `Table ${tableId}`,
   };
 }

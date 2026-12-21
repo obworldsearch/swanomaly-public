@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use swanomaly_indexer::MemoryStore;
 
@@ -45,6 +46,17 @@ impl NodeApi for FakeNode {
             sigil: 1,
             activation_height: 0,
         }])
+    }
+    async fn sponsorships(&self) -> Result<Vec<crate::SponsorshipView>, String> {
+        let one = |id: &str, table_id: u32, start: u64| crate::SponsorshipView {
+            id: id.into(),
+            table_id,
+            weight: 5,
+            start_height: start,
+            end_height: start + 720,
+            pool_remaining: 1_000,
+        };
+        Ok(vec![one("aa", 1011, 10), one("bb", 1003, 20)])
     }
     async fn network(&self) -> Result<NodeNetwork, String> {
         Ok(NodeNetwork { chain_id: 3, network: "dswnm".into(), peers: 2, mempool_transactions: 1, protocol_version: 1 })
@@ -138,9 +150,15 @@ async fn serve(api: Arc<Api>) -> SocketAddr {
 
 /// A minimal HTTP/1.1 client: (status, body).
 async fn http(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, String) {
+    http_with(addr, method, path, body, &[]).await
+}
+
+/// [`http`] with extra request headers.
+async fn http_with(addr: SocketAddr, method: &str, path: &str, body: &str, headers: &[(&str, &str)]) -> (u16, String) {
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let extra = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect::<Vec<_>>().concat();
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: x\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     s.write_all(req.as_bytes()).await.unwrap();
@@ -342,8 +360,9 @@ async fn rewards_and_network() {
     assert_eq!(r["blocks"].as_array().map(Vec::len), Some(0));
     assert_eq!(r["shares"][0]["height"], 3);
     assert_eq!((r["shares"][0]["shares"].as_u64(), r["shares"][0]["paid"].as_u64()), (Some(1), Some(1)));
-    // The single paid share takes the whole round pool of the previous block (70% of the miners' part).
-    assert_eq!(r["shares"][0]["amount"].as_u64(), Some(630_000_000));
+    // The single paid share would take the whole round pool of the previous block (70% of the miners' part, 630,000,000), but a paid share
+    // receives at most pool / 64 (ADR 0168), and the rest is carried: 9,843,750.
+    assert_eq!(r["shares"][0]["amount"].as_u64(), Some(630_000_000 / 64));
     assert_eq!(per_share_reward(chain, 0, 1), 0, "genesis pays no share");
 
     let (code, body) = http(addr, "GET", "/v1/network", "").await;
@@ -503,4 +522,185 @@ fn a_hybrid_account_policy_is_shown_without_the_large_key() {
     let plain =
         PolicyView::of(&MultisigPolicy { threshold: 2, keys: vec![AuthKey::Ed25519([1; 32]); 3], required: vec![0] });
     assert_eq!((plain.needed, plain.required.clone(), plain.keys[1].scheme.as_str()), (2, vec![0], "ed25519"));
+}
+
+fn behind(proxies: &[&str], burst: u32) -> Arc<Api> {
+    let options = ApiOptions { trusted_proxies: TrustedProxies::parse(proxies).unwrap(), ..ApiOptions::default() };
+    Api::with_options(store(1), Arc::new(FakeNode), burst, 1, options)
+}
+
+/// Statuses of `n` sequential requests that claim to come from `client` through the proxy.
+async fn forwarded(addr: SocketAddr, client: &str, n: usize) -> Vec<u16> {
+    let mut out = Vec::new();
+    for _ in 0..n {
+        out.push(http_with(addr, "GET", "/v1/status", "", &[("X-Forwarded-For", client)]).await.0);
+    }
+    out
+}
+
+#[tokio::test]
+async fn behind_a_trusted_proxy_every_client_has_its_own_bucket() {
+    // The test client connects from 127.0.0.1, which is the trusted proxy here (finding A-1).
+    let addr = serve(behind(&["127.0.0.1"], 3)).await;
+    let noisy = forwarded(addr, "203.0.113.1", 6).await;
+    assert_eq!(noisy.iter().filter(|c| **c == 200).count(), 3, "{noisy:?}");
+    assert_eq!(noisy.iter().filter(|c| **c == 429).count(), 3, "{noisy:?}");
+    // An innocent client behind the same proxy is not affected by the noisy one.
+    assert_eq!(forwarded(addr, "203.0.113.2", 3).await, vec![200, 200, 200]);
+    assert_eq!(forwarded(addr, "2001:db8::2", 3).await, vec![200, 200, 200]);
+}
+
+#[tokio::test]
+async fn an_untrusted_peer_cannot_pick_its_own_bucket_with_the_header() {
+    // The proxy list does not hold the loopback address the test connects from: the header must be ignored.
+    let addr = serve(behind(&["10.0.0.0/8"], 3)).await;
+    let mut codes = Vec::new();
+    for i in 0..6 {
+        codes.extend(forwarded(addr, &format!("203.0.113.{i}"), 1).await);
+    }
+    assert_eq!(codes.iter().filter(|c| **c == 200).count(), 3, "spoofed headers gave fresh buckets: {codes:?}");
+    // With no list at all (the default) the same holds.
+    let addr = serve(Api::new(store(1), Arc::new(FakeNode), 3, 1)).await;
+    let mut codes = Vec::new();
+    for i in 0..6 {
+        codes.extend(forwarded(addr, &format!("198.51.100.{i}"), 1).await);
+    }
+    assert_eq!(codes.iter().filter(|c| **c == 200).count(), 3, "{codes:?}");
+}
+
+#[tokio::test]
+async fn a_trusted_proxy_cannot_be_fooled_by_a_forged_left_part() {
+    let addr = serve(behind(&["127.0.0.1"], 3)).await;
+    // The proxy appends the real address on the right; whatever the client put on the left is not the key.
+    let mut codes = Vec::new();
+    for i in 0..6 {
+        codes.extend(forwarded(addr, &format!("192.0.2.{i}, 203.0.113.50"), 1).await);
+    }
+    assert_eq!(codes.iter().filter(|c| **c == 200).count(), 3, "{codes:?}");
+    // A garbage header falls back to the peer, which is one shared bucket (the old behaviour), never a free pass.
+    let addr = serve(behind(&["127.0.0.1"], 3)).await;
+    let mut codes = Vec::new();
+    for i in 0..6 {
+        codes.extend(forwarded(addr, &format!("junk{i}"), 1).await);
+    }
+    assert_eq!(codes.iter().filter(|c| **c == 200).count(), 3, "{codes:?}");
+}
+
+fn streams(max_total: usize, max_per_ip: usize, ping_ms: u64, idle_ms: u64) -> Arc<Api> {
+    let options = ApiOptions {
+        streams: StreamLimits {
+            max_total,
+            max_per_ip,
+            ping_every: Duration::from_millis(ping_ms),
+            idle_timeout: Duration::from_millis(idle_ms),
+        },
+        ..ApiOptions::default()
+    };
+    Api::with_options(store(2), Arc::new(FakeNode), 10_000, 10_000, options)
+}
+
+#[tokio::test]
+async fn the_stream_is_capped_per_address_and_in_total_and_the_slot_comes_back() {
+    let api = streams(3, 2, 30_000, 90_000);
+    let addr = serve(Arc::clone(&api)).await;
+    let url = format!("ws://{addr}/v1/stream");
+    let (first, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let (_second, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    // The third from the same address is refused: 429, not an upgrade.
+    let refused = tokio_tungstenite::connect_async(&url).await.unwrap_err();
+    assert!(refused.to_string().contains("429"), "{refused}");
+    assert_eq!(api.stream_cap.open(), 2);
+    // Closing one gives its slot back.
+    drop(first);
+    let mut reopened = false;
+    for _ in 0..50 {
+        if tokio_tungstenite::connect_async(&url).await.is_ok() {
+            reopened = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(reopened, "the slot of a closed stream is never freed");
+}
+
+#[tokio::test]
+async fn the_total_stream_cap_answers_503() {
+    // Behind a proxy, three different clients fill a total of two.
+    let options = ApiOptions {
+        trusted_proxies: TrustedProxies::parse(&["127.0.0.1"]).unwrap(),
+        streams: StreamLimits { max_total: 2, max_per_ip: 2, ..StreamLimits::default() },
+    };
+    let api = Api::with_options(store(2), Arc::new(FakeNode), 10_000, 10_000, options);
+    let addr = serve(api).await;
+    let mut kept = Vec::new();
+    for client in ["203.0.113.1", "203.0.113.2"] {
+        let mut req = format!("ws://{addr}/v1/stream").into_client_request().unwrap();
+        req.headers_mut().insert("x-forwarded-for", client.parse().unwrap());
+        kept.push(tokio_tungstenite::connect_async(req).await.unwrap());
+    }
+    let mut req = format!("ws://{addr}/v1/stream").into_client_request().unwrap();
+    req.headers_mut().insert("x-forwarded-for", "203.0.113.3".parse().unwrap());
+    let refused = tokio_tungstenite::connect_async(req).await.unwrap_err();
+    assert!(refused.to_string().contains("503"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_silent_stream_is_closed_and_a_live_one_is_kept() {
+    let api = streams(10, 10, 50, 200);
+    let addr = serve(Arc::clone(&api)).await;
+    let url = format!("ws://{addr}/v1/stream");
+    // One client that is never polled: it cannot answer pings, so it is silent.
+    let (_dead, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    // One client that is polled: the library answers the pings by itself.
+    let (mut live, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    // Reading answers the server's pings (the library queues a pong) and shows them to us: only pings may arrive on a quiet chain.
+    let end = tokio::time::Instant::now() + Duration::from_millis(900);
+    let mut pings = 0;
+    loop {
+        match tokio::time::timeout_at(end, live.next()).await {
+            Err(_) => break,
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_)))) => pings += 1,
+            Ok(other) => panic!("only pings were expected on a quiet chain: {other:?}"),
+        }
+    }
+    assert!(pings >= 3, "the server pings every 50 ms in this test: {pings}");
+    assert_eq!(api.stream_cap.open(), 1, "the silent stream is reaped, the live one stays");
+}
+
+#[tokio::test]
+async fn heights_the_store_cannot_hold_are_client_errors_not_500() {
+    let addr = serve(Api::new(store(3), Arc::new(FakeNode), 1_000, 1_000)).await;
+    for path in [
+        "/v1/blocks?before=9223372036854775808",
+        "/v1/blocks?before=18446744073709551615",
+        "/v1/address/dswnm1x/rewards?before=9223372036854775808",
+    ] {
+        assert_eq!(http(addr, "GET", path, "").await.0, 400, "{path}");
+    }
+    for path in ["/v1/blocks/9223372036854775808", "/v1/blocks/18446744073709551615"] {
+        assert_eq!(http(addr, "GET", path, "").await.0, 404, "{path}");
+    }
+    assert_eq!(http(addr, "GET", "/v1/blocks?before=9223372036854775807", "").await.0, 200);
+    let q = r#"{"query":"{ block(height: 9223372036854775808) { block { height } } }"}"#;
+    let (_, body) = http(addr, "POST", "/v1/graphql", q).await;
+    assert!(json(&body)["data"]["block"].is_null(), "{body}");
+}
+
+/// ADR 0169 option A: the running sponsorship campaigns are public chain data, and a table can be asked for alone.
+#[tokio::test]
+async fn running_sponsorships_are_served_and_filtered_by_table() {
+    let addr = serve(Api::new(store(1), Arc::new(FakeNode), 1_000, 1_000)).await;
+    let (code, all) = http(addr, "GET", "/v1/sponsorships", "").await;
+    assert_eq!(code, 200);
+    let all: serde_json::Value = serde_json::from_str(&all).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    let (code, one) = http(addr, "GET", "/v1/sponsorships?table_id=1003", "").await;
+    assert_eq!(code, 200);
+    let one: serde_json::Value = serde_json::from_str(&one).unwrap();
+    assert_eq!(one.as_array().unwrap().len(), 1);
+    assert_eq!(one[0]["id"], "bb");
+    assert_eq!(one[0]["end_height"], 740);
+    assert_eq!(one[0]["pool_remaining"], 1_000);
+    let (_, none) = http(addr, "GET", "/v1/sponsorships?table_id=7", "").await;
+    assert_eq!(none.trim(), "[]");
 }

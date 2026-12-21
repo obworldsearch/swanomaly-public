@@ -3,14 +3,14 @@
 // leave memory: nothing secret is in the hash.
 import { useCallback, useSyncExternalStore } from "react";
 
-export type View = "home" | "send" | "receive" | "activity" | "settings";
+export type View = "home" | "send" | "receive" | "activity" | "hybrid" | "settings";
 export interface Route {
   view: View;
   /** A transaction id on the activity detail. */
   id: string | null;
 }
 
-const VIEWS: readonly View[] = ["home", "send", "receive", "activity", "settings"];
+const VIEWS: readonly View[] = ["home", "send", "receive", "activity", "hybrid", "settings"];
 
 export function parseRoute(hash: string): Route {
   const [, view, id] = /^#\/([a-z]+)(?:\/([0-9a-f]{64}))?$/.exec(hash) ?? [];

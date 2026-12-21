@@ -8,7 +8,7 @@ import { LAUNCH_TABLES } from "@/lib/site";
 
 const mid = (v: string, head = 8, tail = 8) => `${v.slice(0, head)}…${v.slice(-tail)}`;
 
-/** Chapter 1: twelve tables on a ring; a hand spins and settles on the one that was drawn. */
+/** Chapter 1: the launch tables on a ring; a hand spins and settles on the one that was drawn. */
 export function DrawArt() {
   const cx = 240;
   const cy = 180;
@@ -16,11 +16,12 @@ export function DrawArt() {
   const chosen = 6;
   return (
     <figure className="sa sa-draw">
-      <svg viewBox="0 0 480 360" role="img" aria-label="Twelve simulation tables on a ring. A hand spins, then rests on one of them: the table drawn for this block." focusable="false">
+      <svg viewBox="0 0 480 360" role="img" aria-label="Seven simulation tables on a ring. A hand spins, then rests on one of them: the table drawn for this block." focusable="false">
         <circle className="sa-ring" cx={cx} cy={cy} r={r} />
         <circle className="sa-ring is-inner" cx={cx} cy={cy} r={r * 0.46} />
         {LAUNCH_TABLES.map((t, i) => {
-          const a = (-90 + i * 30) * (Math.PI / 180);
+          // The picked table sits at the bottom, where the hand rests (rotate(180deg) in story.css); the others are spread evenly round the ring.
+          const a = (90 + (i - chosen) * (360 / LAUNCH_TABLES.length)) * (Math.PI / 180);
           const x = cx + Math.cos(a) * r;
           const y = cy + Math.sin(a) * r;
           const g = groupOfTable(t.id) ?? "none";
@@ -41,7 +42,7 @@ export function DrawArt() {
           {LAUNCH_TABLES[chosen]!.code} · drawn for this block
         </text>
       </svg>
-      <figcaption className="sr-only">One of the twelve tables in play is drawn for each block. Here the draw rests on {LAUNCH_TABLES[chosen]!.code}.</figcaption>
+      <figcaption className="sr-only">One of the seven launch tables is drawn for each block. Here the draw rests on {LAUNCH_TABLES[chosen]!.code}.</figcaption>
     </figure>
   );
 }

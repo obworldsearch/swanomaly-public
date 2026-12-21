@@ -46,6 +46,11 @@ async fn update_check(app: &AppHandle) -> Result<Value, String> {
     let current = app.package_info().version.to_string();
     let update =
         app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("update check failed: {e}"))?;
+    // The version in the list must be the one the release key signed, and newer than this one (review 2026-12-19, S-3).
+    if let Some(u) = &update {
+        swanomaly_desktop_core::update_guard::accept_update(&current, &u.version, &u.signature)
+            .map_err(|e| format!("the update was refused: {e}"))?;
+    }
     Ok(serde_json::json!({
         "current": current,
         "available": update.map(|u| serde_json::json!({
@@ -63,6 +68,8 @@ async fn update_install(app: &AppHandle) -> Result<Value, String> {
         return Err("no update is available".into());
     };
     let version = update.version.clone();
+    swanomaly_desktop_core::update_guard::accept_update(&app.package_info().version.to_string(), &version, &update.signature)
+        .map_err(|e| format!("the update was refused: {e}"))?;
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("the update was not installed: {e}"))?;
     tracing::info!(%version, "update installed; restarting");
     app.restart();

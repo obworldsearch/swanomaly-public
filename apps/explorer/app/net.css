@@ -1,0 +1,145 @@
+/* Network showpieces: the address counter and its living field, the roles, the growth, the table ribbon, the supply card and the
+   miners' bars. Tokens only; no inline style anywhere (the CSP forbids it): every size and colour is a class. Motion that is not a
+   transition is in the components and honours reduced motion there. */
+
+/* The four roles an address is first seen in. The colour always comes with a label. */
+.net-role-0 { --role: var(--theme-data-1); }
+.net-role-1 { --role: var(--theme-data-2); }
+.net-role-2 { --role: var(--theme-data-3); }
+.net-role-3 { --role: var(--theme-data-4); }
+
+/* ---- The address hero ------------------------------------------------------------------------------ */
+.net-hero {
+  position: relative; isolation: isolate; overflow: hidden; padding: clamp(20px, 4vw, 44px);
+  border: 1px solid var(--card-edge); border-radius: 14px; box-shadow: inset 0 1px 0 var(--card-light);
+  background:
+    radial-gradient(70% 90% at 100% 0%, color-mix(in srgb, var(--theme-data-1) 15%, transparent), transparent 68%),
+    radial-gradient(60% 80% at 0% 100%, color-mix(in srgb, var(--theme-data-2) 9%, transparent), transparent 70%),
+    var(--card);
+}
+[data-theme="paper"] .net-hero {
+  background:
+    radial-gradient(70% 90% at 100% 0%, color-mix(in srgb, var(--theme-data-1) 10%, transparent), transparent 68%),
+    radial-gradient(60% 80% at 0% 100%, color-mix(in srgb, var(--theme-data-2) 7%, transparent), transparent 70%),
+    var(--card);
+}
+.net-hero__grid { display: grid; gap: 28px; }
+@media (min-width: 960px) { .net-hero__grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); align-items: center; gap: 48px; } }
+.net-hero__copy { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 6px; }
+.net-hero__stage { min-width: 0; }
+.net-hero__eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.net-count { max-width: 100%; margin: 10px 0 4px; font: 600 clamp(3.5rem, 1.4rem + 10.5vw, 8.75rem)/1 var(--font-display); letter-spacing: -0.04em; font-variant-numeric: tabular-nums lining-nums; color: var(--theme-text); overflow-wrap: anywhere; }
+.net-hero[data-variant="band"] .net-count { font-size: clamp(3rem, 1.6rem + 6.2vw, 6rem); }
+.net-count__label { max-width: 52ch; margin: 0; color: var(--theme-text-secondary); font-size: 15px; line-height: 1.55; text-wrap: pretty; }
+.net-catchup { margin: 10px 0 0; padding: 10px 14px; border: 1px solid var(--theme-control-border); border-left: 3px solid var(--theme-data-1); border-radius: 8px; background: color-mix(in srgb, var(--theme-data-1) 8%, transparent); font-size: 13.5px; line-height: 1.55; }
+.net-honest { margin: 22px 0 0; padding-top: 14px; border-top: 1px solid var(--theme-hairline); max-width: 90ch; color: var(--theme-text-secondary); font-size: 13px; line-height: 1.6; }
+.net-hero .ex-actions-row { margin-top: 18px; }
+.net-hero .ex-unknown { margin-top: 14px; }
+
+/* What the last day and the last window added. */
+.net-deltas { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 18px; margin: 20px 0 0; }
+.net-delta { min-width: 0; padding-left: 12px; border-left: 2px solid var(--theme-data-1); }
+.net-delta dt, .net-delta dd { margin: 0; }
+.net-delta__label { color: var(--theme-text-secondary); font: 600 11.5px/1.4 var(--font-ui); letter-spacing: var(--font-letter-spacing-caps); text-transform: uppercase; }
+.net-delta__value { margin-top: 2px !important; font: 600 clamp(1.375rem, 1.1rem + 1vw, 1.875rem)/1.15 var(--font-display); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.net-delta__value .ex-tlink { font-size: 1.1rem; }
+.net-delta__hint { margin-top: 2px !important; color: var(--theme-text-secondary); font-size: 12.5px; line-height: 1.5; }
+
+/* ---- The field ------------------------------------------------------------------------------------- */
+.net-field { margin: 0; }
+.net-field__frame { position: relative; width: min(100%, 540px); margin-inline: auto; aspect-ratio: 1; background: radial-gradient(closest-side, color-mix(in srgb, var(--theme-data-1) 9%, transparent), transparent 74%); }
+.net-field[data-compact] .net-field__frame { width: min(100%, 400px); }
+.net-field__still, .net-field__canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.net-field__canvas { z-index: 1; cursor: crosshair; touch-action: pan-y; }
+.net-field[data-live="true"] .net-field__still { opacity: 0; }
+.net-field__ring { fill: none; stroke: var(--theme-hairline); stroke-width: 0.3; }
+.net-field__dot { fill: var(--role); }
+.net-field__empty { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; margin: 0; color: var(--theme-text-secondary); font-size: 14px; }
+.net-field__cap { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 14px; }
+.net-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 20px; margin: 0; padding: 0; list-style: none; }
+.net-legend__item { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.net-legend__dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--role); box-shadow: 0 0 0 3px color-mix(in srgb, var(--role) 22%, transparent); }
+.net-legend__n { color: var(--theme-text-secondary); font-weight: 600; }
+.net-scrub { display: flex; width: min(100%, 540px); align-items: center; gap: 12px; }
+.net-scrub__play { display: inline-grid; width: 44px; height: 44px; flex: none; place-items: center; border: 1px solid var(--theme-control-border); border-radius: 999px; background: transparent; color: var(--theme-text); cursor: pointer; transition: background-color var(--motion-duration-120) var(--motion-easing-enter), border-color var(--motion-duration-120) var(--motion-easing-enter); }
+.net-scrub__play:hover { background: var(--theme-surface-hover); border-color: var(--theme-text-secondary); }
+.net-scrub__range { min-width: 0; flex: 1; height: 44px; margin: 0; accent-color: var(--theme-data-1); cursor: pointer; }
+.net-scrub__range:disabled { cursor: default; opacity: 0.5; }
+.net-field__readout { min-height: 1.5em; margin: 0; text-align: center; font-size: 14px; font-variant-numeric: tabular-nums; }
+.net-field__note { max-width: 58ch; margin: 0; text-align: center; color: var(--theme-text-secondary); font-size: 12.5px; line-height: 1.6; text-wrap: pretty; }
+
+/* ---- Roles, growth, latest -------------------------------------------------------------------------- */
+.net-roles ul { display: grid; gap: 22px 28px; margin: 0 0 16px; padding: 0; list-style: none; grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 640px) { .net-roles ul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1100px) { .net-roles ul { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.net-role__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.net-role__label { font: 600 15px/1.3 var(--font-display); }
+.net-role__n { font: 600 18px/1.2 var(--font-display); }
+.net-role__pct { margin-left: 4px; color: var(--theme-text-secondary); font: 500 12.5px/1.2 var(--font-ui); }
+.net-role__bar { display: block; width: 100%; height: 6px; }
+.net-role__track { fill: var(--theme-selected); }
+.net-role__fill { fill: var(--role); }
+.net-role__what { margin: 8px 0 0; color: var(--theme-text-secondary); font-size: 13px; line-height: 1.5; }
+.net-roles-card { padding: 24px; }
+.net-growth { display: grid; gap: 24px; }
+@media (min-width: 1040px) { .net-growth { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.net-latest__list { display: flex; margin: 0; padding: 0; list-style: none; flex-direction: column; }
+.net-latest__row { display: grid; gap: 4px 16px; align-items: center; padding: 12px 0; border-top: 1px solid var(--theme-hairline); grid-template-columns: minmax(0, 1fr) auto; }
+.net-latest__row:first-child { border-top: 0; }
+.net-latest__role { display: inline-flex; align-items: center; gap: 8px; grid-column: 1 / -1; font-size: 13px; font-weight: 600; }
+.net-latest__row .swn-hash { min-width: 0; max-width: 100%; }
+@media (min-width: 900px) {
+  .net-latest__row { grid-template-columns: 170px minmax(0, 1fr) 130px 90px; }
+  .net-latest__role { grid-column: auto; }
+}
+
+/* ---- Overview cards ---------------------------------------------------------------------------------- */
+.ex-grid-2 .net-supply, .net-supply { display: flex; flex-direction: column; gap: 14px; }
+.net-supply__figs { display: grid; gap: 12px; margin: 0; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.net-supply__fig { min-width: 0; margin: 0; }
+.net-supply__fig dt { color: var(--theme-text-secondary); font: 600 11.5px/1.4 var(--font-ui); letter-spacing: var(--font-letter-spacing-caps); text-transform: uppercase; }
+.net-supply__fig dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; }
+.net-supply .swn-amount { flex-wrap: wrap; max-width: 100%; white-space: normal; }
+.net-meter { display: block; width: 100%; height: 12px; }
+.net-meter__track { fill: var(--theme-selected); }
+.net-meter__a { fill: var(--theme-data-1); }
+.net-meter__b { fill: var(--theme-data-3); }
+.net-meter__legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--theme-text-secondary); }
+.net-meter__legend li { display: inline-flex; align-items: center; gap: 8px; }
+.net-meter__legend i { width: 10px; height: 10px; border-radius: 3px; background: var(--theme-selected); box-shadow: inset 0 0 0 1px var(--theme-control-border); }
+.net-meter__legend .is-a i { background: var(--theme-data-1); box-shadow: none; }
+.net-meter__legend .is-b i { background: var(--theme-data-3); box-shadow: none; }
+
+/* The seven tables as one ribbon: each table keeps its family colour, the marker is where an equal share would end. */
+.ex-ribbon { display: block; width: calc(100% - 48px); height: 14px; margin: 0 24px 16px; }
+@media (max-width: 719.98px) { .ex-ribbon { width: calc(100% - 32px); margin-inline: 16px; } }
+.ex-ribbon rect { fill: var(--fam); }
+.ex-ribbon__empty { fill: var(--theme-selected) !important; }
+.ex-activity__mark { stroke: var(--theme-text); stroke-width: 0.6; vector-effect: non-scaling-stroke; opacity: 0.75; }
+.ex-activity__legend { margin: 10px 0 0; padding: 0 24px; }
+@media (max-width: 719.98px) { .ex-activity__legend { padding-inline: 16px; } }
+
+/* ---- Miners ------------------------------------------------------------------------------------------- */
+.net-bars { display: flex; margin: 0; padding: 0; list-style: none; flex-direction: column; gap: 12px; }
+.net-bar { display: grid; gap: 6px 14px; align-items: center; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "who n" "bar bar"; }
+.net-bar__who { grid-area: who; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.net-bar__rank { flex: none; width: 2ch; color: var(--theme-text-secondary); font: 600 13px/1 var(--font-display); text-align: right; font-variant-numeric: tabular-nums; }
+.net-bar__n { grid-area: n; font: 600 14px/1 var(--font-display); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.net-bar__n span { margin-left: 6px; color: var(--theme-text-secondary); font: 500 12.5px/1 var(--font-ui); }
+.net-bar svg { grid-area: bar; display: block; width: 100%; height: 6px; }
+.net-bar__track { fill: var(--theme-selected); }
+.net-bar__fill { fill: var(--theme-data-1); }
+@media (min-width: 720px) { .net-bar { grid-template-columns: minmax(0, 360px) minmax(0, 1fr) auto; grid-template-areas: "who bar n"; } }
+.net-callout { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+.net-callout p { margin: 0; max-width: 70ch; }
+
+/* ---- Supply ------------------------------------------------------------------------------------------- */
+.net-cap { display: flex; flex-direction: column; gap: 16px; }
+.net-cap__fig { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font: 600 clamp(2rem, 1.2rem + 3.4vw, 3.5rem)/1.05 var(--font-display); letter-spacing: -0.03em; }
+.net-cap__fig .swn-amount { flex-wrap: wrap; max-width: 100%; white-space: normal; }
+.net-cap__sub { color: var(--theme-text-secondary); font: 400 15px/1.5 var(--font-ui); letter-spacing: 0; }
+.net-why { color: var(--theme-text-secondary); font-size: 13.5px; line-height: 1.5; }
+
+/* ---- Overview hero additions -------------------------------------------------------------------------- */
+.ex-eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; }
+.ex-hero__lead { margin: 0; max-width: 56ch; }

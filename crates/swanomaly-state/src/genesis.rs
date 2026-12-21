@@ -20,8 +20,8 @@ use swanomaly_primitives::params::{
     TRAIN_H_MAX, TRAIN_K_MAX, TRAINING_OFF, VESTING_DURATION_BLOCKS, VESTING_LOCKED_BPS,
 };
 use swanomaly_primitives::state::{
-    Account, ChainTotals, DatasetRecord, DifficultyAnchor, ModelParams, ModelRecord, TABLE_ACTIVE, TableState,
-    TestnetParticipant, TokenomicsParams, TrainingParams, Vesting,
+    Account, ChainTotals, DatasetRecord, DifficultyAnchor, FounderPayoutRecord, ModelParams, ModelRecord, TABLE_ACTIVE,
+    TableState, TestnetParticipant, TokenomicsParams, TrainingParams, Vesting,
 };
 use swanomaly_primitives::transaction::{MultisigPolicy, TableEntry};
 use swanomaly_primitives::{Address, Network};
@@ -58,6 +58,9 @@ pub struct GenesisConfig {
     /// The AI models the chain trains and when training starts (ADR 0142). Empty `models`: the chain trains nothing and the genesis
     /// state holds no model entry.
     pub training: TrainingGenesis,
+    /// Where the Development Fund credits of every block go instead of `DEV_FUND` (ADR 0164). `None`: `DEV_FUND`, and the genesis state
+    /// holds no payout record, so its root is the one it had before the rule.
+    pub founder_payout: Option<Address>,
 }
 
 /// The genesis of one table's model (ADR 0142). The weights are given, not derived here: the state crate holds no model code, the
@@ -128,6 +131,12 @@ pub enum GenesisError {
     /// A tokenomics parameter is out of range.
     #[error("invalid tokenomics parameters")]
     InvalidTokenomics,
+    /// A mainnet genesis does not carry the tokenomics of the brief (review F7).
+    #[error("the mainnet tokenomics differ from the brief")]
+    TokenomicsNotBrief,
+    /// The founder's payout address is one of the protocol accounts (ADR 0164).
+    #[error("the founder payout address is a protocol account")]
+    PayoutIsProtocolAccount,
     /// A devnet faucet on testnet or mainnet.
     #[error("the faucet exists only on the devnet")]
     FaucetOutsideDevnet,
@@ -233,6 +242,18 @@ fn check_training(config: &GenesisConfig) -> Result<(), GenesisError> {
     Ok(())
 }
 
+/// Range checks of the founder's tokenomics parameters (ADR 0087), and for a mainnet genesis their exact values: the ones of the brief, as
+/// amended by ADR 0115, 0128 and 0147, which `TokenomicsParams::brief_defaults` reads from the frozen parameters. A mainnet genesis with other
+/// values is refused; a change of these values is a change of tokenomics and needs an ADR the founder approves. This is a check of the
+/// genesis builder, not a rule of the chain: no block is judged by it.
+pub fn check_tokenomics_for(network: Network, t: &TokenomicsParams) -> Result<(), GenesisError> {
+    check_tokenomics(t)?;
+    if network == Network::Mainnet && *t != TokenomicsParams::brief_defaults(network) {
+        return Err(GenesisError::TokenomicsNotBrief);
+    }
+    Ok(())
+}
+
 /// Range checks of the founder's tokenomics parameters (ADR 0087).
 fn check_tokenomics(t: &TokenomicsParams) -> Result<(), GenesisError> {
     let bps = |v: u16| u64::from(v) <= BPS_DENOMINATOR;
@@ -288,12 +309,17 @@ fn check(config: &GenesisConfig) -> Result<(), GenesisError> {
             return Err(GenesisError::FamilyBand(v));
         }
     }
-    check_tokenomics(&config.tokenomics)?;
+    check_tokenomics_for(config.network, &config.tokenomics)?;
     check_training(config)?;
+    if let Some(payout) = &config.founder_payout
+        && ALL.iter().chain([TABLE_COUNCIL, DEV_FUND_VESTING].iter()).any(|name| *payout == protocol(name))
+    {
+        return Err(GenesisError::PayoutIsProtocolAccount);
+    }
     if config.network != Network::Devnet && !config.devnet_faucet.is_empty() {
         return Err(GenesisError::FaucetOutsideDevnet);
     }
-    // Brief F.6: protocol accounts and the founder's own keys never receive testnet payouts. Team
+    // Brief F.6: protocol accounts, the founder's own keys and his payout address never receive testnet payouts (review F6). Team
     // and testnet-fund addresses are excluded by the off-chain ledger before the list is frozen.
     let excluded: BTreeSet<Address> = ALL
         .iter()
@@ -304,6 +330,7 @@ fn check(config: &GenesisConfig) -> Result<(), GenesisError> {
                 .iter()
                 .flat_map(|p| p.keys.iter().map(Address::from_auth_key)),
         )
+        .chain(config.founder_payout)
         .collect();
     let mut seen = BTreeSet::new();
     let (mut payouts, mut faucet): (u128, u128) = (0, 0);
@@ -378,6 +405,9 @@ pub fn build(config: &GenesisConfig) -> Result<Genesis, GenesisError> {
         (TABLE_COUNCIL, &config.table_council_policy),
     ] {
         o.set_account(&protocol(name), &Account { multisig: Some(policy.clone()), ..Account::default() })?;
+    }
+    if let Some(address) = config.founder_payout {
+        o.put(StateKey::founder_payout(), &FounderPayoutRecord { address })?;
     }
     for entry in &config.tables {
         let mut entry = entry.clone();

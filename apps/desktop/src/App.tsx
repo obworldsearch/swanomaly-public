@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Logo } from "@swanomaly/ui/react";
 import { Badge, Banner, Button, ErrorState, Icon, type IconName, LiveIndicator } from "@swanomaly/ui/components";
 
+import { AIScreen } from "./AI.tsx";
 import { BlockFound } from "./BlockFound.tsx";
 import { Dashboard } from "./Dashboard.tsx";
 import { DevicesScreen } from "./Devices.tsx";
@@ -35,6 +36,7 @@ const GROUPS: Array<{ label: string; items: NavItem[] }> = [
     label: "Mine",
     items: [
       { id: "Dashboard", label: "Dashboard", icon: "grid", glyph: true },
+      { id: "AI", label: "AI trained by you", icon: "ai", glyph: true },
       { id: "Devices", label: "Devices", icon: "cpu" },
       { id: "Earnings", label: "Earnings", icon: "coins", glyph: true },
       { id: "Seals", label: "Seals", icon: "seal", glyph: true },
@@ -190,6 +192,7 @@ function Shell() {
           </div>
         ) : null}
         {screen === "Dashboard" ? <Dashboard go={go} /> : null}
+        {screen === "AI" ? <AIScreen /> : null}
         {screen === "Devices" ? <DevicesScreen state={s} onState={L.setState} /> : null}
         {screen === "Earnings" ? <EarningsScreen state={s} /> : null}
         {screen === "Seals" ? <SealsScreen /> : null}

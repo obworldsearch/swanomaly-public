@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import type { EarningsData } from "../src/commands.ts";
 import { DEFAULT_PREFS, detectBlock, effects, parsePrefs } from "../src/celebration.ts";
+import type { EngineView } from "../src/engine-view.ts";
 import { GPU_MISSING, HEAT_MARGIN_C, cpuHealth, gpuHealth, threadsText } from "../src/devices-view.ts";
 import { paidSince, startOfDay, summarise } from "../src/earnings-view.ts";
 import { GROUPS, familyColor, familyOfTable, tableInfo } from "../src/table-view.ts";
@@ -23,15 +24,21 @@ test("the processor card: mining, near the limit, paused for heat, idle, and a s
   assert.match(blind.detail, /does not report/);
 });
 
-test("the graphics card: turned off, no engine yet, near the limit, mining, and not found at all", () => {
-  const g = { engine: null, temperature_c: 50 };
+test("the graphics card: turned off, the processor mining instead (not a fault), near the limit, mining, and not found at all", () => {
+  const g = { temperature_c: 50 };
   const i = { enabled: true, mining: true, limitC: 85 };
+  const engine = (kind: EngineView["kind"]): EngineView => ({ kind, tone: "info", label: "", headline: "", detail: "", todo: null });
   assert.equal(gpuHealth(g, { ...i, enabled: false }).state, "turned-off");
-  assert.equal(gpuHealth(g, i).state, "no-engine");
-  assert.match(gpuHealth(g, i).detail, /processor keeps mining/);
-  assert.equal(gpuHealth({ engine: "cuda", temperature_c: 82 }, i).state, "near-limit");
-  assert.equal(gpuHealth({ engine: "cuda", temperature_c: 60 }, i).state, "mining");
-  assert.equal(gpuHealth({ engine: "cuda", temperature_c: 60 }, { ...i, mining: false }).state, "idle");
+  const noEngine = gpuHealth(g, { ...i, engine: engine("cpu-no-gpu-engine") });
+  assert.equal(noEngine.state, "no-engine");
+  assert.equal(noEngine.tone, "info", "no GPU engine for this computer is information, not a warning");
+  assert.match(noEngine.detail, /processor mines it/);
+  assert.equal(gpuHealth(g, { ...i, engine: engine("cpu-faster") }).label, "Processor is faster");
+  assert.equal(gpuHealth(g, { ...i, engine: engine("cpu-gpu-unusable") }).tone, "info");
+  assert.equal(gpuHealth(g, { ...i, engine: engine("none-card-only") }).tone, "warning", "the one case that costs blocks is the one that warns");
+  assert.equal(gpuHealth({ temperature_c: 82 }, i).state, "near-limit");
+  assert.equal(gpuHealth(g, { ...i, engine: engine("gpu") }).state, "mining");
+  assert.equal(gpuHealth(g, { ...i, mining: false }).state, "idle");
   assert.equal(GPU_MISSING.state, "missing");
   assert.equal(GPU_MISSING.tone, "neutral", "a missing card is not an error");
   assert.equal(threadsText({ threads: 8, cores: 16 }), "8 of 16 threads");
@@ -48,6 +55,12 @@ test("the 29 table ids map to a family, and the eight groups to a colour token",
   assert.equal(info.code, "HYD · table 3011");
   assert.equal(info.version, 2);
   assert.equal(tableInfo([99_000, 1])!.name, "Table 99000");
+  // A launch table is called by its own name and code, in its family colour.
+  const rain = tableInfo([1003, 1])!;
+  assert.equal(rain.name, "Extreme rainfall");
+  assert.equal(rain.code, "ATM-03 · table 1003");
+  assert.equal(rain.family?.group, "earth");
+  assert.equal(tableInfo([9004, 1])!.name, "Ionospheric blackout");
   assert.equal(tableInfo(null), null);
   assert.equal(GROUPS.length, 8);
   assert.equal(familyColor("infrastructure"), "var(--theme-family-infra)");
@@ -99,4 +112,11 @@ test("preferences default to a quiet celebration, survive garbage, and reduced m
   assert.deepEqual(effects(DEFAULT_PREFS, true), { sweep: false, chime: false });
   assert.deepEqual(effects({ celebrate: true, chime: true }, true), { sweep: false, chime: true });
   assert.deepEqual(effects({ celebrate: false, chime: true }, false), { sweep: false, chime: false });
+});
+
+test("a node's address prefix is shown as the network name, an unknown one as it came", async () => {
+  const { networkName } = await import("../src/status.ts");
+  assert.equal(networkName("swnm"), "mainnet");
+  assert.equal(networkName("tswnm"), "testnet");
+  assert.equal(networkName("xyz"), "xyz");
 });

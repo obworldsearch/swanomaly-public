@@ -30,7 +30,8 @@ export const kv = {
       }
       return;
     }
-    await SecureStore.setItemAsync(key, value);
+    // The rig keys stay on this device: not in a backup that another device could restore (review 2026-12-19, F9).
+    await SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
   },
   async remove(key: string): Promise<void> {
     if (isWeb) {

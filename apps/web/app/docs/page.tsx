@@ -13,14 +13,19 @@ const GLOSSARY: ReadonlyArray<readonly [string, string]> = [
   ["Cygnet", "The smallest unit of SWNM. 1 SWNM is 100,000,000 cygnets."],
   ["Difficulty", "How rare a simulated event must be for an attempt to win a block, in bits."],
   ["Draw", "The protocol’s random choice of one table for each block. It is part of consensus and cannot be steered."],
+  ["Discovery", "A candidate that has four proofs (plausible, not found elsewhere, reproduced, confirmed by an outside expert) and that the founder has confirmed. Nothing less is a discovery."],
   ["Family", "One of the 29 domains of the catalogue, such as atmosphere, ocean, energy or space weather."],
+  ["Hybrid address", "An address that needs two signatures to spend, one classical (Ed25519) and one post-quantum (ML-DSA-65). It starts with swnm1 on the mainnet."],
+  ["Model step", "The small training step every block applies to the model of its table, in integer arithmetic, recomputed by every node."],
   ["Nonce", "The number that, with the block template, gives an attempt its seed. The nonce of the winning attempt is in the block header."],
   ["Pool", "An operator that hands out templates paying its own address and pays its miners itself. The chain has no notion of a pool."],
   ["Rarity", "How extreme a simulated event is, in unitless bits. k bits means about 1 in 2^k attempts."],
   ["Replay", "Running an attempt again to check it. Every node replays the winning attempt of a block and every paid share before it accepts the block."],
+  ["Skill", "One minus a model's error over the error of a constant guess, on records the model never trained on. Above zero, the model beat the guess. It is a measurement, never a discovery."],
   ["Share", "A near-winning attempt, easier than a block, that every node replays and the protocol pays in the next block."],
-  ["Table", "A simulation scenario with its simulator, engines and a rarity curve. Twelve are active on the testnet."],
+  ["Table", "A simulation scenario with its simulator, engines and a rarity curve. The mainnet launch set is seven tables; the public testnet runs its own twelve."],
   ["Trace digest", "The hash of a simulation’s trace. The block header carries it, and a node that replays the attempt must obtain the same value."],
+  ["Window", "A run of 720 blocks. When it closes, the models' errors on it are published."],
   ["tSWNM", "The testnet’s coin. It has no value."],
 ];
 
@@ -56,11 +61,14 @@ export default function Docs() {
           <Card title="White paper" href="/whitepaper" tag="Concept">
             <p>The full design in one document: the idea, accounts, tokenomics, governance and the risks.</p>
           </Card>
+          <Card title="The AI trained by the miners" href="/ai" tag="Concept">
+            <p>Seven small models, trained by every block and graded every 720 blocks on records they never saw.</p>
+          </Card>
           <Card title="How it works" href="/how-it-works" tag="Concept">
             <p>The draw, the search, the reveal, the replay, the AI and the study, for complete beginners.</p>
           </Card>
           <Card title="Domains and tables" href="/domains" tag="Concept">
-            <p>The 29 domains and the twelve tables in play, one drawn per block.</p>
+            <p>The 29 domains and the seven launch tables, one drawn per block.</p>
           </Card>
           <Card title="SWNM" href="/token" tag="Concept">
             <p>The cap, the halving schedule, where each block goes and what is burned.</p>

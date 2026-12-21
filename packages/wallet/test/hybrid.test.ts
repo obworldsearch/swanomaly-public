@@ -7,6 +7,7 @@ import {
   CHAIN_ID,
   ML_DSA_65_PUBLIC_KEY_LEN,
   ML_DSA_65_SIGNATURE_LEN,
+  accountKey,
   addressBytes,
   decodeAddress,
   encodeAddress,
@@ -136,4 +137,16 @@ test("wiping a session that never derived a hybrid pair only zeroes the Ed25519 
   const key = keyPairOf(seed(5));
   wipeKeys(key);
   assert.ok(key.secret.every((b) => b === 0));
+});
+
+// The link tool of the testnet program (`swanomaly-link sign --same-words`) pays the hybrid mainnet address that the same 24 words give in a
+// mainnet wallet. The strings are pinned in crates/desktop-core/tests/link_cli.rs too: both languages must agree on them.
+test("the mainnet hybrid address of the all-'abandon … art' phrase is pinned for the link tool", () => {
+  const phrase = `${"abandon ".repeat(23)}art`;
+  const addressFor = (index: number) => {
+    const h = hybridKeyPairOf(accountKey(phrase, "mainnet", index).secret);
+    return encodeAddress(hybridAddressBytes(h.ed25519.publicKey, h.mlDsa.publicKey), "mainnet");
+  };
+  assert.equal(addressFor(0), "swnm1qxm2k6eyd6hluwg6lzhz99gzz4c8dj9mkvuhwapa");
+  assert.equal(addressFor(1), "swnm1q8e27rap5yxlm4a58c4gujhlfkx2673qfupv74lh");
 });

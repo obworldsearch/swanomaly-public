@@ -237,3 +237,163 @@ async fn a_hybrid_pool_address_and_hybrid_worker_addresses_are_accepted() {
     let (_, mut bad_pool) = worker(&pool.url, Some(&bad)).await;
     assert_eq!(bad_pool.submit_pool_share(raw(&share)).await.unwrap_err().code(), Code::InvalidArgument);
 }
+
+/// Review 2026-12-19, P-1: a block costs the node a check and goes to the node with no proof of work looked at by the pool, so a client that sends
+/// junk blocks used the node's rate limit (shared by every call of the pool) for the price of one token each. A block costs many tokens now: an
+/// honest miner finds one in hours, a flood of them is stopped after a few.
+#[tokio::test]
+async fn a_client_cannot_flood_the_node_through_the_pool_with_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, work) = start().await;
+    let t = template(address(9), 10, [1; 32], L, B);
+    work.send_replace(Some(template_reply(&t)));
+    let pool = start_pool(&url, address(9), Arc::new(Stand), BITS, 0, 10, dir.path()).await;
+    wait_round(&pool, 10).await;
+    let (mut node, _) = worker(&pool.url, Some(&text(&address(21)))).await;
+    let block = swanomaly_primitives::block::Block {
+        header: t.clone().into_header([5; 32], [6; 32]),
+        body: swanomaly_primitives::block::BlockBody { transactions: vec![], share_payouts: vec![] },
+    };
+    let mut refused = 0;
+    for _ in 0..8 {
+        if let Err(e) = node.submit_block(pb::RawRequest { raw: encode(&block).unwrap() }).await {
+            assert_eq!(e.code(), Code::ResourceExhausted);
+            refused += 1;
+        }
+    }
+    assert!(refused >= 5, "a burst of 8 blocks is mostly refused (refused {refused})");
+    assert!(chain.lock().unwrap().submitted_blocks.len() <= 3, "and little of it reaches the node");
+}
+
+/// Review 2026-12-19, P-2: the pool took 1,000 work streams in all and none of them was tied to a client, so one address could open all of them
+/// with workers that never read and the honest miners got "resource exhausted". A client has its own cap now.
+#[tokio::test]
+async fn one_client_cannot_take_all_the_work_streams_of_the_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _chain, work) = start().await;
+    let t = template(address(9), 10, [1; 32], L, B);
+    work.send_replace(Some(template_reply(&t)));
+    let pool = start_pool(&url, address(9), Arc::new(Stand), BITS, 0, 10_000, dir.path()).await;
+    wait_round(&pool, 10).await;
+    let mut kept = Vec::new();
+    let mut refused = 0;
+    for i in 0..8u8 {
+        let (mut node, _) = worker(&pool.url, Some(&text(&address(30 + i)))).await;
+        match node.subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone() }).await {
+            Ok(stream) => kept.push((node, stream)),
+            Err(e) => {
+                assert_eq!(e.code(), Code::ResourceExhausted);
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!(kept.len(), 4, "a client keeps the streams of its share ({} kept)", kept.len());
+    assert_eq!(refused, 4);
+}
+
+/// Review 2026-12-19, P-3: when the shares file refused the line, the share's key stayed reserved: the worker's retry was answered "already known"
+/// and the share was never credited. The key is released, so the retry is credited once the disk takes it again.
+#[tokio::test]
+async fn a_share_the_disk_refused_is_not_lost_for_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _chain, work) = start().await;
+    let pool_address = address(9);
+    let t10 = template(pool_address, 10, [1; 32], L, B);
+    work.send_replace(Some(template_reply(&t10)));
+    // The shares file exists but cannot be written to.
+    let path = dir.path().join("shares.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let journal = swanomaly_pool::ledger::Journal::unwritable(&path).unwrap();
+    let pool = start_pool_with(&url, pool_address, Arc::new(Stand), BITS, 0, 10_000, dir.path(), journal).await;
+    wait_round(&pool, 10).await;
+    let (_, mut worker_pool) = worker(&pool.url, Some(&text(&address(21)))).await;
+    let share = find(&t10, Class::PoolOnly, 0);
+    let first = worker_pool.submit_pool_share(raw(&share)).await.unwrap_err();
+    assert_eq!(first.code(), Code::Internal, "the pool says it cannot record the share");
+    // Not `already_known`: the retry is looked at again (and refused again here, since the disk still refuses it).
+    let retry = worker_pool.submit_pool_share(raw(&share)).await.unwrap_err();
+    assert_eq!(retry.code(), Code::Internal, "the key was released: the retry reaches the journal again");
+}
+
+/// An engine that disagrees with every share: each one that passes the hash test is refused after its replay.
+struct Liar;
+
+impl swanomaly_state::replay::AttemptReplay for Liar {
+    fn replay(
+        &self,
+        _: u32,
+        _: u32,
+        _: &[u8; 32],
+        _: i64,
+    ) -> Result<swanomaly_state::replay::Replayed, swanomaly_state::replay::ReplayError> {
+        Ok(swanomaly_state::replay::Replayed { trace_digest: [0xee; 32], wins_block: false, wins_share: false })
+    }
+}
+
+/// Review 2026-12-19, P-4: a client that keeps sending shares that pass the hash test and fail the replay used up the replay slots for nothing. After a
+/// few refusals its shares are turned away before they cost a replay.
+#[tokio::test]
+async fn a_client_whose_shares_keep_failing_the_replay_is_turned_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _chain, work) = start().await;
+    let pool_address = address(9);
+    let t10 = template(pool_address, 10, [1; 32], L, B);
+    work.send_replace(Some(template_reply(&t10)));
+    let pool = start_pool(&url, pool_address, Arc::new(Liar), BITS, 0, 10_000, dir.path()).await;
+    wait_round(&pool, 10).await;
+    let (_, mut w) = worker(&pool.url, Some(&text(&address(21)))).await;
+    for n in 0..swanomaly_pool::gate::STRIKES_TO_BAN as usize {
+        let e = w.submit_pool_share(raw(&find(&t10, Class::PoolOnly, n))).await.unwrap_err();
+        assert_eq!(e.code(), Code::InvalidArgument, "refused after its replay, share {n}");
+    }
+    let e = w.submit_pool_share(raw(&find(&t10, Class::PoolOnly, 99))).await.unwrap_err();
+    assert_eq!(e.code(), Code::ResourceExhausted, "the next one is turned away without a replay");
+    assert!(e.message().contains("refused shares"), "{}", e.message());
+}
+
+/// An engine that takes its time.
+struct Slow;
+
+impl swanomaly_state::replay::AttemptReplay for Slow {
+    fn replay(
+        &self,
+        a: u32,
+        b: u32,
+        seed: &[u8; 32],
+        c: i64,
+    ) -> Result<swanomaly_state::replay::Replayed, swanomaly_state::replay::ReplayError> {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        Stand.replay(a, b, seed, c)
+    }
+}
+
+/// P-4: one client cannot hold every replay slot (the test pool has 4: a client holds 2).
+#[tokio::test]
+async fn one_client_does_not_take_every_replay_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _chain, work) = start().await;
+    let pool_address = address(9);
+    let t10 = template(pool_address, 10, [1; 32], L, B);
+    work.send_replace(Some(template_reply(&t10)));
+    let pool = start_pool(&url, pool_address, Arc::new(Slow), BITS, 0, 10_000, dir.path()).await;
+    wait_round(&pool, 10).await;
+    let (_, w) = worker(&pool.url, Some(&text(&address(21)))).await;
+    let mut calls = Vec::new();
+    for n in 0..4 {
+        let mut w = w.clone();
+        let share = raw(&find(&t10, Class::PoolOnly, n));
+        calls.push(tokio::spawn(async move { w.submit_pool_share(share).await }));
+    }
+    let mut taken = 0;
+    let mut turned = 0;
+    for c in calls {
+        match c.await.unwrap() {
+            Ok(_) => taken += 1,
+            Err(e) => {
+                assert_eq!(e.code(), Code::ResourceExhausted, "{e}");
+                turned += 1;
+            }
+        }
+    }
+    assert_eq!((taken, turned), (2, 2), "a client holds two of the four slots");
+}

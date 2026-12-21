@@ -181,6 +181,15 @@ impl ChainDb {
         Ok(())
     }
 
+    /// Removes the header and body of a block that is not on the best chain.
+    pub fn delete_block(&self, hash: &Hash) -> Result<(), DbError> {
+        let mut batch = WriteBatch::default();
+        batch.delete_cf(self.cf(HEADERS)?, hash);
+        batch.delete_cf(self.cf(BODIES)?, hash);
+        self.db.write(batch)?;
+        Ok(())
+    }
+
     fn write_state(&self, batch: &mut WriteBatch, writes: &BTreeMap<StateKey, Option<Vec<u8>>>) -> Result<(), DbError> {
         let cf = self.cf(STATE)?;
         for (key, value) in writes {
@@ -415,6 +424,11 @@ pub trait ChainStore {
     fn init_genesis(&mut self, hash: &Hash, block: &Block, changes: &ChangeSet) -> Result<(), DbError>;
     /// Stores a block without connecting it.
     fn put_block(&mut self, hash: &Hash, block: &Block) -> Result<(), DbError>;
+    /// Removes a stored block that is not on the best chain (a side block evicted to bound the storage). Stores that keep nothing
+    /// beyond the best chain may ignore it.
+    fn delete_block(&mut self, _hash: &Hash) -> Result<(), DbError> {
+        Ok(())
+    }
     /// Connects a validated block on top of the tip, atomically.
     fn connect(&mut self, hash: &Hash, block: &Block, changes: &ChangeSet, undo: &Undo) -> Result<(), DbError>;
     /// Disconnects the tip block.
@@ -474,6 +488,9 @@ impl ChainStore for ChainDb {
     }
     fn put_block(&mut self, hash: &Hash, block: &Block) -> Result<(), DbError> {
         ChainDb::put_block(self, hash, block)
+    }
+    fn delete_block(&mut self, hash: &Hash) -> Result<(), DbError> {
+        ChainDb::delete_block(self, hash)
     }
     fn connect(&mut self, hash: &Hash, block: &Block, changes: &ChangeSet, undo: &Undo) -> Result<(), DbError> {
         ChainDb::connect(self, hash, block, changes, undo)

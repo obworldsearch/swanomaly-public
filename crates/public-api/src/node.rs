@@ -71,6 +71,22 @@ impl NodeApi for GrpcNode {
             .collect())
     }
 
+    async fn sponsorships(&self) -> Result<Vec<crate::SponsorshipView>, String> {
+        let r = self.client.clone().get_table_registry(pb::Empty {}).await.map_err(|s| s.message().to_string())?;
+        Ok(r.into_inner()
+            .sponsorships
+            .into_iter()
+            .map(|s| crate::SponsorshipView {
+                id: hex::encode(s.id),
+                table_id: s.table_id,
+                weight: s.weight,
+                start_height: s.start_height,
+                end_height: s.end_height,
+                pool_remaining: s.pool_remaining,
+            })
+            .collect())
+    }
+
     async fn network(&self) -> Result<NodeNetwork, String> {
         let n = self.client.clone().get_network_info(pb::Empty {}).await.map_err(|s| s.message().to_string())?;
         let n = n.into_inner();

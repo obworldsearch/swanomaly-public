@@ -42,6 +42,8 @@ export interface ReportInput {
   health: { node: string; api: string } | null;
   miner: { running: boolean; height: number | null; rate: number | null; shares: number; sharesAccepted: number; blocks: number; error: string | null };
   online: boolean;
+  /** What the miner says about the engine of the table being mined (one line), when known. */
+  engine?: string | null;
   logs: readonly string[];
   generated: string;
 }
@@ -74,6 +76,7 @@ export function diagnosticsReport(i: ReportInput): string {
     `Attempts per second: ${i.miner.rate ?? "unknown"}`,
     `Shares: ${i.miner.sharesAccepted} accepted of ${i.miner.shares} sent`,
     `Blocks found: ${i.miner.blocks}`,
+    `Engine: ${i.engine ?? "not reported"}`,
     `Last error: ${i.miner.error ?? "none"}`,
     "",
     `[Log, last ${Math.min(i.logs.length, REPORT_LINES)} lines]`,

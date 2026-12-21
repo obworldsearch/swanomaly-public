@@ -1,18 +1,23 @@
 "use server";
 // Form actions of the portal. They run on the server with the caller's identity and redirect back
 // with a plain-English notice; the API enforces roles, quotas and the safety screening.
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { post } from "@/lib/api";
+import { NOTICE_COOKIE, NOTICE_SECONDS, encodeNotice } from "@/lib/notice";
+import { segment } from "@/lib/path";
 
 function text(fd: FormData, name: string): string {
   const v = fd.get(name);
   return typeof v === "string" ? v.trim() : "";
 }
 
-function back(path: string, r: { ok: true } | { ok: false; detail: string }, done: string): never {
-  const q = r.ok ? `done=${encodeURIComponent(done)}` : `error=${encodeURIComponent(r.detail)}`;
-  redirect(`${path}${path.includes("?") ? "&" : "?"}${q}`);
+async function back(path: string, r: { ok: true } | { ok: false; detail: string }, done: string): Promise<void> {
+  // The notice goes in a cookie set here, not in the address: an address anyone can write must not be able to put text on the page (E-3).
+  const value = r.ok ? encodeNotice("done", done) : encodeNotice("error", r.detail);
+  (await cookies()).set(NOTICE_COOKIE, value, { httpOnly: true, sameSite: "lax", path: "/", maxAge: NOTICE_SECONDS, secure: process.env.NODE_ENV === "production" });
+  redirect(path);
 }
 
 function key(): string {
@@ -31,13 +36,13 @@ export async function requestStudy(fd: FormData): Promise<void> {
     },
     key(),
   );
-  if (r.ok) back(`/studies/${r.data.id}`, r, "Study requested. Seal your model with the client tool and upload it.");
-  back("/studies", r, "");
+  if (r.ok) await back(`/studies/${segment(r.data.id)}`, r, "Study requested. Seal your model with the client tool and upload it.");
+  await back("/studies", r, "");
 }
 
 export async function withdrawStudy(fd: FormData): Promise<void> {
-  const id = text(fd, "id");
-  back(`/studies/${id}`, await post(`/v1/studies/${id}/withdraw`, {}), "Withdrawal sent to the Private Compute Cluster.");
+  const id = segment(text(fd, "id"));
+  await back(`/studies/${id}`, await post(`/v1/studies/${id}/withdraw`, {}), "Withdrawal sent to the Private Compute Cluster.");
 }
 
 export async function orderCampaign(fd: FormData): Promise<void> {
@@ -51,8 +56,8 @@ export async function orderCampaign(fd: FormData): Promise<void> {
     },
     key(),
   );
-  if (r.ok) back(`/campaigns/${r.data.id}`, r, "Campaign ordered. We will send the order form for signature.");
-  back("/campaigns", r, "");
+  if (r.ok) await back(`/campaigns/${segment(r.data.id)}`, r, "Campaign ordered. We will send the order form for signature.");
+  await back("/campaigns", r, "");
 }
 
 export async function createReport(fd: FormData): Promise<void> {
@@ -60,25 +65,25 @@ export async function createReport(fd: FormData): Promise<void> {
   const id = text(fd, "id");
   const source = kind === "card" ? { type: "card", release: id } : { type: "study", study: id };
   const r = await post<{ id: string }>("/v1/reports", { source }, key());
-  if (r.ok) back(`/reports/${r.data.id}`, r, "Report ready.");
-  back("/reports", r, "");
+  if (r.ok) await back(`/reports/${segment(r.data.id)}`, r, "Report ready.");
+  await back("/reports", r, "");
 }
 
 export async function createSchedule(fd: FormData): Promise<void> {
   const kind = text(fd, "kind");
   const id = text(fd, "id");
   const source = kind === "card" ? { type: "card", release: id } : { type: "study", study: id };
-  back("/reports", await post("/v1/report-schedules", { source, title: text(fd, "title"), every_days: Number(text(fd, "every_days")) }, key()), "Report scheduled.");
+  await back("/reports", await post("/v1/report-schedules", { source, title: text(fd, "title"), every_days: Number(text(fd, "every_days")) }, key()), "Report scheduled.");
 }
 
 export async function createDataset(fd: FormData): Promise<void> {
-  back("/datasets", await post("/v1/datasets", { study: text(fd, "study"), content: text(fd, "content") }, key()), "Extract ready.");
+  await back("/datasets", await post("/v1/datasets", { study: text(fd, "study"), content: text(fd, "content") }, key()), "Extract ready.");
 }
 
 export async function datasetLink(fd: FormData): Promise<void> {
-  const r = await post<{ url: string }>(`/v1/datasets/${text(fd, "id")}/link`, {});
+  const r = await post<{ url: string }>(`/v1/datasets/${segment(text(fd, "id"))}/link`, {});
   if (r.ok) redirect(r.data.url);
-  back("/datasets", r, "");
+  await back("/datasets", r, "");
 }
 
 /** What a form that creates a secret shows once. */
@@ -95,7 +100,7 @@ export async function createRule(_prev: SecretState, fd: FormData): Promise<Secr
 }
 
 export async function revokeClient(fd: FormData): Promise<void> {
-  back("/api-access", await post(`/v1/api-clients/${text(fd, "id")}/revoke`, {}), "Client revoked.");
+  await back("/api-access", await post(`/v1/api-clients/${segment(text(fd, "id"))}/revoke`, {}), "Client revoked.");
 }
 
 export async function createClient(_prev: SecretState, fd: FormData): Promise<SecretState> {
@@ -105,11 +110,11 @@ export async function createClient(_prev: SecretState, fd: FormData): Promise<Se
 }
 
 export async function openTicket(fd: FormData): Promise<void> {
-  back("/support", await post("/v1/support/tickets", { subject: text(fd, "subject"), text: text(fd, "text") }, key()), "Ticket opened.");
+  await back("/support", await post("/v1/support/tickets", { subject: text(fd, "subject"), text: text(fd, "text") }, key()), "Ticket opened.");
 }
 
 export async function addUser(fd: FormData): Promise<void> {
-  back(
+  await back(
     "/team",
     await post("/v1/team", { subject: text(fd, "subject"), email: text(fd, "email"), name: text(fd, "name"), role: text(fd, "role") }, key()),
     "User added. They sign in through your single sign-on.",

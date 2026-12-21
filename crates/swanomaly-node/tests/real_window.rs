@@ -1,4 +1,4 @@
-//! The six launch models trained by the chain itself on their real-data files, two held-out windows (an internal working paper).
+//! The seven launch models trained by the chain itself on their real-data files, two held-out windows (an internal working paper).
 //!
 //! Ignored without the files: `SWANOMALY_REAL_DATA_DIR=<dir with the pinned <table id>.rds files> cargo test -p swanomaly-node --features devnet --test real_window -- --ignored --nocapture`.
 
@@ -14,17 +14,17 @@ use swanomaly_node::train::{RealChoice, use_real_data_with};
 use swanomaly_rpc::{Backend, dispatch};
 use swanomaly_state::genesis;
 
-const SIX: [&str; 6] = ["ATM-03", "ATM-04", "SWX-01", "SPA-06", "FIN-01", "PHY-12"];
+const SEVEN: [&str; 7] = ["ATM-03", "ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"];
 const BLOCKS: u64 = 1_500;
 
 #[test]
 #[ignore = "needs the real files and several minutes: SWANOMALY_REAL_DATA_DIR=<dir> cargo test -p swanomaly-node --features devnet --test real_window -- --ignored --nocapture"]
-fn the_chain_trains_the_six_models_and_posts_the_first_window() {
+fn the_chain_trains_the_seven_models_and_posts_the_first_window() {
     let dir = std::path::PathBuf::from(std::env::var("SWANOMALY_REAL_DATA_DIR").expect("SWANOMALY_REAL_DATA_DIR"));
     swanomaly_mined_train::real::install_dir(&dir).unwrap();
     let keys = DevnetKeys::derive().unwrap();
     let mut config = keys.genesis_config().unwrap();
-    config.tables.retain(|t| SIX.contains(&String::from_utf8_lossy(&t.code).as_ref()));
+    config.tables.retain(|t| SEVEN.contains(&String::from_utf8_lossy(&t.code).as_ref()));
     for t in &mut config.tables {
         t.base_weight = genesis::LAUNCH_BASE_WEIGHT;
     }
@@ -32,7 +32,7 @@ fn the_chain_trains_the_six_models_and_posts_the_first_window() {
     eprintln!("tables in the genesis: {present:?}");
     config.training.models.retain(|m| present.contains(&m.table_id));
     config.training.start_height = 0;
-    let choices: Vec<RealChoice> = [(1003, 8), (1004, 8), (8006, 0), (9001, 0), (15001, 4), (23012, 8)]
+    let choices: Vec<RealChoice> = [(1003, 8), (1004, 8), (8006, 0), (9001, 0), (9004, 8), (15001, 4), (23012, 8)]
         .into_iter()
         .filter(|(id, _)| present.contains(id))
         .map(|(table_id, hidden)| RealChoice { table_id, hidden, k: 32, lr_q16: 32_768 })

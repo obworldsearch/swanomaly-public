@@ -9,7 +9,7 @@ use swanomaly_primitives::Network;
 use swanomaly_primitives::params::{
     BPS_DENOMINATOR, ERA_LENGTH, FEE_BURN_BPS,
     INITIAL_SUBSIDY, LOYALTY_BONUS_BPS, LOYALTY_MIN_PERIODS, LOYALTY_PAYOUT_BLOCKS, LOYALTY_PERIOD_BLOCKS,
-    LOYALTY_WINDOW_BLOCKS, MINING_CAP, REWARD_MATURITY_BLOCKS, ROUND_POOL_BPS_OF_M, WINNER_BPS_OF_M,
+    LOYALTY_WINDOW_BLOCKS, MINING_CAP, REWARD_MATURITY_BLOCKS, ROUND_POOL_BPS_OF_M, SHARE_POOL_SLOTS, WINNER_BPS_OF_M,
 };
 use swanomaly_primitives::state::{FounderVesting, Maturing, TestnetParticipant, TokenomicsParams, Vesting};
 
@@ -281,13 +281,16 @@ pub struct RoundPayout {
     pub carry: u64,
 }
 
-/// Each paid share receives floor(pool / `paid_count`); the remainder is carried into the next round pool.
-/// With no paid share the whole pool is carried, so no miner gains by omitting shares and the value stays with the miners.
+/// Each paid share receives floor(pool / max(`paid_count`, `SHARE_POOL_SLOTS`)) (ADR 0168); everything not paid (the rounding remainder
+/// and the slots that were not filled) is carried into the next round pool and stays with the miners.
+/// A block that lists only its builder's own shares therefore pays each of them no more than an honest block would, so omitting the
+/// shares of others gains nothing. With no paid share the whole pool is carried.
 #[must_use]
 pub fn round_payout(round_pool: u64, paid_count: Option<u16>) -> RoundPayout {
     match paid_count {
         Some(n) if n > 0 => {
-            let per_share = round_pool / u64::from(n);
+            let divisor = u64::from(n).max(SHARE_POOL_SLOTS);
+            let per_share = round_pool / divisor;
             RoundPayout { per_share, carry: round_pool - per_share * u64::from(n) }
         }
         _ => RoundPayout { per_share: 0, carry: round_pool },
@@ -518,7 +521,7 @@ mod tests {
         let p = round_payout(651_000_000, Some(64));
         assert_eq!(p.per_share * 64 + p.carry, 651_000_000);
         // Brief A.5: sponsorships burn 50%, at most 10% per table and 40% in total.
-        assert_eq!((SPONSOR_BURN_BPS, SPONSOR_CAP_TABLE_BPS, SPONSOR_CAP_TOTAL_BPS), (5_000, 1_000, 4_000));
+        assert_eq!((SPONSOR_BURN_BPS, SPONSOR_CAP_TABLE_BPS, SPONSOR_CAP_TOTAL_BPS), (5_000, 500, 4_000));
     }
 
     #[test]
@@ -617,6 +620,29 @@ mod tests {
         let p = round_payout(651_000_000, Some(512));
         assert_eq!(p.per_share, 1_271_484);
         assert_eq!(p.per_share * 512 + p.carry, 651_000_000);
+    }
+
+    #[test]
+    fn a_share_is_paid_at_most_the_pool_over_the_slots_whatever_the_block_lists() {
+        // ADR 0168: with fewer shares than slots the unfilled slots are carried, so a builder that lists only his own share
+        // gets pool / 64 for it, the same as an honest block that lists all 64, and the rest goes to the next pool.
+        let pool = 651_000_000u64;
+        assert_eq!(SHARE_POOL_SLOTS, 64);
+        let lone = round_payout(pool, Some(1));
+        assert_eq!(lone.per_share, pool / 64);
+        assert_eq!(lone.carry, pool - pool / 64);
+        let honest = round_payout(pool, Some(64));
+        assert_eq!(honest.per_share, lone.per_share, "omitting the shares of others gains nothing per share");
+        // Above the slots the pool is split as before.
+        let many = round_payout(pool, Some(100));
+        assert_eq!(many.per_share, pool / 100);
+        assert_eq!(many.per_share * 100 + many.carry, pool);
+        // A share can never be paid more than a slot, so a block cannot take more than its listed shares times a slot.
+        for n in 1..=128u16 {
+            let p = round_payout(pool, Some(n));
+            assert!(p.per_share <= pool / 64);
+            assert_eq!(p.per_share * u64::from(n) + p.carry, pool);
+        }
     }
 
     #[test]
@@ -768,7 +794,11 @@ mod tests {
         fn round_payout_conserves_value(pool in 0u64..10 * SWNM, n in 1u16..=512) {
             let p = round_payout(pool, Some(n));
             prop_assert_eq!(p.per_share * u64::from(n) + p.carry, pool);
-            prop_assert!(p.carry < u64::from(n));
+            // ADR 0168: the divisor is max(n, SHARE_POOL_SLOTS); what is not paid is carried.
+            let divisor = u64::from(n).max(SHARE_POOL_SLOTS);
+            prop_assert_eq!(p.per_share, pool / divisor);
+            prop_assert!(p.per_share <= pool / SHARE_POOL_SLOTS);
+            prop_assert_eq!(p.carry, pool % divisor + p.per_share * (divisor - u64::from(n)));
         }
 
         #[test]

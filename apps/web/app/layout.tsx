@@ -16,14 +16,14 @@ import { MainShell } from "@/components/MainShell";
 import { SiteNav, type Item } from "@/components/SiteNav";
 import { ThemeSwitch } from "@/components/ThemeSwitch";
 import { contact } from "@/lib/contact";
-import { FOOTER, NAV_MAIN, NAV_MORE, companion, indexingAllowed, siteOrigin, type NavLink } from "@/lib/site";
+import { FOOTER, MAINNET_LIVE, NAV_MAIN, NAV_MORE, indexingAllowed, linkTarget, siteOrigin, type NavLink } from "@/lib/site";
 
 import "./globals.css";
 import "./site.css";
 import "./pages.css";
 
 const DESCRIPTION =
-  "Swanomaly is a proof-of-work chain whose mining work is rare-scenario exploration in scientific simulations. Every node replays the winning attempt. Public testnet.";
+  "Swanomaly is a proof-of-work chain whose mining work is rare-scenario exploration in scientific simulations, and whose every block also trains a small AI on real public data. Every node replays the winning attempt and recomputes the training.";
 
 export function generateMetadata(): Metadata {
   const allow = indexingAllowed();
@@ -50,7 +50,7 @@ export const viewport: Viewport = {
 };
 
 function toItem(l: NavLink): Item {
-  return l.external ? { href: l.href, label: l.label, to: companion(l.external) } : { href: l.href, label: l.label };
+  return l.external ? { href: l.href, label: l.label, to: linkTarget(l.external) } : { href: l.href, label: l.label };
 }
 
 const fontUrl = (f: string | { src: string }) => (typeof f === "string" ? f : f.src);
@@ -77,9 +77,15 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <p className="announce-inner">
             <span className="live-dot" aria-hidden="true" />
             <span>
-              <strong>Public testnet.</strong> tSWNM has no value.
+              {MAINNET_LIVE ? (
+                <strong>Mainnet.</strong>
+              ) : (
+                <>
+                  <strong>Public testnet.</strong> tSWNM has no value. The mainnet has not started.
+                </>
+              )}
             </span>
-            <Link href="/testnet">Testnet details</Link>
+            <Link href={MAINNET_LIVE ? "/status" : "/testnet"}>{MAINNET_LIVE ? "Network status" : "Testnet details"}</Link>
           </p>
         </div>
         <header className="site-header">
@@ -124,7 +130,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
                   {col.links.map((l) => (
                     <li key={`${l.href}-${l.label}`}>
                       {l.external ? (
-                        <a href={companion(l.external)}>
+                        <a href={linkTarget(l.external)}>
                           {l.label} <span aria-hidden="true">↗</span>
                         </a>
                       ) : (

@@ -5,23 +5,26 @@ import Link from "next/link";
 
 import { utc } from "@swanomaly/ui";
 
+import { AiPulse } from "@/components/AiBits";
 import { Callout, Page, PageHero, Section } from "@/components/blocks";
 import { PulseFacts, readPulse } from "@/components/NetworkPulse";
 import { api } from "@/lib/api";
 import { GROUP_SHORT, groupOfTable } from "@/lib/scene";
 import { companion } from "@/lib/site";
 
-export const metadata: Metadata = { title: "Network status", description: "Live state of the Swanomaly public testnet: height, latest blocks, active tables." };
+import "../wow.css";
+
+export const metadata: Metadata = { title: "Network status", description: "Live state of the Swanomaly network: height, addresses seen, latest blocks, active tables and the AI windows." };
 export const dynamic = "force-dynamic";
 
 export default async function StatusPage() {
-  const [pulse, blocks] = await Promise.all([readPulse(), api().blocks({ limit: 10 }).catch(() => [])]);
+  const [pulse, blocks, ai] = await Promise.all([readPulse(), api().blocks({ limit: 10 }).catch(() => []), api().ai().catch(() => null)]);
   const now = Math.floor(Date.now() / 1000);
   const tables = new Map((pulse.tables ?? []).map((t) => [t.table_id, t]));
   const active = (pulse.tables ?? []).filter((t) => t.status === "active");
   return (
     <Page>
-      <PageHero eyebrow="Status" title="Network status" lead="The public testnet, read live from the public API each time this page loads."
+      <PageHero eyebrow="Status" title="Network status" lead="The network this site reads, live from the public API each time the page loads. Unknown is written as unknown."
         seed={25}
       />
 
@@ -97,10 +100,17 @@ export default async function StatusPage() {
         </p>
       </Section>
 
+      <Section id="ai" eyebrow="The AI" title="The windows of the models" lead="Each table's small model is graded every 720 blocks. Until the first window closes there is no score.">
+        <AiPulse ai={ai} />
+        <p className="text-14">
+          What the models learn and how they are graded: <Link href="/ai">the AI trained by the miners</Link>.
+        </p>
+      </Section>
+
       <Section id="quiet" eyebrow="Good to know" title="A quiet chain is not always a broken one">
       <Callout tone="note">
         <p>
-          The testnet can be restarted, reset or paused for upgrades; the block time is a target, not a promise. If the figures above look stale for a long
+          A test network can be restarted, reset or paused for upgrades, and on every network the block time is a target, not a promise. If the figures above look stale for a long
           time, the explorer shows the chain itself, and the contact page says how to reach us.
         </p>
       </Callout>

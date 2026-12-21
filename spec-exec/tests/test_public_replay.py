@@ -101,7 +101,8 @@ def test_the_round_pool_is_conserved(pool: int, paid: int | None) -> None:
     per_share, carry = c.round_payout(pool, paid)
     n = paid or 0
     assert per_share * n + carry == pool
-    assert (per_share, carry) == ((0, pool) if n == 0 else (pool // n, pool % n))
+    # ADR 0168: the divisor is max(n, 64); what is not paid is carried.
+    assert (per_share, carry) == ((0, pool) if n == 0 else (pool // max(n, 64), pool - pool // max(n, 64) * n))
 
 
 def test_stand_in_semantics() -> None:

@@ -124,6 +124,7 @@ mod schema_tests {
             (StateKind::Heldout, 14),
             (StateKind::TrainingParams, 15),
             (StateKind::Dataset, 16),
+            (StateKind::FounderPayout, 17),
         ];
         for (kind, n) in numbers {
             assert_eq!(kind as u8, n, "{kind:?}");

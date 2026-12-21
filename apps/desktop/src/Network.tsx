@@ -5,6 +5,7 @@ import { Badge, Button, Input, Segmented, Select } from "@swanomaly/ui/component
 
 import { type Config, type Health, type State, commands, message } from "./commands.ts";
 import { useLive } from "./live.tsx";
+import { networkName } from "./status.ts";
 import { addressPrefix, addressProblem, endpointProblem, networkClosed, usesPreset, withNetwork } from "./network-view.ts";
 import { Card, ErrorNote, Facts, Note, Page, Saved } from "./ui.tsx";
 
@@ -28,7 +29,7 @@ function HealthCard({ health, online }: { health: Health | null; online: boolean
     };
   };
   const rows = [
-    row("Node", health?.node, (h: { network: string; height: number }) => `${h.network}, height ${h.height.toLocaleString("en-US")}`),
+    row("Node", health?.node, (h: { network: string; height: number }) => `${networkName(h.network)}, height ${h.height.toLocaleString("en-US")}`),
     row("Public API", health?.api, (h: { height: number }) => `indexed to height ${h.height.toLocaleString("en-US")}`),
   ];
   return (
@@ -43,7 +44,7 @@ function HealthCard({ health, online }: { health: Health | null; online: boolean
           The node does not answer. Check the endpoint below, and that the node or pool is running. Mining waits and tries again.
         </Note>
       ) : null}
-      <p className="dk-muted">The embedded pruned node comes in a later version; point the app at a node for now.</p>
+      <p className="dk-muted">This app connects to a node or a pool you choose; it does not run a node of its own.</p>
     </Card>
   );
 }

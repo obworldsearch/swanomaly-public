@@ -20,7 +20,6 @@ from . import schemas as s
 from . import train as tr
 from .execution import (
     BURN,
-    DEV_FUND,
     DEV_FUND_VESTING,
     TxError,
     apply,
@@ -65,6 +64,11 @@ class Chain:
     # ADR 0158: first height at which the unlocked coins of DEV_FUND_VESTING move to DEV_FUND
     # (1 on the mainnet, never elsewhere).
     founder_release_from: int = 2**64 - 1
+    # ADR 0151, ADR 0153, ADR 0165: the stall relief height and scale and the ASERT half-life of the network
+    # (never active, 1, 3,600 s on the devnet; height 1, 4, 1,200 s on the mainnet).
+    stall_relief_from: int = 2**64 - 1
+    stall_relief_scale: int = 1
+    asert_half_life: int = p.ASERT_HALF_LIFE
 
     def ancestors(self) -> list[bytes]:
         return self.hashes[::-1][: p.BEACON_DEPTH]
@@ -82,7 +86,7 @@ class Chain:
         return self.headers[-1]
 
 
-def expected_fields(state: State, chain: Chain) -> dict[str, Any]:
+def expected_fields(state: State, chain: Chain, timestamp: int) -> dict[str, Any]:
     height = chain.parent["height"] + 1
     ancestors = c.beacon_input(chain.ancestors(), chain.genesis_hash)
     table_id = c.draw(ancestors, state.draw_candidates())
@@ -91,7 +95,11 @@ def expected_fields(state: State, chain: Chain) -> dict[str, Any]:
         raise BlockError("header:table_id")
     # Global ASERT, then the work of this table: static offset and self-correcting term (ADR 0118).
     e = table["entry"]
-    l_bits = c.table_l(c.asert_l(state.anchor(), height, chain.parent["timestamp"]), e["work_offset"], table["u_t"])
+    asert_time = c.stall_relief_time(
+        chain.parent["timestamp"], timestamp, height, chain.stall_relief_from, chain.stall_relief_scale
+    )
+    l_global = c.asert_l(state.anchor(), height, asert_time, chain.asert_half_life)
+    l_bits = c.table_l(l_global, e["work_offset"], table["u_t"])
     rarity, alert = c.split(l_bits, e["alpha_q16"], table["c_t"], e["cal_min"], e["cal_max"])
     return {
         "table_id": table_id,
@@ -279,7 +287,9 @@ def run(
     b = c.subsidy(height, totals["mined_supply"], t)
     alloc = c.allocate(t, height, b, fees)
     operations, vesting = c.founder_shares(t, alloc)
-    st.credit_maturing(DEV_FUND, operations, height)
+    # ADR 0164: the fund account is the founder's payout address when the genesis has one, else DEV_FUND.
+    fund = st.fund_account()
+    st.credit_maturing(fund, operations, height)
     st.credit(DEV_FUND_VESTING, vesting)
     if c.founder_vesting_credit(t, height) != vesting:
         raise ValueError("corrupt founder vesting")
@@ -291,9 +301,9 @@ def run(
         if release > 0:
             vesting_account["balance"] -= release
             st.set_account(DEV_FUND_VESTING, vesting_account)
-            st.credit(DEV_FUND, release)
+            st.credit(fund, release)
     # Rounding remainders of the split of M and of the fees go to the operations account (ADR 0140).
-    st.credit(DEV_FUND, alloc["dust"])
+    st.credit(fund, alloc["dust"])
     st.credit_reward(header["miner"], alloc["winner"], height)
     st.credit(BURN, alloc["fee_burn"])
     st.set_totals(
@@ -355,7 +365,7 @@ def validate_block(
     # 4. Flags (none is defined), then the draw, version, L and b.
     if header["flags"] & ~p.KNOWN_FLAGS:
         raise BlockError("header:flags")
-    exp = expected_fields(state, chain)
+    exp = expected_fields(state, chain, header["timestamp"])
     for name in ("table_id", "table_version", "difficulty_bits", "rarity_bits"):
         if header[name] != exp[name]:
             raise BlockError(f"header:{name}")

@@ -1,0 +1,43 @@
+# SWX-04 v1 manifest (Appendix B.7). RESTRICTED: only [table] and [public] go into the
+# distributed package as manifest.public.toml (§9.12).
+
+[table]
+id = 9004                      # SWX-04
+code = "SWX-04"
+version = 1
+family = "SWX"
+sigil = 4
+cost_class = "S"               # catalogue S; measured 1.4e5 cycles mean, 3.9e5 p95 (README)
+safety_class = "P"
+
+[public]
+name = "Ionospheric blackout"
+validation = ["CA"]
+base_weight = 100
+alpha = 0.75
+cal_min_bits = 8.0
+cal_max_bits = 20.0            # capped (TDD amendment A1, signed 2026-12-15): measured to 16 bits, extrapolated to 20
+
+[budgets]
+cycles_max = 20_000_000
+memory_max_mib = 16
+checkpoints = 64
+descriptor_len = 6
+
+[private]
+tdd = "docs/tdd/SWX-04-v1.md"   # signed by delegation (ADR 0055), valid v1
+calibration_hash = ""
+descriptor_schema = "descriptor.toml"
+
+[robustness]
+# TDD §7.1 (ADR 0048): noise-driven (Poisson flares, static D-RAP map).
+dynamics = "noise-driven"
+variants = 8
+persistence = 6
+perturbation = "Shift of every word of substreams 1 and 2 by eps * v (v from substream 16 + j), eps = 1e-3"
+
+[review]
+srb_record = ""
+domain_reviewer = ""
+safety_reviewer = ""
+founder_delegate = ""

@@ -8,6 +8,7 @@
 @import "@swanomaly/design-tokens/tailwind.css";
 @import "@swanomaly/ui/cinema.css";
 @import "@swanomaly/ui/components.css";
+@import "@swanomaly/ui/wallet.css";
 @import "./wallet.css";
 @source "../../../packages/ui/src";
 

@@ -1,5 +1,5 @@
 // Public testnet notice: what it is, how to take part, the entry points, what is not proven yet.
-// Every claim comes from the repository: ADR 0135 (twelve tables), the protocol constants. The network facts
+// Every claim comes from the repository: ADR 0135 (the twelve tables of the testnet), the protocol constants. The network facts
 // (chain id, address prefix, entry points, package key) are read from lib/site.ts and nowhere else.
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -8,7 +8,7 @@ import { BLOCKS_PER_DAY } from "@swanomaly/ui";
 
 import { ButtonLink, Callout, Code, Facts, Page, PageHero, Section, Steps } from "@/components/blocks";
 import { PulseFacts, readPulse } from "@/components/NetworkPulse";
-import { LAUNCH_TABLES, NETWORK, endpoints, minerCommand } from "@/lib/site";
+import { NETWORK, TESTNET_TABLES, endpoints, minerCommand } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Public testnet",
@@ -84,7 +84,7 @@ export default async function Testnet() {
               "Measure your machine",
               <>
                 <p>It prints how many attempts per second your processor makes on the reference table.</p>
-                <Code label="Benchmark" copyLabel="the benchmark command">{"swanomaly-miner benchmark --table 1011"}</Code>
+                <Code label="Benchmark" copyLabel="the benchmark command">{"swanomaly-miner benchmark --table 1003"}</Code>
               </>,
             ],
             [
@@ -157,7 +157,7 @@ export default async function Testnet() {
             ["Coin", `${NETWORK.coin} (no value)`],
             ["Address prefix", <code key="p">{NETWORK.addressPrefix}</code>],
             ["Target block time", `${NETWORK.targetBlockSeconds} seconds`],
-            ["Tables in play", `${LAUNCH_TABLES.length} (one is drawn for every block)`],
+            ["Tables in play", `${TESTNET_TABLES.length} (one is drawn for every block)`],
             ["Node (gRPC over TLS)", <code key="n">{e.node}</code>],
             ["Table packages", <code key="k">{e.packages}</code>],
             ["Public API", <code key="a">{e.api}</code>],

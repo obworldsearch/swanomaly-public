@@ -123,12 +123,43 @@ impl<'de> Deserialize<'de> for Threads {
             Raw::Text(t) if t == "auto" => Ok(Threads::Auto),
             Raw::Text(t) => Err(serde::de::Error::custom(format!("threads must be \"auto\" or a number, not {t:?}"))),
             Raw::Count(0) => Err(serde::de::Error::custom("threads must be at least 1")),
-            Raw::Count(n) => Ok(Threads::Count(n)),
+            Raw::Count(n) => check_threads(n, max_threads()).map(Threads::Count).map_err(serde::de::Error::custom),
         }
     }
 }
 
+/// The most worker threads accepted on this machine: four per logical core, and at least 16. A count beyond that only wastes memory (one
+/// engine instance per thread) and is nearly always a typo or a pasted number (review 2026-12-19, L-6).
+#[must_use]
+pub fn max_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get).saturating_mul(4).max(16)
+}
+
+/// Checks a thread count against `max`.
+///
+/// # Errors
+/// A plain explanation when `n` is above `max`.
+pub fn check_threads(n: usize, max: usize) -> Result<usize, String> {
+    if n > max {
+        return Err(format!(
+            "threads must be at most {max} on this machine (four per logical core, at least 16), not {n}"
+        ));
+    }
+    Ok(n)
+}
+
 impl Threads {
+    /// Refuses a fixed count above [`max_threads`].
+    ///
+    /// # Errors
+    /// A plain explanation of the limit.
+    pub fn validated(self) -> Result<Threads, String> {
+        match self {
+            Threads::Count(n) => check_threads(n, max_threads()).map(Threads::Count),
+            Threads::Auto => Ok(self),
+        }
+    }
+
     /// The number of worker threads.
     #[must_use]
     pub fn resolve(self) -> usize {
@@ -242,5 +273,27 @@ mod pool_tests {
             toml::from_str("[node]\nendpoint = \"x\"\n[wallet]\npayout_address = \"a\"\npool_address = \"p\"\n")
                 .unwrap();
         assert_eq!(pooled.wallet.pool_address.as_deref(), Some("p"));
+    }
+}
+
+#[cfg(test)]
+mod thread_limit_tests {
+    use super::*;
+
+    /// Review 2026-12-19, L-6: a pasted or mistyped thread count is refused with a clear message.
+    #[test]
+    fn an_absurd_thread_count_is_refused() {
+        let text = |n: &str| {
+            format!(
+                "[node]\nendpoint = \"x\"\n[wallet]\npayout_address = \"x\"\n[devices]\ncpu = {{ threads = {n} }}\n"
+            )
+        };
+        let error = toml::from_str::<Config>(&text("100000000")).unwrap_err().to_string();
+        assert!(error.contains("threads"), "{error}");
+        assert!(toml::from_str::<Config>(&text("4")).is_ok());
+        assert!(check_threads(17, 16).unwrap_err().contains("at most 16"));
+        assert_eq!(check_threads(16, 16), Ok(16));
+        assert!(Threads::Count(100_000_000).validated().is_err());
+        assert_eq!(Threads::Auto.validated(), Ok(Threads::Auto));
     }
 }

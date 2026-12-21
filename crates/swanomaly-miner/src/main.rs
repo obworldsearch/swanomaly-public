@@ -149,6 +149,7 @@ fn settings(cli: &Cli) -> anyhow::Result<Settings> {
         .context("no payout address: pass --payout or set [wallet] payout_address")?;
     let threads =
         cli.threads.map_or_else(|| file.as_ref().map_or(Threads::Auto, |c| c.devices.cpu.threads), Threads::Count);
+    let threads = threads.validated().map_err(|e| anyhow::anyhow!("--threads: {e}"))?;
     ensure!(cli.batch > 0, "--batch must be at least 1");
     let section = file.as_ref().and_then(|c| c.packages.clone()).unwrap_or_default();
     let key_text = cli.release_key.clone().or(section.release_key);
@@ -196,7 +197,10 @@ fn main() -> anyhow::Result<()> {
                 let (n, took) = benchmark_library(path, (*table, *version), duration, *device)?;
                 (n, took, path.display().to_string())
             } else {
-                let threads = threads.unwrap_or_else(|| Threads::Auto.resolve());
+                let threads = match threads {
+                    Some(n) => Threads::Count(*n).validated().map_err(|e| anyhow::anyhow!("--threads: {e}"))?.resolve(),
+                    None => Threads::Auto.resolve(),
+                };
                 (
                     miner_core::benchmark(*table, *version, threads, duration)?,
                     duration,
@@ -232,7 +236,8 @@ fn main() -> anyhow::Result<()> {
         }
         None => {
             let status = Arc::new(Mutex::new(MinerStatus::default()));
-            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(async {
+            let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            let result = runtime.block_on(async {
                 // A miner that was connected and loses its node (restart, network drop) reconnects with a growing
                 // pause (2 s up to 30 s) instead of exiting; a failure before the first connection (wrong endpoint,
                 // bad address) still ends the process at once, so a misconfiguration is not hidden by retries.
@@ -259,7 +264,10 @@ fn main() -> anyhow::Result<()> {
                     }
                     pause = (pause * 2).min(30);
                 }
-            })
+            });
+            // A probe or a download still running on a blocking thread must not hold the process after Ctrl-C.
+            runtime.shutdown_timeout(Duration::from_secs(2));
+            result
         }
     }
 }

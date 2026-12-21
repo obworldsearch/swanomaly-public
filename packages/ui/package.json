@@ -13,7 +13,13 @@
     "./fonts.css": "./src/fonts.css",
     "./constellation": "./src/Constellation.tsx",
     "./components": "./src/components/index.ts",
-    "./components.css": "./src/components/components.css"
+    "./components.css": "./src/components/components.css",
+    "./wallet": "./src/wallet-index.ts",
+    "./wallet.css": "./src/wallet-ui.css",
+    "./discovery": "./src/discovery/index.ts",
+    "./discovery/verify": "./src/discovery/verify.ts",
+    "./discovery/ledger": "./src/discovery/ledger.ts",
+    "./discovery.css": "./src/discovery/discovery.css"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p .",

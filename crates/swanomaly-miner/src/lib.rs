@@ -21,11 +21,50 @@ use tonic::service::Interceptor;
 use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 
+/// How long the link to a node may stay silent before the miner treats it as dead (review 2026-12-19, M-2). tonic sets no timeout by
+/// default, so a node behind a dropped NAT entry, or one that accepts a connection and never answers, would leave a miner idle for ever.
+#[derive(Debug, Clone, Copy)]
+pub struct LinkTimeouts {
+    /// TCP connection and handshake.
+    pub connect: Duration,
+    /// A call, until the node's answer (for the work stream: until the stream is open; the stream itself is not cut).
+    pub request: Duration,
+    /// Interval of the HTTP/2 PING that keeps a quiet connection alive and shows a dead one (also while no call is open).
+    pub keep_alive_interval: Duration,
+    /// How long a PING may stay unanswered before the connection is closed.
+    pub keep_alive_timeout: Duration,
+    /// TCP keep-alive probes.
+    pub tcp_keepalive: Duration,
+}
+
+impl Default for LinkTimeouts {
+    fn default() -> LinkTimeouts {
+        LinkTimeouts {
+            connect: Duration::from_secs(10),
+            request: Duration::from_secs(30),
+            keep_alive_interval: Duration::from_secs(30),
+            keep_alive_timeout: Duration::from_secs(10),
+            tcp_keepalive: Duration::from_secs(30),
+        }
+    }
+}
+
 /// A gRPC channel to a node or a Gateway. `https://` endpoints (the public testnet and mainnet ones sit behind a TLS
 /// proxy) are checked against the operating system's trust store, like the package downloads (§22.3, no bundled roots);
-/// `http://` endpoints (a local node, the `WireGuard` network) stay plain.
+/// `http://` endpoints (a local node, the `WireGuard` network) stay plain. Timeouts and keep-alive are [`LinkTimeouts::default`].
 pub async fn connect_channel(url: &str) -> anyhow::Result<Channel> {
-    let mut endpoint = Endpoint::from_shared(url.to_string())?;
+    connect_channel_with(url, &LinkTimeouts::default()).await
+}
+
+/// [`connect_channel`] with the timeouts of the caller.
+pub async fn connect_channel_with(url: &str, timeouts: &LinkTimeouts) -> anyhow::Result<Channel> {
+    let mut endpoint = Endpoint::from_shared(url.to_string())?
+        .connect_timeout(timeouts.connect)
+        .timeout(timeouts.request)
+        .tcp_keepalive(Some(timeouts.tcp_keepalive))
+        .http2_keep_alive_interval(timeouts.keep_alive_interval)
+        .keep_alive_timeout(timeouts.keep_alive_timeout)
+        .keep_alive_while_idle(true);
     if url.starts_with("https://") {
         endpoint = endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?;
     }
@@ -378,14 +417,20 @@ fn start_job(
     Ok(Job { template_hash: work.template_hash, stop })
 }
 
-/// Runs `count` golden vectors through an engine when the table has embedded vectors.
+/// Runs the first golden vectors of the table through an engine. An engine mines only after it reproduced them (§12.4): a table whose
+/// vectors this miner does not carry is not mined (the package signature proves who built the engine, not that it reproduces the
+/// reference on this processor), and the log says so.
 fn golden_check(engine: &mut dyn Engine, key: (u32, u32)) -> anyhow::Result<bool> {
     if golden_vectors(key.0, key.1).is_err() {
-        tracing::info!(table = key.0, "no embedded golden vectors; the package signature vouches for the engine");
-        return Ok(true);
+        tracing::error!(
+            table = key.0,
+            version = key.1,
+            "this miner carries no golden vectors for the table, so its engine cannot be checked; not mining this table (update the miner)"
+        );
+        return Ok(false);
     }
     let (ok, n) = self_test(engine, STARTUP_GOLDEN)?;
-    if ok == n {
+    if n > 0 && ok == n {
         tracing::info!(table = key.0, version = key.1, vectors = n, "engine matches its golden vectors");
     } else {
         tracing::error!(
@@ -396,15 +441,16 @@ fn golden_check(engine: &mut dyn Engine, key: (u32, u32)) -> anyhow::Result<bool
             "engine fails its golden vectors; not mining this table"
         );
     }
-    Ok(ok == n)
+    Ok(n > 0 && ok == n)
 }
 
 /// Device time of one GPU batch. A card needs tens of thousands of attempts in flight to be efficient, so its batches are longer than a CPU batch; this still ends within the 2 s of §12.9.
 const GPU_BATCH_MILLIS: u128 = 1_200;
 
-/// How an engine rate is probed: batches grow by a factor of four from `start` attempts up to `max`; a batch that takes 1.5 s ends the probe whatever its size (a slow
-/// engine measures itself), and so does one of at least `enough` attempts that takes 0.4 s. A card measured on a few hundred attempts looks much slower than it is, because it
-/// needs tens of thousands in flight, hence `enough` = 8,192 for a GPU.
+/// How an engine rate is probed: batches grow by a factor of four from `start` attempts up to `max`; a batch of at least `enough` attempts that takes 0.4 s ends the probe, and so
+/// does the probe as a whole once it has run for 12 s. A card measured on a few hundred attempts looks much slower than it is, because it needs tens of thousands in flight, hence
+/// `enough` = 8,192 for a GPU. A table whose attempts are long on a card (ATM-03: about 4 s for one attempt) takes as long for 256 attempts as for 4,096, so a slow small batch
+/// must not end the probe: it would report 61 attempts per second for a card that does 2,400 and the miner would pick the processor.
 #[derive(Clone, Copy)]
 struct Probe {
     start: usize,
@@ -412,10 +458,19 @@ struct Probe {
     max: usize,
 }
 
+/// Longest a rate probe runs, all its batches together.
+const PROBE_BUDGET_MICROS: u128 = 12_000_000;
+
+/// Whether a probe stops after a batch of `n` attempts that took `micros`, `total_micros` into the probe.
+fn probe_done(probe: Probe, n: usize, micros: u128, total_micros: u128) -> bool {
+    n >= probe.max || (n >= probe.enough && micros >= 400_000) || total_micros >= PROBE_BUDGET_MICROS
+}
+
 /// Attempts per second of an engine on fixed seeds that are never mined (the largest batch of the probe gives the rate).
 fn engine_rate(engine: &mut NativeEngine, probe: Probe, rarity_bits: i64) -> anyhow::Result<u128> {
     let mut n = probe.start.max(1);
     let mut round = 0u64;
+    let mut total_micros = 0u128;
     loop {
         round += 1;
         let mut seeds = vec![[0u8; 32]; n];
@@ -428,7 +483,8 @@ fn engine_rate(engine: &mut NativeEngine, probe: Probe, rarity_bits: i64) -> any
         engine.run_batch(&seeds, rarity_bits, &mut out)?;
         let micros = began.elapsed().as_micros().max(1);
         let rate = n as u128 * 1_000_000 / micros;
-        if micros >= 1_500_000 || n >= probe.max || (n >= probe.enough && micros >= 400_000) {
+        total_micros += micros;
+        if probe_done(probe, n, micros, total_micros) {
             return Ok(rate);
         }
         n = (n * 4).min(probe.max);
@@ -458,16 +514,31 @@ fn gpu_engine(
     Ok(Some((Choice::Gpu(Arc::new(Mutex::new(engine)), batch), rate)))
 }
 
+/// The part of the settings that decides which engine a table is mined with.
+#[derive(Clone, Copy)]
+struct EngineSettings {
+    builtin: bool,
+    gpu: Option<u32>,
+    gpu_only: bool,
+    threads: usize,
+}
+
+impl EngineSettings {
+    fn of(s: &Settings) -> EngineSettings {
+        EngineSettings { builtin: s.builtin, gpu: s.gpu, gpu_only: s.gpu_only, threads: s.threads }
+    }
+}
+
 /// Picks the engine of a table: a verified package first, then the built-in reference engine.
 async fn choose_engine(
     node: &mut NodeConn,
     packages: &Arc<Packages>,
     key: (u32, u32),
     rarity_bits: i64,
-    s: &Settings,
+    es: EngineSettings,
 ) -> anyhow::Result<Option<Choice>> {
-    let (builtin, gpu, threads) = (s.builtin, s.gpu, s.threads);
-    let gpu_only = s.gpu_only && gpu.is_some();
+    let (builtin, gpu, threads) = (es.builtin, es.gpu, es.threads);
+    let gpu_only = es.gpu_only && gpu.is_some();
     // A node's public rate limit (§6.19) slows a miner down; it never stops it.
     let mut waits = 0u32;
     let registry = loop {
@@ -563,10 +634,22 @@ fn share_counted(status: &str) -> bool {
     matches!(status, "kept" | "pool_share")
 }
 
-/// Sends a share in the background and counts it once the node (or the pool) has replayed and kept it.
-fn send_share(route: &ShareRoute, share: &Found, verified: &Arc<std::sync::atomic::AtomicU64>) {
+/// Whether the `count`-th refused share is written to the log: the first one, then every hundredth, so that an engine that produces
+/// shares nobody accepts is seen at warn level without a flood (at most 20 shares leave the miner in a second).
+fn log_refusal(count: u64) -> bool {
+    count == 1 || count.is_multiple_of(100)
+}
+
+/// Sends a share in the background and counts it once the node (or the pool) has replayed and kept it. A share the node or the pool
+/// refuses is counted and logged at warn level (review 2026-12-19, L-5): a refusal is the only sign of an engine that diverges.
+fn send_share(
+    route: &ShareRoute,
+    share: &Found,
+    verified: &Arc<std::sync::atomic::AtomicU64>,
+    refused: &Arc<std::sync::atomic::AtomicU64>,
+) {
     let Ok(raw) = encode(&share_of(&share.work, &share.winning)) else { return };
-    let (route, verified) = (route.clone(), Arc::clone(verified));
+    let (route, verified, refused) = (route.clone(), Arc::clone(verified), Arc::clone(refused));
     tokio::spawn(async move {
         let reply = match route {
             ShareRoute::Node(mut node) => node.submit_share(pb::RawRequest { raw }).await,
@@ -576,8 +659,19 @@ fn send_share(route: &ShareRoute, share: &Found, verified: &Arc<std::sync::atomi
             Ok(r) if share_counted(&r.get_ref().status) => {
                 verified.fetch_add(1, Ordering::Relaxed);
             }
-            Ok(r) => tracing::debug!(status = %r.get_ref().status, "share not kept"),
-            Err(e) => tracing::debug!(error = %e.message(), "share refused"),
+            // Stale, already known and round-full shares are normal at a template switch: info, not a fault.
+            Ok(r) => tracing::info!(status = %r.get_ref().status, "share not kept"),
+            Err(e) => {
+                let count = refused.fetch_add(1, Ordering::Relaxed) + 1;
+                if log_refusal(count) {
+                    tracing::warn!(
+                        error = %e.message(),
+                        code = ?e.code(),
+                        refused_shares = count,
+                        "share refused by the node or the pool (an engine that does not reproduce the reference would show here)"
+                    );
+                }
+            }
         }
     });
 }
@@ -657,9 +751,10 @@ fn offer_share(
     route: &ShareRoute,
     share: &Found,
     verified: &Arc<std::sync::atomic::AtomicU64>,
+    refused: &Arc<std::sync::atomic::AtomicU64>,
 ) {
     if limiter.allow(Instant::now()) {
-        send_share(route, share, verified);
+        send_share(route, share, verified, refused);
     } else if limiter.dropped % 1_000 == 1 {
         tracing::debug!(dropped = limiter.dropped, "share rate cap reached; extra shares are not sent");
     }
@@ -741,7 +836,14 @@ struct Reporter {
 }
 
 impl Reporter {
-    fn tick(&mut self, stats: &Stats, shares_verified: &std::sync::atomic::AtomicU64, blocks: u64, cell: &StatusCell) {
+    fn tick(
+        &mut self,
+        stats: &Stats,
+        shares_verified: &std::sync::atomic::AtomicU64,
+        shares_refused: &std::sync::atomic::AtomicU64,
+        blocks: u64,
+        cell: &StatusCell,
+    ) {
         let attempts = stats.attempts.load(Ordering::Relaxed);
         let elapsed = self.last_report.elapsed().as_millis().max(1);
         let rate = u128::from(attempts - self.last_attempts) * 1000 / elapsed;
@@ -757,7 +859,16 @@ impl Reporter {
         });
         self.ticks += 1;
         if self.ticks.is_multiple_of(10) {
-            tracing::info!(attempts_per_s = per_s, attempts, shares, shares_verified = verified, blocks, "stats");
+            let refused = shares_refused.load(Ordering::Relaxed);
+            tracing::info!(
+                attempts_per_s = per_s,
+                attempts,
+                shares,
+                shares_verified = verified,
+                shares_refused = refused,
+                blocks,
+                "stats"
+            );
         }
     }
 }
@@ -832,17 +943,78 @@ async fn pool_terms(
     Ok(terms.pool_share_bits)
 }
 
-/// Chooses (once per table version) the engine this miner uses for a table and remembers the answer, `None` when there is none.
-async fn remember_choice(
-    choices: &mut BTreeMap<(u32, u32), Option<Choice>>,
-    node: &mut NodeConn,
+/// The answer of an engine choice: the table and what was chosen for it (`None`: no usable engine).
+type ChoiceDone = ((u32, u32), anyhow::Result<Option<Choice>>);
+
+/// Chooses the engine of a table on its own task, and sends the answer to `done`. The choice downloads a package, loads the engine, checks
+/// it and measures its rate: minutes in the worst case, during which the loop must keep serving shutdown, blocks and the work stream
+/// (review 2026-12-19, M-1).
+fn spawn_choice(
+    done: &UnboundedSender<ChoiceDone>,
+    node: &NodeConn,
     packages: &Arc<Packages>,
     key: (u32, u32),
     rarity_bits: i64,
-    s: &Settings,
-) -> anyhow::Result<()> {
-    if let std::collections::btree_map::Entry::Vacant(slot) = choices.entry(key) {
-        let choice = choose_engine(node, packages, key, rarity_bits, s).await?;
+    es: EngineSettings,
+) {
+    let (done, mut node, packages) = (done.clone(), node.clone(), Arc::clone(packages));
+    tokio::spawn(async move {
+        let result = choose_engine(&mut node, &packages, key, rarity_bits, es).await;
+        let _ = done.send((key, result));
+    });
+}
+
+/// The engine of each table this miner has met, the choice in progress, and the latest work that waits for it (review 2026-12-19, M-1).
+struct Engines {
+    chosen: BTreeMap<(u32, u32), Option<Choice>>,
+    choosing: Option<(u32, u32)>,
+    waiting: Option<Work>,
+    done: UnboundedSender<ChoiceDone>,
+    settings: EngineSettings,
+}
+
+impl Engines {
+    fn table_of(work: &Work) -> (u32, u32) {
+        (work.template.table_id, work.template.table_version)
+    }
+
+    fn start(&mut self, key: (u32, u32), rarity_bits: i64, node: &NodeConn, packages: &Arc<Packages>) {
+        self.choosing = Some(key);
+        spawn_choice(&self.done, node, packages, key, rarity_bits, self.settings);
+    }
+
+    /// A new template. Returns the work when the engine of its table is known; otherwise the work waits here (only the latest one) and the
+    /// choice is started, unless one is already under way.
+    fn on_work(&mut self, work: Work, node: &NodeConn, packages: &Arc<Packages>, cell: &StatusCell) -> Option<Work> {
+        let key = Self::table_of(&work);
+        if self.chosen.contains_key(&key) {
+            return Some(work);
+        }
+        update(cell, |st| {
+            st.height = Some(work.template.height);
+            st.table = Some(key);
+            st.difficulty_bits = Some(work.template.difficulty_bits);
+            st.mining_table = false;
+        });
+        if self.choosing.is_none() {
+            self.start(key, work.template.rarity_bits, node, packages);
+        }
+        self.waiting = Some(work);
+        None
+    }
+
+    /// The answer of a choice. Returns the waiting work when its table now has an engine; starts the next choice when it needs one.
+    ///
+    /// # Errors
+    /// The choice failed.
+    fn on_choice(
+        &mut self,
+        (key, result): ChoiceDone,
+        node: &NodeConn,
+        packages: &Arc<Packages>,
+    ) -> anyhow::Result<Option<Work>> {
+        self.choosing = None;
+        let choice = result?;
         if choice.is_none() {
             tracing::warn!(
                 table = key.0,
@@ -850,9 +1022,56 @@ async fn remember_choice(
                 "no engine for this table; its blocks are left to other miners"
             );
         }
-        slot.insert(choice);
+        self.chosen.insert(key, choice);
+        let Some(work) = self.waiting.take() else { return Ok(None) };
+        let wanted = Self::table_of(&work);
+        if self.chosen.contains_key(&wanted) {
+            return Ok(Some(work));
+        }
+        self.start(wanted, work.template.rarity_bits, node, packages);
+        self.waiting = Some(work);
+        Ok(None)
     }
-    Ok(())
+}
+
+/// Starts the workers on `work` with the engine remembered for its table, and updates the status. `None` when no engine mines the table.
+fn begin_work(
+    work: Work,
+    choices: &BTreeMap<(u32, u32), Option<Choice>>,
+    cell: &StatusCell,
+    s: &Settings,
+    stats: &Arc<Stats>,
+    sinks: &Sinks,
+    pool_bits: Option<u32>,
+) -> anyhow::Result<Option<Job>> {
+    let key = (work.template.table_id, work.template.table_version);
+    update(cell, |st| {
+        st.height = Some(work.template.height);
+        st.table = Some(key);
+        st.difficulty_bits = Some(work.template.difficulty_bits);
+        st.mining_table = matches!(choices.get(&key), Some(Some(_)));
+    });
+    let Some(Some(choice)) = choices.get(&key) else {
+        tracing::debug!(height = work.template.height, table = key.0, "no engine for the drawn table; waiting");
+        return Ok(None);
+    };
+    tracing::info!(
+        height = work.template.height,
+        table = key.0,
+        difficulty_bits = work.template.difficulty_bits,
+        rarity_bits = work.template.rarity_bits,
+        "new work"
+    );
+    Ok(Some(start_job(work, choice, s.threads, s.batch, stats, sinks, pool_bits)?))
+}
+
+/// Stops the downloads of a miner that ends, however it ends.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Records the end of one block publication; true when the number of blocks asked for (`--blocks`) is reached.
@@ -876,15 +1095,34 @@ fn block_result(
     }
 }
 
-/// A quiet stream is not an error by itself, but the person running the miner should be told that nothing is coming in.
-fn warn_if_idle(last_work: Instant, idle_warned: &mut Instant) {
-    if last_work.elapsed() >= Duration::from_secs(60) && idle_warned.elapsed() >= Duration::from_secs(60) {
+/// No work for this long (a block comes every 120 s) and the link is treated as dead: the miner stops with an error, and the command line
+/// and the desktop app reconnect (review 2026-12-19, M-2).
+const NO_WORK_RECONNECT: Duration = Duration::from_secs(300);
+
+/// Whether a link that has delivered no work for `idle` is to be dropped and opened again.
+fn link_looks_dead(idle: Duration) -> bool {
+    idle >= NO_WORK_RECONNECT
+}
+
+/// A quiet stream is not an error by itself, but the person running the miner should be told that nothing is coming in, and a stream
+/// that stays quiet for [`NO_WORK_RECONNECT`] is given up so that the miner reconnects.
+fn check_idle(last_work: Instant, idle_warned: &mut Instant) -> anyhow::Result<()> {
+    let idle = last_work.elapsed();
+    if link_looks_dead(idle) {
+        tracing::warn!(
+            seconds = idle.as_secs(),
+            "no work from the node for too long: the link looks dead; reconnecting"
+        );
+        bail!("no work from the node for {} s: the link looks dead", idle.as_secs());
+    }
+    if idle >= Duration::from_secs(60) && idle_warned.elapsed() >= Duration::from_secs(60) {
         *idle_warned = Instant::now();
         tracing::warn!(
-            seconds = last_work.elapsed().as_secs(),
+            seconds = idle.as_secs(),
             "no new work from the node: waiting for a block or a working connection"
         );
     }
+    Ok(())
 }
 
 async fn mine_inner(
@@ -916,6 +1154,8 @@ async fn mine_inner(
 
     let packages =
         Arc::new(Packages::new(s.cache.clone(), s.sources.clone(), s.local_packages.clone(), s.release_key, network));
+    let _cancel_downloads = CancelOnDrop(packages.cancel_flag());
+    let engine_settings = EngineSettings::of(&s);
     let mut stream = node.subscribe_work(pb::TemplateRequest { miner: pays.clone() }).await?.into_inner();
     tracing::info!("connected to the work stream: waiting for the node's first block template");
     let mut last_work = Instant::now();
@@ -928,8 +1168,12 @@ async fn mine_inner(
     let mut share_limiter = ShareLimiter::new(Instant::now());
     let sinks = Sinks { blocks: found_tx, shares: share_tx };
     let shares_verified = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let shares_refused = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let mut job: Option<Job> = None;
-    let mut choices: BTreeMap<(u32, u32), Option<Choice>> = BTreeMap::new();
+    // The engine of a table is chosen on its own task; the latest work waits for it.
+    let (choice_tx, mut choice_rx) = unbounded_channel::<ChoiceDone>();
+    let mut engines =
+        Engines { chosen: BTreeMap::new(), choosing: None, waiting: None, done: choice_tx, settings: engine_settings };
     let mut published = 0u64;
     // The status follows every second; the log line every ten.
     let mut report = tokio::time::interval(Duration::from_secs(1));
@@ -947,28 +1191,16 @@ async fn mine_inner(
                     continue;
                 }
                 job = None;
-                let key = (work.template.table_id, work.template.table_version);
-                remember_choice(&mut choices, &mut node, &packages, key, work.template.rarity_bits, &s).await?;
-                update(cell, |st| {
-                    st.height = Some(work.template.height);
-                    st.table = Some(key);
-                    st.difficulty_bits = Some(work.template.difficulty_bits);
-                    st.mining_table = matches!(choices.get(&key), Some(Some(_)));
-                });
-                let Some(Some(choice)) = choices.get(&key) else {
-                    tracing::debug!(height = work.template.height, table = key.0, "no engine for the drawn table; waiting");
-                    continue;
-                };
-                tracing::info!(
-                    height = work.template.height,
-                    table = key.0,
-                    difficulty_bits = work.template.difficulty_bits,
-                    rarity_bits = work.template.rarity_bits,
-                    "new work"
-                );
-                job = Some(start_job(work, choice, s.threads, s.batch, &stats, &sinks, pool_bits)?);
+                if let Some(work) = engines.on_work(work, &node, &packages, cell) {
+                    job = begin_work(work, &engines.chosen, cell, &s, &stats, &sinks, pool_bits)?;
+                }
             }
-            Some(share) = share_rx.recv() => offer_share(&mut share_limiter, &route, &share, &shares_verified),
+            Some(answer) = choice_rx.recv() => {
+                if let Some(work) = engines.on_choice(answer, &node, &packages)? {
+                    job = begin_work(work, &engines.chosen, cell, &s, &stats, &sinks, pool_bits)?;
+                }
+            }
+            Some(share) = share_rx.recv() => offer_share(&mut share_limiter, &route, &share, &shares_verified, &shares_refused),
             Some(found) = found_rx.recv() => spawn_publish(&node, &done_tx, found),
             Some(result) = done_rx.recv() => {
                 if block_result(result, cell, &mut published, s.blocks) {
@@ -976,8 +1208,8 @@ async fn mine_inner(
                 }
             }
             _ = report.tick() => {
-                reporter.tick(&stats, &shares_verified, published, cell);
-                warn_if_idle(last_work, &mut idle_warned);
+                reporter.tick(&stats, &shares_verified, &shares_refused, published, cell);
+                check_idle(last_work, &mut idle_warned)?;
             }
             () = &mut shutdown => break,
         }
@@ -1057,6 +1289,39 @@ mod tls_tests {
         let error = connect_channel("https://127.0.0.1:9").await.unwrap_err();
         let text = format!("{error:?}");
         assert!(!text.contains("without TLS enabled"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::{PROBE_BUDGET_MICROS, Probe, probe_done};
+
+    const GPU: Probe = Probe { start: 256, enough: 8_192, max: 262_144 };
+    const CPU: Probe = Probe { start: 64, enough: 64, max: 16_384 };
+
+    /// ATM-03 on a card: one attempt takes about 4 s, so 256 attempts take about 4 s too. That slow first batch must not end the probe (it measured 61 attempts per second
+    /// and the processor was chosen over a card that does about 2,400).
+    #[test]
+    fn a_slow_small_gpu_batch_does_not_end_the_probe() {
+        assert!(!probe_done(GPU, 256, 4_200_000, 4_200_000));
+        assert!(!probe_done(GPU, 1_024, 4_200_000, 8_400_000));
+    }
+
+    #[test]
+    fn a_gpu_probe_ends_on_a_big_enough_batch_that_takes_long_enough_or_on_its_budget() {
+        assert!(probe_done(GPU, 16_384, 450_000, 1_000_000));
+        assert!(!probe_done(GPU, 16_384, 300_000, 1_000_000), "a fast big batch grows again");
+        assert!(probe_done(GPU, 4_096, 4_200_000, PROBE_BUDGET_MICROS), "the whole probe is bounded");
+        assert!(probe_done(GPU, GPU.max, 1, 1), "the largest batch always ends it");
+    }
+
+    /// The processor probe stops exactly as before: 0.4 s on a batch of at least 64, or the largest batch.
+    #[test]
+    fn the_cpu_probe_is_unchanged() {
+        assert!(probe_done(CPU, 64, 400_000, 400_000));
+        assert!(!probe_done(CPU, 64, 399_999, 399_999));
+        assert!(probe_done(CPU, 64, 1_600_000, 1_600_000));
+        assert!(probe_done(CPU, CPU.max, 1, 1));
     }
 }
 
@@ -1229,7 +1494,7 @@ mod pool_mode_tests {
             no()
         }
         async fn get_table_registry(&self, _: Request<pb::Empty>) -> Result<Response<pb::RegistryReply>, Status> {
-            Ok(Response::new(pb::RegistryReply { tables: vec![] }))
+            Ok(Response::new(pb::RegistryReply { tables: vec![], sponsorships: vec![] }))
         }
         async fn get_difficulty(&self, _: Request<pb::Empty>) -> Result<Response<pb::DifficultyReply>, Status> {
             no()
@@ -1318,6 +1583,25 @@ mod pool_mode_tests {
         out.expect("the miner must refuse before the timeout").unwrap_err()
     }
 
+    /// Review 2026-12-19, M-2: the request timeout ends a call that gets no answer, but it must not cut the work stream, which stays open
+    /// for as long as the node has nothing new to say.
+    #[tokio::test]
+    async fn the_request_timeout_does_not_cut_the_work_stream() {
+        let (pays, _) = address(1);
+        let url = serve(pays, None).await;
+        let short = LinkTimeouts { request: Duration::from_secs(1), ..LinkTimeouts::default() };
+        let channel = connect_channel_with(&url, &short).await.unwrap();
+        let mut stream = NodeClient::new(channel)
+            .subscribe_work(pb::TemplateRequest { miner: String::new() })
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(stream.message().await.unwrap().is_some(), "the first template");
+        // Three request timeouts of silence: the stream is still open and quiet (an error here would be a cut stream).
+        let quiet = tokio::time::timeout(Duration::from_secs(3), stream.message()).await;
+        assert!(quiet.is_err(), "the stream must stay open: {quiet:?}");
+    }
+
     #[tokio::test]
     async fn a_solo_miner_refuses_a_template_that_pays_someone_else() {
         let dir = tempfile::tempdir().unwrap();
@@ -1351,5 +1635,93 @@ mod pool_mode_tests {
         let error = run(settings(url, mine_text, Some(pool_text), dir.path())).await;
         let refused = error.downcast_ref::<TemplateRefused>().expect("a TemplateRefused error");
         assert!(refused.to_string().contains("pool address"), "{refused}");
+    }
+}
+
+#[cfg(test)]
+mod golden_tests {
+    use super::*;
+    use swanomaly_tsf::{EngineResult, SimError};
+
+    /// An engine that answers every seed with the same digest: it matches no golden vector.
+    struct Wrong((u32, u32));
+
+    impl Engine for Wrong {
+        fn table(&self) -> (u32, u32) {
+            self.0
+        }
+        fn run_batch(&mut self, seeds: &[[u8; 32]], _: i64, out: &mut [EngineResult]) -> Result<(), SimError> {
+            for (o, _) in out.iter_mut().zip(seeds) {
+                *o = EngineResult { trace_digest: [0xAB; 32], ..EngineResult::default() };
+            }
+            Ok(())
+        }
+    }
+
+    /// Review 2026-12-19, L-5: a table whose golden check cannot run is not mined.
+    #[test]
+    fn an_engine_for_a_table_without_golden_vectors_does_not_mine() {
+        assert!(!golden_check(&mut Wrong((9_999, 1)), (9_999, 1)).unwrap());
+    }
+
+    #[test]
+    fn an_engine_that_diverges_on_a_launch_table_does_not_mine() {
+        for key in [(1003, 2), (1004, 1), (9001, 2), (8006, 1), (9004, 1), (15001, 2), (23012, 2), (1011, 1)] {
+            assert!(!golden_check(&mut Wrong(key), key).unwrap(), "table {key:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use swanomaly_rpc::grpc::pb::node_client::NodeClient;
+
+    /// A TCP server that accepts connections and never answers: a node behind a dead NAT entry.
+    async fn silent_server() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        url
+    }
+
+    /// Review 2026-12-19, M-2: a node that never answers must end a call with an error, not hold the miner for ever.
+    #[tokio::test]
+    async fn a_silent_node_ends_a_call_with_an_error() {
+        let url = silent_server().await;
+        let quick = LinkTimeouts {
+            connect: Duration::from_secs(1),
+            request: Duration::from_secs(2),
+            ..LinkTimeouts::default()
+        };
+        let call = async {
+            let channel = connect_channel_with(&url, &quick).await?;
+            NodeClient::new(channel).get_network_info(pb::Empty {}).await?;
+            anyhow::Ok(())
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(8), call).await;
+        assert!(matches!(outcome, Ok(Err(_))), "the call must fail by itself: {outcome:?}");
+    }
+
+    #[test]
+    fn a_link_that_delivers_no_work_for_five_minutes_is_dropped() {
+        assert!(!link_looks_dead(Duration::from_secs(299)));
+        assert!(link_looks_dead(Duration::from_secs(300)));
+        // The warning comes first (after one minute); only the five minutes end the miner.
+        let mut warned = Instant::now();
+        assert!(check_idle(Instant::now(), &mut warned).is_ok());
+    }
+
+    #[test]
+    fn the_default_timeouts_are_all_set() {
+        let t = LinkTimeouts::default();
+        for d in [t.connect, t.request, t.keep_alive_interval, t.keep_alive_timeout, t.tcp_keepalive] {
+            assert!(d >= Duration::from_secs(1) && d <= Duration::from_secs(120), "{d:?}");
+        }
     }
 }

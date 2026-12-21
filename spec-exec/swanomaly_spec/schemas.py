@@ -157,3 +157,6 @@ KIND_TRAINING_PARAMS = 15
 # ADR 0149 part C: the hash of the dataset file a real-data model trains on, written at genesis only.
 DATASET_RECORD = struct(("hash", HASH))
 KIND_DATASET = 16
+# ADR 0164: the founder's payout address, written at genesis only when the genesis file carries one.
+FOUNDER_PAYOUT_RECORD = struct(("address", ADDRESS))
+KIND_FOUNDER_PAYOUT = 17

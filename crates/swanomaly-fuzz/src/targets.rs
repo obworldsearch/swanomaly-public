@@ -416,6 +416,7 @@ pub fn targets(h: &Arc<Harness>) -> Vec<Target> {
                 genesis: hashes.first().copied().unwrap_or_default(),
                 height: 4,
                 tip: [1; 32],
+                tip_work: [2; 32],
             }),
             cbor(&SyncResponse::Blocks(blocks.clone())),
             cbor(&SyncResponse::Headers(headers)),

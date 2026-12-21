@@ -104,6 +104,17 @@ pub enum Entry {
     },
     /// A payment sent.
     Paid(Paid),
+    /// A payment found in a block of the chain: its nonce was used by this very transaction (review 2026-12-19, P-6).
+    Confirmed {
+        /// Transaction id (hex).
+        tx: String,
+    },
+    /// A payment whose nonce was used by another transaction, or that the operator voided: it never happened, so the worker is owed it
+    /// again (P-6).
+    Lost {
+        /// Transaction id (hex).
+        tx: String,
+    },
 }
 
 /// One line of `shares.jsonl`.
@@ -129,6 +140,12 @@ impl Journal {
     /// Opens (or creates) the file for appending.
     pub fn open(path: &Path) -> io::Result<Journal> {
         Ok(Journal { file: Mutex::new(OpenOptions::new().create(true).append(true).open(path)?) })
+    }
+
+    /// A journal that cannot be written to (the file is opened for reading only), to test what the pool does when its disk refuses a line.
+    #[doc(hidden)]
+    pub fn unwritable(path: &Path) -> io::Result<Journal> {
+        Ok(Journal { file: Mutex::new(OpenOptions::new().read(true).open(path)?) })
     }
 
     /// Appends the items as lines in one write, under an exclusive file lock (the server and the payout command both append to the money
@@ -222,8 +239,10 @@ pub struct Books {
     pub cursor: Option<u64>,
     /// The credits booked and not voided.
     pub settled: Vec<Settled>,
-    /// The payments sent.
+    /// The payments sent and not lost.
     pub paid: Vec<Paid>,
+    /// Ids (hex) of the payments found in a block.
+    pub confirmed: std::collections::BTreeSet<String>,
 }
 
 impl Books {
@@ -232,19 +251,28 @@ impl Books {
     pub fn from_entries(entries: Vec<Entry>) -> Books {
         let mut books = Books::default();
         for entry in entries {
-            match entry {
-                Entry::Cursor { height } => books.cursor = Some(height),
-                Entry::Settled(s) => {
-                    // A credit torn from its cursor by a crash is booked again on restart: the same block and kind counts once.
-                    if !books.settled.iter().any(|b| (b.height, &b.hash, b.kind) == (s.height, &s.hash, s.kind)) {
-                        books.settled.push(s);
-                    }
-                }
-                Entry::Void { height, hash } => books.settled.retain(|s| !(s.height == height && s.hash == hash)),
-                Entry::Paid(p) => books.paid.push(p),
-            }
+            books.apply(entry);
         }
         books
+    }
+
+    /// Folds one entry.
+    pub fn apply(&mut self, entry: Entry) {
+        match entry {
+            Entry::Cursor { height } => self.cursor = Some(height),
+            Entry::Settled(s) => {
+                // A credit torn from its cursor by a crash is booked again on restart: the same block and kind counts once.
+                if !self.settled.iter().any(|b| (b.height, &b.hash, b.kind) == (s.height, &s.hash, s.kind)) {
+                    self.settled.push(s);
+                }
+            }
+            Entry::Void { height, hash } => self.settled.retain(|s| !(s.height == height && s.hash == hash)),
+            Entry::Paid(p) => self.paid.push(p),
+            Entry::Confirmed { tx } => {
+                self.confirmed.insert(tx);
+            }
+            Entry::Lost { tx } => self.paid.retain(|p| p.tx != tx),
+        }
     }
 
     /// Per worker: earned, matured at `tip` (credit height + 720 <= tip) and paid.
@@ -498,7 +526,7 @@ mod tests {
     #[test]
     fn unconfirmed_payments_are_the_ones_whose_nonce_is_not_consumed() {
         let p = |n| Paid { worker: "a".into(), amount: 1, nonce: n, tx: String::new(), raw: String::new(), tip: 0 };
-        let books = Books { cursor: None, settled: vec![], paid: vec![p(0), p(1), p(2)] };
+        let books = Books { cursor: None, settled: vec![], paid: vec![p(0), p(1), p(2)], confirmed: std::collections::BTreeSet::default() };
         assert_eq!(books.unconfirmed(2).len(), 1);
         assert_eq!(books.unconfirmed(3).len(), 0);
         assert_eq!(books.unconfirmed(0).len(), 3);

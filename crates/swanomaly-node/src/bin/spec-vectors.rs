@@ -238,6 +238,10 @@ struct Sim {
     trainer: Recording,
     /// First height of the release of the unlocked vesting founder coins (ADR 0158); `u64::MAX` for the devnet rules.
     founder_release_from: u64,
+    /// Stall relief and half-life of the rules the corpus runs under (ADR 0151, 0153, 0165): the devnet's (never active) or the mainnet's.
+    stall_relief_from: u64,
+    stall_relief_scale: u64,
+    asert_half_life: i64,
 }
 
 impl Sim {
@@ -256,8 +260,9 @@ impl Sim {
             heldout_anchor: tip_height
                 .checked_sub(719)
                 .and_then(|lag| self.hashes.get(usize::try_from(lag).unwrap_or(usize::MAX)).copied()),
-            stall_relief_from: u64::MAX,
-            asert_half_life: swanomaly_primitives::params::ASERT_HALF_LIFE,
+            stall_relief_from: self.stall_relief_from,
+            stall_relief_scale: self.stall_relief_scale,
+            asert_half_life: self.asert_half_life,
             founder_release_from: self.founder_release_from,
         })
     }
@@ -709,8 +714,12 @@ impl Sim {
     fn step(&mut self) {
         let txs = self.transactions();
         let payouts = self.honest_shares();
-        let dt =
+        let mut dt =
             if self.rng.random_bool(0.2) { self.rng.random_range(1..60u64) } else { self.rng.random_range(60..400u64) };
+        // Under the stall relief, one block in five is late: from just inside the grace to 50 minutes past it (ADR 0151, 0165).
+        if self.stall_relief_from != u64::MAX && self.rng.random_bool(0.2) {
+            dt = self.rng.random_range(590..3_000u64);
+        }
         let req = TemplateRequest {
             miner: self.users[self.rng.random_range(0..self.users.len())].address(),
             timestamp: self.tip().timestamp + dt,
@@ -854,8 +863,8 @@ impl Sim {
                     "trailing_byte"
                 }
                 22 => {
-                    // A node whose clock is more than 900 s behind the block's timestamp.
-                    clock = Some(bad.header.timestamp.saturating_sub(901));
+                    // A node whose clock is more than 300 s behind the block's timestamp (ADR 0151).
+                    clock = Some(bad.header.timestamp.saturating_sub(301));
                     "future_block"
                 }
                 23 => {
@@ -943,6 +952,17 @@ fn main() -> anyhow::Result<()> {
         first.data_hash = Some([0x42; 32]);
     }
     config.training = swanomaly_state::genesis::TrainingGenesis { start_height: 5, models };
+    // A seventh argument `mainnet-rules` runs the corpus under the mainnet's rules: stall relief from height 1 with a scale of 4 and the half-life of
+    // 1,200 s (ADR 0151, 0153, 0165), with late blocks in the run.
+    let mainnet_rules = args.get(6).is_some_and(|s| s == "mainnet-rules");
+    if mainnet_rules {
+        // Start well above the floor, so that the relief of a late block can show (the floor is 12 bits and the relief only lowers).
+        config.initial_difficulty_bits = 18 * 65_536;
+    }
+    // A sixth argument `payout` gives the genesis a founder payout address (ADR 0164): the corpus then covers the credits that go to it.
+    if args.get(5).is_some_and(|s| s == "payout") {
+        config.founder_payout = Some(KeyPair::from_secret(&[0x77; 32]).address());
+    }
     let g = genesis::build(&config)?;
     let users: Vec<KeyPair> = (0..5u8).map(|i| KeyPair::from_secret(&[0x60 + i; 32])).collect();
     let mut sim = Sim {
@@ -959,6 +979,9 @@ fn main() -> anyhow::Result<()> {
         keys,
         trainer: Recording::default(),
         founder_release_from: args.get(4).map_or(Ok(u64::MAX), |s| s.parse())?,
+        stall_relief_from: if mainnet_rules { 1 } else { u64::MAX },
+        stall_relief_scale: if mainnet_rules { 4 } else { 1 },
+        asert_half_life: if mainnet_rules { 1_200 } else { swanomaly_primitives::params::ASERT_HALF_LIFE },
     };
     while sim.headers.len() <= blocks {
         sim.step();
@@ -972,6 +995,9 @@ fn main() -> anyhow::Result<()> {
         "replay": {"engine": "stand-in", "block_min_byte": BLOCK_MIN_BYTE, "share_min_byte": SHARE_MIN_BYTE},
         "trainer": {"engine": "stand-in"},
         "founder_release_from": sim.founder_release_from,
+        "stall_relief_from": sim.stall_relief_from,
+        "stall_relief_scale": sim.stall_relief_scale,
+        "asert_half_life": sim.asert_half_life,
         "steps": sim.steps,
     });
     std::fs::write(&out, serde_json::to_string(&doc)?)?;

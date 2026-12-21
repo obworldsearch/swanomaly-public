@@ -11,7 +11,7 @@ import { rowsOf, summarise } from "./earnings-view.ts";
 import { useLive } from "./live.tsx";
 import { fileName } from "./seal-export.ts";
 import { Card, ErrorNote, Loading, Page, Saved } from "./ui.tsx";
-import { familyOfTable } from "./table-view.ts";
+import { tableInfo } from "./table-view.ts";
 
 const KINDS: EarningKind[] = ["share", "block"];
 const SERIES: Record<EarningKind, { color: string; label: string }> = {
@@ -81,7 +81,7 @@ export function EarningsScreen({ state }: { state: State }) {
       .then((r) => setSaved(r.path))
       .catch((e: unknown) => setSaveError(message(e)));
   };
-  const tableName = (id: number) => familyOfTable(id)?.name ?? `Table ${id}`;
+  const tableName = (id: number) => tableInfo([id, 1])?.name ?? `Table ${id}`;
   const shareCols: Column<EarningsData["rewards"]["shares"][number]>[] = [
     { id: "h", header: t("common.height"), numeric: true, width: "7rem", cell: (s) => s.height.toLocaleString("en-US") },
     { id: "d", header: t("common.date"), cell: (s) => utc(s.timestamp) },

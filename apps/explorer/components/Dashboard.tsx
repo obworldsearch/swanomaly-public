@@ -5,10 +5,13 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef } from "react";
 
-import { Button, EmptyState, ErrorState, Hash, LiveIndicator, StatTile } from "@swanomaly/ui/components";
+import type { Supply } from "@swanomaly/sdk";
+import { Amount, Badge, Button, EmptyState, ErrorState, Hash, LiveIndicator, StatTile } from "@swanomaly/ui/components";
 
-import { activeTables, familyOfTable, famClass, type RegistryTable } from "@/lib/activity";
+import { activeTables, equalWeights, familyOfTable, famClass, type RegistryTable } from "@/lib/activity";
 import { figure } from "@/lib/format";
+import type { NetworkHistory } from "@/lib/net-history";
+import { networkOfAddress, type NetworkName } from "@/lib/net-name";
 import { reducedMotion, useNow } from "@/lib/now";
 import { attemptRate, formatRate, windowStats } from "@/lib/stats";
 import { ago, clock } from "@/lib/time";
@@ -16,6 +19,7 @@ import { ago, clock } from "@/lib/time";
 import { BlockStream, type TableName } from "./BlockStream";
 import { ChainSeed, useChain, type ChainBlock } from "./ChainProvider";
 import { MiniConstellation } from "./MiniConstellation";
+import { NetAddresses } from "./net-addresses";
 import { TableActivity } from "./TableActivity";
 import { Tick } from "./Tick";
 
@@ -27,7 +31,78 @@ function gaps(blocks: ChainBlock[]): number[] {
   return mined.slice(1).map((b, i) => b.timestamp - mined[i]!.timestamp);
 }
 
-export function Dashboard({ initial, tables, wallets = null }: { initial: ChainBlock[] | null; tables: RegistryTable[] | null; wallets?: number | null }) {
+/** The supply card: the cap the protocol fixes, what mining has created so far and what circulates, from the node's tip state. */
+function SupplyCard({ supply }: { supply: Supply | null }) {
+  const mined = supply && supply.mining_ceiling > 0 ? (supply.mined_supply / supply.mining_ceiling) * 100 : null;
+  const circulating = supply && supply.max_supply > 0 ? (supply.circulating_supply / supply.max_supply) * 100 : null;
+  return (
+    <section className="card net-supply" aria-labelledby="supply-h">
+      <div className="card-head">
+        <div>
+          <h2 id="supply-h" className="t-h2">
+            Supply
+          </h2>
+          <p className="card-note">A hard cap fixed by the protocol. Every figure is read from the chain&apos;s tip state.</p>
+        </div>
+        <Link href="/supply" className="ex-link">
+          Every supply figure
+        </Link>
+      </div>
+      {supply === null ? (
+        <p className="ex-unknown">The supply did not load. Nothing is shown rather than a guess.</p>
+      ) : (
+        <>
+          <dl className="net-supply__figs">
+            <div className="net-supply__fig">
+              <dt>Maximum supply</dt>
+              <dd>
+                <Amount value={supply.max_supply} />
+              </dd>
+            </div>
+            <div className="net-supply__fig">
+              <dt>Mined so far</dt>
+              <dd>
+                <Amount value={supply.mined_supply} />
+              </dd>
+            </div>
+            <div className="net-supply__fig">
+              <dt>Circulating</dt>
+              <dd>
+                <Amount value={supply.circulating_supply} />
+              </dd>
+            </div>
+          </dl>
+          {mined !== null ? (
+            <>
+              <svg className="net-meter" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label={`Mined so far is ${mined.toFixed(4)} percent of the mining ceiling`}>
+                <rect className="net-meter__track" x="0" y="0" width="100" height="4" rx="2" />
+                <rect className="net-meter__a" x="0" y="0" width={Math.max(0.8, Math.min(100, mined))} height="4" rx="2" />
+              </svg>
+              <p className="card-note">
+                {mined < 0.01 ? "Under 0.01" : mined.toFixed(2)} % of the mining ceiling is mined{circulating !== null ? `; ${circulating < 0.01 ? "under 0.01" : circulating.toFixed(2)} % of the maximum supply circulates` : ""}.
+              </p>
+            </>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
+export interface DashboardProps {
+  initial: ChainBlock[] | null;
+  tables: RegistryTable[] | null;
+  /** The address history the API served with the page, or null (an older API, or none yet). */
+  history: NetworkHistory | null;
+  /** `addresses_seen` of /v1/network, used alone when the history is missing. */
+  wallets: number | null;
+  supply: Supply | null;
+  /** The network the API serves, when the server could tell. */
+  network: NetworkName | null;
+  apiBase: string;
+}
+
+export function Dashboard({ initial, tables, history, wallets, supply, network, apiBase }: DashboardProps) {
   const chain = useChain();
   const blocks = chain.blocks.length > 0 ? chain.blocks : (initial ?? []);
   const tip = blocks[0];
@@ -53,6 +128,7 @@ export function Dashboard({ initial, tables, wallets = null }: { initial: ChainB
     ring.current?.animate([{ transform: "scale(0.55)", opacity: 0.75 }, { transform: "scale(1.5)", opacity: 0 }], { duration: 1500, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
   }, [tip?.height]);
 
+  const net = network ?? networkOfAddress(tip?.miner);
   const family = tip ? familyOfTable(tip.table_id) : undefined;
   const tipTable = tip ? names.get(tip.table_id) : undefined;
   const liveState = link === "offline" ? "offline" : link === "connecting" && !tip ? "connecting" : "live";
@@ -63,10 +139,16 @@ export function Dashboard({ initial, tables, wallets = null }: { initial: ChainB
       <section className="ex-hero vignette" aria-labelledby="ov-title" data-link={link}>
         <div className="ex-hero__inner wrap">
           <div className="ex-hero__copy">
-            <p className="t-eyebrow">Swanomaly explorer</p>
+            <p className="t-eyebrow ex-eyebrow">
+              Swanomaly explorer {net ? <Badge tone="neutral">{net.label}</Badge> : null}
+            </p>
             <h1 id="ov-title" className="t-headline ex-h1">
               Chain overview
             </h1>
+            <p className="t-lead ex-hero__lead">
+              A useful proof-of-work chain: every block is won by running a scientific simulation, and every node re-checks it.
+              {net?.id === "testnet" ? " You are looking at the testnet." : ""}
+            </p>
             {tip ? (
               <div className="ex-tipcard">
                 <div className="ex-tipcard__label">
@@ -137,9 +219,8 @@ export function Dashboard({ initial, tables, wallets = null }: { initial: ChainB
             size="lg"
             label="Active tables"
             value={tableCount === null ? null : <Tick value={tableCount} />}
-            unit={tableCount === null ? undefined : "of the registry"}
+            unit={tableCount === null ? undefined : tableCount === 1 ? "table in the registry" : "tables in the registry"}
           />
-          <StatTile size="lg" label="Wallets seen" value={wallets === null ? null : <Tick value={wallets} />} unit={wallets === null ? undefined : "on chain"} />
           <StatTile
             size="lg"
             label="Paid shares"
@@ -152,6 +233,7 @@ export function Dashboard({ initial, tables, wallets = null }: { initial: ChainB
       </section>
 
       <div className="ex-main ex-stack">
+        <NetAddresses initial={history} fallbackTotal={wallets} apiBase={apiBase} network={net} variant="band" />
         {blocks.length === 0 ? (
           initial === null && link !== "connecting" ? (
             <ErrorState
@@ -193,7 +275,7 @@ export function Dashboard({ initial, tables, wallets = null }: { initial: ChainB
                   <h2 id="act-h" className="t-h2">
                     Table activity
                   </h2>
-                  <p className="card-note">Which table won each block.</p>
+                  <p className="card-note">{net?.id === "mainnet" && tableCount === 7 && tables && equalWeights(tables) ? "Seven launch tables, one in seven each: which one won each block." : "Which table won each block."}</p>
                 </div>
                 <Link href="/tables" className="ex-link">
                   All tables
@@ -210,6 +292,8 @@ export function Dashboard({ initial, tables, wallets = null }: { initial: ChainB
           </div>
         )}
 
+        <div className="ex-grid-2">
+          <SupplyCard supply={supply} />
         <aside className="ex-verify card" aria-labelledby="verify-h">
           <div>
             <p className="t-eyebrow">Verify it yourself</p>
@@ -231,6 +315,7 @@ export function Dashboard({ initial, tables, wallets = null }: { initial: ChainB
             </Link>
           </div>
         </aside>
+        </div>
       </div>
     </>
   );

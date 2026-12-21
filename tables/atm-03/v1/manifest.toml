@@ -58,7 +58,7 @@ work_offset_bits = -2.125      # round16(log2(1e7 / cycles_mean)), ADR 0118; a p
 
 [private]
 tdd = "docs/tdd/ATM-03-v1.md"
-calibration_hash = ""           # filled by the 10^8-attempt campaign (§9.7)
+calibration_hash = ""           # filled by the measurement campaign (§9.7)
 descriptor_schema = "descriptor.toml"
 
 [robustness]

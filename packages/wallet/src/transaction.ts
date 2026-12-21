@@ -7,7 +7,7 @@ import { type KeyPair, sign } from "./keys.ts";
 
 /** Fee rule (§6.14): serialised size × 10 cygnets per byte. */
 export const BASE_FEE_PER_BYTE = 10n;
-export const MEMO_MAX = 128;
+export const MEMO_MAX = 64;
 
 export interface Transfer {
   chainId: number;

@@ -23,6 +23,37 @@ type RunBatchFn = unsafe extern "C" fn(*const AurSeed, u32, *mut AurResult) -> i
 type ShutdownFn = unsafe extern "C" fn();
 type SetThreadsFn = unsafe extern "C" fn(i32);
 
+/// `LoadLibraryExW` flags for an engine library on Windows: its own directory (`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`, 0x0100), the program's
+/// directory (`LOAD_LIBRARY_SEARCH_APPLICATION_DIR`, 0x0200) and the system directory (`LOAD_LIBRARY_SEARCH_SYSTEM32`, 0x0800) for the
+/// libraries it depends on. The current directory and `PATH` are not searched, so a planted DLL of the name of a dependency is not
+/// picked up (review 2026-12-19, L-2). The first flag needs a fully qualified path, which [`NativeEngine::load`] gives. Plain numbers, so
+/// that they can be checked on every platform; on Windows a compile-time check below ties them to the names `libloading` gives them.
+pub const WINDOWS_ENGINE_LOAD_FLAGS: u32 = 0x0000_0100 | 0x0000_0200 | 0x0000_0800;
+
+#[cfg(windows)]
+const _: () = assert!(
+    WINDOWS_ENGINE_LOAD_FLAGS
+        == libloading::os::windows::LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+            | libloading::os::windows::LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+            | libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32
+);
+
+/// Opens the engine library at `path` (absolute): with the restricted search of [`WINDOWS_ENGINE_LOAD_FLAGS`] on Windows, the loader's
+/// normal rules elsewhere.
+fn open_library(path: &Path) -> Result<libloading::Library, libloading::Error> {
+    #[cfg(windows)]
+    {
+        // SAFETY: loading runs the library's initialisers; engine libraries come from packages whose hash matches the on-chain registry
+        // and whose release signature verified (see `open`).
+        unsafe { libloading::os::windows::Library::load_with_flags(path, WINDOWS_ENGINE_LOAD_FLAGS) }.map(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        // SAFETY: as above.
+        unsafe { libloading::Library::new(path) }
+    }
+}
+
 /// Libraries currently loaded by this process.
 static LOADED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
@@ -96,10 +127,11 @@ impl NativeEngine {
         device: u32,
         rarity_bits: i64,
     ) -> Result<NativeEngine, LoadError> {
-        // SAFETY: loading runs the library's initialisers. Engine libraries come from packages
-        // whose hash matches the on-chain registry and whose release signature verified
-        // (swanomaly-pkg), which is the trust the protocol places in them (§9.12).
-        let library = unsafe { libloading::Library::new(path) }?;
+        // Loading runs the library's initialisers. Engine libraries come from packages whose hash matches the on-chain registry and whose
+        // release signature verified (swanomaly-pkg), which is the trust the protocol places in them (§9.12). The path is made absolute:
+        // the restricted Windows search needs a fully qualified one.
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let library = open_library(&absolute)?;
         // SAFETY: the symbols have the signatures of the B.8 header, which ABI version 1 fixes.
         let (abi, init, run_batch, shutdown) = unsafe {
             (
@@ -209,5 +241,17 @@ mod tests {
         let path = Path::new("/nonexistent/libengine.so");
         assert!(matches!(NativeEngine::load(path, 1011, 1, 0, 0), Err(LoadError::Library(_))));
         assert!(LOADED.lock().unwrap().is_empty(), "a failed load does not hold the slot");
+    }
+
+    /// Review 2026-12-19, L-2: the Windows search of an engine and its dependencies is limited to the engine's directory, the program's
+    /// and the system's. `LOAD_LIBRARY_SEARCH_USER_DIRS` (0x0400, directories added by the process or by `PATH` through
+    /// `AddDllDirectory`), the "altered search path" (0x0008) and the default (flags 0) are all out.
+    #[test]
+    fn the_windows_search_is_limited_to_the_engine_program_and_system_directories() {
+        let flags = WINDOWS_ENGINE_LOAD_FLAGS;
+        assert_ne!(flags, 0, "flags 0 is the default search, which includes the current directory and PATH");
+        assert_eq!(flags & 0x0000_0100, 0x0000_0100, "the engine's own directory");
+        assert_eq!(flags & 0x0000_0800, 0x0000_0800, "the system directory");
+        assert_eq!(flags & !(0x0000_0100 | 0x0000_0200 | 0x0000_0800), 0, "nothing else");
     }
 }

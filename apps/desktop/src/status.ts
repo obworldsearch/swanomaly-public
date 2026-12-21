@@ -20,7 +20,7 @@ export type StatusKind =
 /** The tone maps to the Badge and Banner tones of the component library. */
 export type StatusTone = "live" | "success" | "warning" | "danger" | "neutral" | "info";
 
-export type Screen = "Dashboard" | "Devices" | "Earnings" | "Seals" | "Wallet" | "Network" | "Settings" | "Diagnostics" | "Updates";
+export type Screen = "Dashboard" | "AI" | "Devices" | "Earnings" | "Seals" | "Wallet" | "Network" | "Settings" | "Diagnostics" | "Updates";
 
 export type StatusAction = { kind: "start"; label: string } | { kind: "stop"; label: string } | { kind: "open"; label: string; screen: Screen };
 
@@ -65,6 +65,11 @@ const make = (kind: StatusKind, tone: StatusTone, label: string, headline: strin
 const NODE_PREFIX: Record<string, string> = { devnet: "dswnm", testnet: "tswnm", mainnet: "swnm" };
 const NETWORK_NAME: Record<string, string> = { dswnm: "devnet", tswnm: "testnet", swnm: "mainnet" };
 
+/** The name of the network a node reports by its address prefix ("swnm" is the mainnet); a name this app does not know is shown as it came. */
+export function networkName(raw: string): string {
+  return NETWORK_NAME[raw] ?? raw;
+}
+
 /** The network a node answers for when it is not the one the app is set to, or `null` (same network, or a name this app does not know). */
 export function otherNetwork(configured: string, nodeNetwork: string): string | null {
   const expected = NODE_PREFIX[configured];
@@ -105,9 +110,9 @@ export function deriveStatus(i: StatusInput): Status {
     if (m.network === null) return make("connecting", "info", "Connecting", "Connecting to the node", "This takes a few seconds. Mining starts as soon as the node hands out work.", { kind: "stop", label: "Stop mining" });
     if (m.table === null) return make("waiting", "info", "Waiting for work", "Waiting for the next table", "The node draws a science table for every block. Mining starts when the draw arrives.", { kind: "stop", label: "Stop mining" });
     if (!m.mining_table) {
-      return make("running", "live", "Running", "Running, with no engine for this table", "This computer has no engine for the table drawn for this block, so it leaves it to other miners and waits for the next draw.", { kind: "stop", label: "Stop mining" });
+      return make("running", "live", "Running", "Waiting for a table it can mine", `This computer has no engine for the table drawn for this block, so it leaves the block to other miners and carries on at the next draw.${i.network === "mainnet" ? " Each of the seven launch tables is drawn one block in seven." : ""}`, { kind: "stop", label: "Stop mining" });
     }
-    return make("running", "live", "Mining", i.tableName ? `Mining ${i.tableName}` : "Mining", `Searching for blocks and shares on ${i.network}.`, { kind: "stop", label: "Stop mining" });
+    return make("running", "live", "Mining", i.tableName ? `Mining ${i.tableName}` : "Mining", `Searching for blocks and shares on ${i.network}. Each block you win trains the AI of this table.`, { kind: "stop", label: "Stop mining" });
   }
   if (m.attempts === 0 && m.blocks === 0) {
     return make("ready", "neutral", "Ready", "Ready to mine", "Press Start. The first figures appear within a few seconds.", { kind: "start", label: "Start mining" });

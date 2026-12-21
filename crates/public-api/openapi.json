@@ -301,6 +301,34 @@
         }
       }
     },
+    "/v1/network/history": {
+      "get": {
+        "summary": "How many distinct addresses the chain has shown and how that number grew: exact cumulative counts by role and by bucket of blocks, new addresses in the last day and the last 720 blocks, and the latest first sightings. An address is a payout or account string a block or transaction named: one person can use several. While the first scan of a long chain is not finished, complete is false and the figures are exact through height only; 503 means the scan has not read its first block yet.",
+        "parameters": [
+          {
+            "name": "points",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 8,
+              "maximum": 240
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Address history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkHistory"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/supply": {
       "get": {
         "summary": "Supply at the node's tip, in cygnets: cap, mined, created, total, circulating (ADR 0106), burned, vesting amounts and protocol pools",
@@ -328,6 +356,23 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Ai"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ai/history": {
+      "get": {
+        "summary": "The held-out windows of every AI model that have closed, oldest first. The chain keeps only the last closed window of each model, so the API records each one the first time it sees it: a window that closed while the API was not running is absent, and recorded_from_height says where the record starts. Figures are the closed windows exactly as the node reported them.",
+        "responses": {
+          "200": {
+            "description": "Closed AI windows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiHistory"
                 }
               }
             }
@@ -405,6 +450,37 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/Table"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sponsorships": {
+      "get": {
+        "summary": "The sponsorship campaigns that are running (public chain data; a campaign's record is removed when it ends)",
+        "parameters": [
+          {
+            "name": "table_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Keep only the campaigns of this table"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Running campaigns: id (the SponsorTable transaction id), table_id, weight, start_height, end_height, pool_remaining",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
                   }
                 }
               }
@@ -1010,6 +1086,159 @@
           "series"
         ]
       },
+      "AddressRoles": {
+        "type": "object",
+        "properties": {
+          "miners": {
+            "type": "integer"
+          },
+          "share_holders": {
+            "type": "integer"
+          },
+          "senders": {
+            "type": "integer"
+          },
+          "recipients": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "miners",
+          "share_holders",
+          "senders",
+          "recipients"
+        ]
+      },
+      "AddressSpan": {
+        "type": "object",
+        "properties": {
+          "blocks": {
+            "type": "integer"
+          },
+          "seconds": {
+            "type": "integer"
+          },
+          "new": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blocks",
+          "seconds",
+          "new"
+        ]
+      },
+      "NetworkHistory": {
+        "type": "object",
+        "properties": {
+          "height": {
+            "type": "integer"
+          },
+          "tip": {
+            "type": "integer"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "timestamp": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "roles": {
+            "$ref": "#/components/schemas/AddressRoles"
+          },
+          "last_day": {
+            "$ref": "#/components/schemas/AddressSpan"
+          },
+          "last_window": {
+            "$ref": "#/components/schemas/AddressSpan"
+          },
+          "blocks_per_point": {
+            "type": "integer"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "height": {
+                  "type": "integer"
+                },
+                "timestamp": {
+                  "type": "integer"
+                },
+                "total": {
+                  "type": "integer"
+                },
+                "roles": {
+                  "$ref": "#/components/schemas/AddressRoles"
+                },
+                "new": {
+                  "type": "integer"
+                },
+                "born": {
+                  "$ref": "#/components/schemas/AddressRoles"
+                }
+              },
+              "required": [
+                "height",
+                "timestamp",
+                "total",
+                "roles",
+                "new",
+                "born"
+              ]
+            }
+          },
+          "latest": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "height": {
+                  "type": "integer"
+                },
+                "timestamp": {
+                  "type": "integer"
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "miner",
+                    "share_holder",
+                    "sender",
+                    "recipient"
+                  ]
+                }
+              },
+              "required": [
+                "address",
+                "height",
+                "timestamp",
+                "role"
+              ]
+            }
+          }
+        },
+        "required": [
+          "height",
+          "tip",
+          "complete",
+          "timestamp",
+          "total",
+          "roles",
+          "last_day",
+          "last_window",
+          "blocks_per_point",
+          "points",
+          "latest"
+        ]
+      },
       "Supply": {
         "type": "object",
         "required": [
@@ -1359,6 +1588,57 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AiModel"
+            }
+          }
+        }
+      },
+      "AiHistoryModel": {
+        "type": "object",
+        "required": [
+          "table_id",
+          "code",
+          "windows"
+        ],
+        "properties": {
+          "table_id": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiWindow"
+            }
+          }
+        }
+      },
+      "AiHistory": {
+        "type": "object",
+        "required": [
+          "recorded_from_height",
+          "persisted",
+          "window_blocks",
+          "models"
+        ],
+        "properties": {
+          "recorded_from_height": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "persisted": {
+            "type": "boolean"
+          },
+          "window_blocks": {
+            "type": "integer"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiHistoryModel"
             }
           }
         }

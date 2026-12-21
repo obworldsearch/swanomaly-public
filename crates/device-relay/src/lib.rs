@@ -27,10 +27,31 @@ pub fn mailbox_of(public_key: &[u8; 32]) -> MailboxId {
     id
 }
 
-/// The message a device signs to open its mailbox.
+/// The name of a relay as its clients and the relay itself write it: the lowercase `host[:port]` of its URL, without the scheme, a path or the
+/// default port of the scheme. `None` for a URL that is not `ws://` or `wss://` or has no host.
 #[must_use]
-pub fn auth_message(challenge: &[u8; 32]) -> [u8; 32] {
-    tagged_hash("swanomaly/v1/relay-auth", challenge)
+pub fn relay_id(url: &str) -> Option<String> {
+    let lower = url.trim().to_ascii_lowercase();
+    let (default_port, rest) = if let Some(r) = lower.strip_prefix("wss://") {
+        (":443", r)
+    } else {
+        (":80", lower.strip_prefix("ws://")?)
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.strip_suffix(default_port).unwrap_or(authority);
+    (!authority.is_empty() && !authority.contains('@')).then(|| authority.to_owned())
+}
+
+/// The message a device signs to open its mailbox on the relay named `relay` (see [`relay_id`]). The name is part of what is signed so that a
+/// relay cannot pass another relay's challenge to a device and use the signature there (review 2026-12-19, F5); the tag says "v2" because the
+/// message is not the one of the first version.
+#[must_use]
+pub fn auth_message(relay: &str, challenge: &[u8; 32]) -> [u8; 32] {
+    let mut data = Vec::with_capacity(2 + relay.len() + 32);
+    data.extend_from_slice(&u16::try_from(relay.len()).unwrap_or(u16::MAX).to_be_bytes());
+    data.extend_from_slice(relay.as_bytes());
+    data.extend_from_slice(challenge);
+    tagged_hash("swanomaly/v2/relay-auth", &data)
 }
 
 /// Text frames of the relay protocol (JSON).

@@ -8,14 +8,23 @@ import Link from "next/link";
 import { Hash } from "@swanomaly/ui/components";
 import { t } from "@swanomaly/i18n";
 
-import { ButtonLink, Callout, Code, Page, PageHero, Section, StatusChip } from "@/components/blocks";
+import { ButtonLink, Callout, Code, Page, Section, StatusChip } from "@/components/blocks";
+import { DeviceArt, DownloadArt } from "@/components/LaunchArt";
 import { RELEASE_KEY_ID, RELEASE_PUBLIC_KEY, loadRelease, megabytes, platformOf, type Platform, type ReleaseFile } from "@/lib/release";
 import { companion } from "@/lib/site";
+
+import "../wow.css";
 
 export const metadata: Metadata = { title: "Download", description: "Swanomaly downloads with their SHA-256 checksums and signatures, and how to check a file before you open it." };
 export const dynamic = "force-dynamic";
 
 const PLATFORM_NAME: Record<Platform, string> = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android" };
+
+const WAITING = [
+  { kind: "laptop", tag: "Windows, macOS, Linux", title: "Desktop app and miner", text: "The wallet and the miner for your computer, as signed installers and archives." },
+  { kind: "phone", tag: "Android", title: "Android app", text: "Watch your mining computer, and get a note when an address you follow is paid." },
+  { kind: "browser", tag: "Any browser", title: "Web wallet", text: "Needs no download: it opens in your browser, and works on iPhone too." },
+] as const;
 
 function FileRow({ f }: { f: ReleaseFile }) {
   return (
@@ -46,16 +55,41 @@ export default async function Download() {
   const wallet = companion("wallet");
   return (
     <Page>
-      <PageHero eyebrow="Download" title={t("web.download.title")} lead={t("web.download.intro")} seed={7}>
-        <ButtonLink href="/mine" variant="secondary">
-          Mining guide
-        </ButtonLink>
-        <ButtonLink href="#check" variant="secondary">
-          Check a file
-        </ButtonLink>
-      </PageHero>
+      <header className="lp-hero grain vignette">
+        <div className="lp-hero-inner">
+          <div className="lp-copy">
+            <p className="t-eyebrow enter">Download</p>
+            <h1 className="t-page enter enter-1">{t("web.download.title")}</h1>
+            <p className="t-lead enter enter-2">{t("web.download.intro")}</p>
+            <ul className="lp-badges enter enter-2" role="list">
+              <li>SHA-256 for every file</li>
+              <li>Signed with one published key</li>
+              <li>The same checks on every system</li>
+            </ul>
+            <div className="actions enter enter-3">
+              {mine.length ? (
+                mine.map((f) => (
+                  <a key={f.name} href={f.url} download className="swn-btn" data-variant="primary" data-size="lg">
+                    <span className="swn-btn__label">{t("web.download.downloadFile", { label: f.label })}</span>
+                  </a>
+                ))
+              ) : (
+                <ButtonLink href="#files" variant="primary" arrow>
+                  See what is available
+                </ButtonLink>
+              )}
+              <ButtonLink href="#check" variant="secondary">
+                Check a file
+              </ButtonLink>
+            </div>
+          </div>
+          <div className="lp-art enter enter-2">
+            <DownloadArt />
+          </div>
+        </div>
+      </header>
 
-      <Section id="files" eyebrow="Files" title={release ? t("web.download.allFiles") : "Status: in test"}>
+      <Section id="files" eyebrow="Files" title={release ? t("web.download.allFiles") : "Signed builds are on their way"}>
         {release ? (
           <>
             <p className="mine-state">
@@ -105,11 +139,22 @@ export default async function Download() {
           </>
         ) : (
           <>
-            <Callout tone="info" title="No signed release is published yet">
-              <p>{t("web.download.none")}</p>
-            </Callout>
+            <ul className="devices" role="list">
+              {WAITING.map((d) => (
+                <li key={d.title} className="device">
+                  <div className="device-art">
+                    <DeviceArt kind={d.kind} />
+                  </div>
+                  <p className="t-eyebrow">{d.tag}</p>
+                  <h3>{d.title}</h3>
+                  <p>{d.text}</p>
+                  <p className="device-state">Waiting for the first signed release</p>
+                </li>
+              ))}
+            </ul>
             <p>
-              The mining guide shows what each system needs, and the checks below work the same for every file once it appears here. <Link href="/mine">Open the mining guide</Link>.
+              Nothing is offered here until it is signed. {t("web.download.none")} The mining guide shows what each system needs, and the checks below work the same for every file once it appears.{" "}
+              <Link href="/mine">Open the mining guide</Link>.
             </p>
           </>
         )}

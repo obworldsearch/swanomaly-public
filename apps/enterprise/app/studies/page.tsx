@@ -12,15 +12,14 @@ export const dynamic = "force-dynamic";
 
 type Study = { id: string; title: string; model: string; state: string; created: number; has_result: boolean };
 
-export default async function StudiesPage({ searchParams }: { searchParams: Promise<{ done?: string; error?: string }> }) {
-  const q = await searchParams;
+export default async function StudiesPage() {
   const list = await get<Study[]>("/v1/studies");
   return (
     <>
       <Title intro="Private studies run only inside the Swanomaly Private Compute Cluster. Your model and data are sealed on your own machine; results reach your organisation only, after review and the founder's release.">
         Studies
       </Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       {list.ok ? (
         <Section title="Your studies">
           <Ledger

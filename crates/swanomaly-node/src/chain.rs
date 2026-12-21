@@ -7,7 +7,7 @@
 //! branch; if a branch block is invalid the original chain is restored. Reorganisations deeper
 //! than 720 blocks need operator confirmation (§6.9) and are refused here with an alert.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ruint::aliases::U256;
 
@@ -15,17 +15,32 @@ use swanomaly_consensus::difficulty::work;
 use swanomaly_consensus::lottery::{ticket, ticket_wins_block};
 use swanomaly_primitives::block::{Block, BlockHeader};
 use swanomaly_primitives::hash::Hash;
+use swanomaly_primitives::hash::encode;
+/// Blocks below the tip over which a balance history is read: twice the deep-reorganisation guard, which is as far back as the pool and the
+/// treasury ask (review 2026-12-19, H4).
+const BALANCE_WINDOW: u64 = 2 * DEEP_REORG_GUARD;
+
 use swanomaly_primitives::params::{BEACON_DEPTH, DEEP_REORG_GUARD, HELDOUT_LAG_BLOCKS, MTP_WINDOW};
 use swanomaly_state::genesis::Genesis;
 use swanomaly_state::replay::AttemptReplay;
 use swanomaly_state::train::ModelTrainer;
 use swanomaly_state::transition::{self, Assembled, ChainView, TemplateRequest};
-use swanomaly_state::{BlockError, ChangeSet, StateError, Store};
+use swanomaly_state::{BlockError, ChangeSet, Overlay, StateError, StateKey, Store};
 
 use crate::db::{ChainDb, ChainStore, DbError};
 
-/// Orphans kept while waiting for their parent.
+/// Orphans kept while waiting for their parent: at most this many (review F3) ...
 const MAX_ORPHANS: usize = 256;
+/// ... at most this many bytes of blocks (the oldest go first) ...
+const MAX_ORPHAN_BYTES: usize = 32 * 1024 * 1024;
+/// ... and for at most this long (node clock, seconds): a missing parent that has not come in ten minutes is not coming.
+const ORPHAN_TTL_SECS: u64 = 600;
+/// Blocks kept off the best chain (side branches and the blocks a reorganisation disconnected): at most this many, and this many bytes.
+/// The lowest heights are removed first. A partition longer than this is not followed without a fresh sync.
+const MAX_SIDE_BLOCKS: usize = 4096;
+const MAX_SIDE_BYTES: usize = 256 * 1024 * 1024;
+/// Fork-point states kept in memory (each is the undo of the blocks above the fork point, read once per tip).
+const MAX_FORK_STATES: usize = 8;
 
 /// Chain failures.
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +75,9 @@ pub enum ChainError {
     /// State failure.
     #[error("state: {0}")]
     State(#[from] StateError),
+    /// This build does not match the table registry (ADR 0167): the node stopped connecting blocks so that it cannot split the chain.
+    #[error("this build does not match the table registry: {0}")]
+    BuildMismatch(String),
 }
 
 /// What happened to a submitted block.
@@ -95,6 +113,24 @@ pub enum Accepted {
     },
 }
 
+/// A block waiting for its parent.
+#[derive(Debug, Clone)]
+struct OrphanEntry {
+    hash: Hash,
+    parent: Hash,
+    block: Block,
+    bytes: usize,
+    at: u64,
+}
+
+/// A block kept off the best chain.
+#[derive(Debug, Clone, Copy)]
+struct SideInfo {
+    height: u64,
+    prev: Hash,
+    bytes: usize,
+}
+
 #[derive(Debug, Clone)]
 struct Meta {
     header: BlockHeader,
@@ -111,18 +147,31 @@ pub struct Chain<S: ChainStore = ChainDb> {
     metas: BTreeMap<Hash, Meta>,
     /// Best chain: hash by height.
     best: Vec<Hash>,
-    orphans: BTreeMap<Hash, Vec<Block>>,
-    orphan_count: usize,
+    /// Blocks whose parent is unknown, oldest first; each has passed the public proof (review F3).
+    orphans: VecDeque<OrphanEntry>,
+    orphan_bytes: usize,
+    orphan_limits: (usize, usize),
+    /// Blocks off the best chain, with the bytes they take on disk.
+    side: BTreeMap<Hash, SideInfo>,
+    side_bytes: usize,
+    side_limits: (usize, usize),
+    /// State of a fork point on the best chain, as the writes that turn the tip state into it, by fork-point hash; valid for `fork_states_tip`.
+    fork_states: BTreeMap<Hash, BTreeMap<StateKey, Option<Vec<u8>>>>,
+    fork_states_tip: Hash,
     /// A heavier branch refused by the 720-block guard, waiting for the operator (§6.9).
     pending_reorg: Option<(Hash, u64)>,
     /// Deepest reorganisation accepted without the operator (policy, A.3; 720 by default).
     reorg_guard: u64,
+    /// How many blocks below the tip `balance_after` reads (review 2026-12-19, H4).
+    balance_window: u64,
     /// Replays the winning attempt of every block and every paid share (ADR 0139).
     replay: std::sync::Arc<dyn AttemptReplay>,
     /// Trains the model of the drawn table in every block (ADR 0142).
     trainer: std::sync::Arc<dyn ModelTrainer>,
     /// First height at which the stall relief applies (ADR 0151); `STALL_RELIEF_ACTIVATION_HEIGHT` unless a test changes it.
     stall_relief_from: u64,
+    /// Factor applied to the waiting time the stall relief counts (ADR 0165).
+    stall_relief_scale: u64,
     /// ASERT half-life of the network, in seconds (ADR 0153).
     asert_half_life: i64,
     /// First height at which the unlocked vesting founder coins move to `DEV_FUND` (ADR 0158).
@@ -132,10 +181,15 @@ pub struct Chain<S: ChainStore = ChainDb> {
 /// The ASERT half-life (seconds) and the first height of the stall relief of the network with this chain id (ADR 0151, ADR 0153): 1,200 s and
 /// height 1 on the mainnet, 3,600 s and height 1,618 on the testnet and the devnet; an unknown chain id reads the testnet's.
 #[must_use]
-pub fn network_difficulty_rules(chain_id: u32) -> (i64, u64, u64) {
+pub fn network_difficulty_rules(chain_id: u32) -> (i64, u64, u64, u64) {
     use swanomaly_primitives::address::Network;
     let network = Network::from_chain_id(chain_id).unwrap_or(Network::Testnet);
-    (network.asert_half_life(), network.stall_relief_from(), network.founder_release_from())
+    (
+        network.asert_half_life(),
+        network.stall_relief_from(),
+        network.founder_release_from(),
+        network.stall_relief_scale(),
+    )
 }
 
 /// The state at start-up (ADR 0031): over the persisted tree when the database has one whose
@@ -227,9 +281,20 @@ impl<S: ChainStore> Chain<S> {
         }
         best.reverse();
 
+        let on_best: BTreeSet<Hash> = best.iter().copied().collect();
+        // The size of each side block is read back, so that the byte limit of the side blocks holds after a restart as before it (review 2026-12-19,
+        // L4: they were counted as 0 bytes and the limit started over at every start).
+        let mut side: BTreeMap<Hash, SideInfo> = BTreeMap::new();
+        let mut side_bytes = 0usize;
+        for (h, m) in metas.iter().filter(|(h, _)| !on_best.contains(*h)) {
+            let bytes = db.block(h)?.and_then(|b| encode(&b).ok()).map_or(0, |b| b.len());
+            side_bytes = side_bytes.saturating_add(bytes);
+            side.insert(*h, SideInfo { height: m.header.height, prev: m.header.prev_hash, bytes });
+        }
         let store = load_store(&mut db, &tip_header.state_root)?;
         let chain_id = tip_header.chain_id;
-        let (asert_half_life, stall_relief_from, founder_release_from) = network_difficulty_rules(chain_id);
+        let (asert_half_life, stall_relief_from, founder_release_from, stall_relief_scale) =
+            network_difficulty_rules(chain_id);
         Ok(Chain {
             db,
             store,
@@ -237,16 +302,58 @@ impl<S: ChainStore> Chain<S> {
             genesis_hash,
             metas,
             best,
-            orphans: BTreeMap::new(),
-            orphan_count: 0,
+            orphans: VecDeque::new(),
+            orphan_bytes: 0,
+            orphan_limits: (MAX_ORPHANS, MAX_ORPHAN_BYTES),
+            side,
+            side_bytes,
+            side_limits: (MAX_SIDE_BLOCKS, MAX_SIDE_BYTES),
+            fork_states: BTreeMap::new(),
+            fork_states_tip: tip,
             pending_reorg: None,
             reorg_guard: DEEP_REORG_GUARD,
+            balance_window: BALANCE_WINDOW,
             replay: default_replay(),
             trainer: default_trainer(),
             stall_relief_from,
+            stall_relief_scale,
             asert_half_life,
             founder_release_from,
         })
+    }
+
+    /// Orphans waiting for their parent.
+    #[must_use]
+    pub fn orphan_count(&self) -> usize {
+        self.orphans.len()
+    }
+
+    /// Bytes of the orphans waiting for their parent.
+    #[must_use]
+    pub fn orphan_bytes(&self) -> usize {
+        self.orphan_bytes
+    }
+
+    /// Blocks kept off the best chain.
+    #[must_use]
+    pub fn side_count(&self) -> usize {
+        self.side.len()
+    }
+
+    /// Bytes of the blocks kept off the best chain.
+    #[must_use]
+    pub fn side_bytes(&self) -> usize {
+        self.side_bytes
+    }
+
+    /// Sets the orphan limits, count and bytes (tests and tools only).
+    pub fn set_orphan_limits(&mut self, count: usize, bytes: usize) {
+        self.orphan_limits = (count, bytes);
+    }
+
+    /// Sets the limits of the blocks kept off the best chain, count and bytes (tests and tools only).
+    pub fn set_side_limits(&mut self, count: usize, bytes: usize) {
+        self.side_limits = (count, bytes);
     }
 
     /// Chain id.
@@ -330,7 +437,7 @@ impl<S: ChainStore> Chain<S> {
         address: &swanomaly_primitives::Address,
         height: u64,
     ) -> Result<Option<u64>, ChainError> {
-        if height > self.height() {
+        if height > self.height() || self.height() - height > self.balance_window {
             return Ok(None);
         }
         let key = swanomaly_state::StateKey::account(address);
@@ -406,6 +513,7 @@ impl<S: ChainStore> Chain<S> {
             timestamps: &timestamps,
             heldout_anchor: self.heldout_anchor(parent, header.height),
             stall_relief_from: self.stall_relief_from,
+            stall_relief_scale: self.stall_relief_scale,
             asert_half_life: self.asert_half_life,
             founder_release_from: self.founder_release_from,
         };
@@ -422,6 +530,12 @@ impl<S: ChainStore> Chain<S> {
     #[must_use]
     pub fn stall_relief_from(&self) -> u64 {
         self.stall_relief_from
+    }
+
+    /// The factor this chain applies to the waiting time of the stall relief (ADR 0165: 4 on the mainnet, 1 elsewhere).
+    #[must_use]
+    pub fn stall_relief_scale(&self) -> u64 {
+        self.stall_relief_scale
     }
 
     /// Sets the first height of the stall relief (tests and tools only; a node uses the compiled activation height, ADR 0151).
@@ -486,10 +600,25 @@ impl<S: ChainStore> Chain<S> {
                 transition::validate_block(&self.store, v, block, now, self.replay.as_ref(), self.trainer.as_ref())
             })
             .unwrap_or(Err(BlockError::Parent))?;
-        let changes = executed.changes;
+        self.commit_connected(hash, block, &executed.changes, None)
+    }
+
+    /// Commits the writes of a block on top of the tip and records it as the new tip. With `expect_root`, the commit is taken back and
+    /// `StateMismatch` returned when the state root is not the one expected.
+    fn commit_connected(
+        &mut self,
+        hash: Hash,
+        block: &Block,
+        changes: &ChangeSet,
+        expect_root: Option<Hash>,
+    ) -> Result<(), ChainError> {
         let undo = self.store.commit(changes.clone())?;
+        if expect_root.is_some_and(|root| self.store.root() != root) {
+            self.store.revert(undo)?;
+            return Err(ChainError::StateMismatch);
+        }
         let tree = if self.store.rebuilt() { None } else { self.store.last_update().cloned() };
-        if let Err(e) = self.db.connect_with_tree(&hash, block, &changes, &undo, tree.as_ref()) {
+        if let Err(e) = self.db.connect_with_tree(&hash, block, changes, &undo, tree.as_ref()) {
             self.store.revert(undo)?;
             return Err(e.into());
         }
@@ -498,7 +627,35 @@ impl<S: ChainStore> Chain<S> {
             self.store.evict_before(v);
         }
         self.best.push(hash);
+        if let Some(info) = self.side.remove(&hash) {
+            self.side_bytes = self.side_bytes.saturating_sub(info.bytes);
+        }
         Ok(())
+    }
+
+    /// Puts back a block that this node connected before and disconnected during a reorganisation, from the writes it had: it was
+    /// validated when it first connected, so nothing is replayed. If the state root does not come out as the header's, the block is
+    /// validated again in full.
+    fn reconnect_tip(&mut self, hash: Hash, block: &Block, changes: &ChangeSet) -> Result<(), ChainError> {
+        match self.commit_connected(hash, block, changes, Some(block.header.state_root)) {
+            Err(ChainError::StateMismatch) => {
+                tracing::error!(
+                    height = block.header.height,
+                    "restored block does not give its state root; validating it again"
+                );
+                // These blocks were accepted before: no clock rule applies when putting them back.
+                self.connect_tip(hash, block, u64::MAX)
+            }
+            other => other,
+        }
+    }
+
+    /// The writes the tip block made: the keys of its undo record with their current values.
+    fn tip_changes(&self) -> Result<ChangeSet, ChainError> {
+        let undo = self.db.undo(&self.tip_hash())?.ok_or(DbError::Corrupt("undo"))?;
+        let writes =
+            undo.previous.iter().map(|(k, _)| (k.clone(), self.store.get_raw(k).map(<[u8]>::to_vec))).collect();
+        Ok(ChangeSet { writes })
     }
 
     /// Operator recovery tool: disconnects the last `blocks` blocks of the best chain, one by one, exactly as a reorganisation
@@ -526,6 +683,9 @@ impl<S: ChainStore> Chain<S> {
             self.db.invalidate_tree()?;
         }
         self.best.pop();
+        let bytes = encode(&block).map_or(0, |b| b.len());
+        self.side.insert(hash, SideInfo { height: header.height, prev: header.prev_hash, bytes });
+        self.side_bytes = self.side_bytes.saturating_add(bytes);
         Ok(block)
     }
 
@@ -541,6 +701,7 @@ impl<S: ChainStore> Chain<S> {
 
     /// Submits a block. `now` is the node clock (Unix seconds), used only by the future-time rule.
     pub fn submit(&mut self, block: Block, now: u64) -> Result<Accepted, ChainError> {
+        self.expire_orphans(now);
         let first = self.submit_one(block, now)?;
         // Connect orphans that were waiting for this block.
         let mut queue: Vec<Hash> = match &first {
@@ -551,9 +712,7 @@ impl<S: ChainStore> Chain<S> {
         };
         let mut last = first;
         while let Some(parent) = queue.pop() {
-            let Some(children) = self.orphans.remove(&parent) else { continue };
-            self.orphan_count = self.orphan_count.saturating_sub(children.len());
-            for child in children {
+            for child in self.take_orphans_of(&parent) {
                 if let Ok(outcome) = self.submit_one(child, now) {
                     if let Accepted::Extended { hash, .. }
                     | Accepted::Reorganised { hash, .. }
@@ -577,11 +736,15 @@ impl<S: ChainStore> Chain<S> {
         }
         let header = &block.header;
         let Some(parent) = self.metas.get(&header.prev_hash).cloned() else {
-            if self.orphan_count < MAX_ORPHANS {
-                self.orphans.entry(header.prev_hash).or_default().push(block.clone());
-                self.orphan_count += 1;
+            if self.orphans.iter().any(|o| o.hash == hash) {
+                return Ok(Accepted::Orphan { parent: header.prev_hash });
             }
-            return Ok(Accepted::Orphan { parent: header.prev_hash });
+            // The proof first: a block is kept, and reported valid to the network, only when it carries the work it claims (review F3).
+            transition::check_block_cheap(self.network_id, &block)?;
+            transition::check_winning_attempt(&block, self.replay.as_ref())?;
+            let parent = header.prev_hash;
+            self.keep_orphan(hash, block, now);
+            return Ok(Accepted::Orphan { parent });
         };
         if parent.invalid {
             return Err(ChainError::InvalidAncestor);
@@ -589,27 +752,181 @@ impl<S: ChainStore> Chain<S> {
         if header.height != parent.header.height + 1 || header.chain_id != self.network_id {
             return Err(BlockError::Parent.into());
         }
-        // Cheap public check before storing anything: the ticket meets the header's own target.
-        let template_hash = header.template().hash().map_err(|_| BlockError::Encoding)?;
-        if !ticket_wins_block(&ticket(&header.trace_digest, &template_hash), header.difficulty_bits, header.rarity_bits)
-        {
-            return Err(BlockError::Ticket.into());
-        }
         let total_work = parent.total_work.saturating_add(work(header.difficulty_bits));
 
         if header.prev_hash == self.tip_hash() {
+            // Cheap public check before the full validation: the ticket meets the header's own target.
+            let template_hash = header.template().hash().map_err(|_| BlockError::Encoding)?;
+            if !ticket_wins_block(
+                &ticket(&header.trace_digest, &template_hash),
+                header.difficulty_bits,
+                header.rarity_bits,
+            ) {
+                return Err(BlockError::Ticket.into());
+            }
             self.connect_tip(hash, &block, now)?;
             let height = block.header.height;
             self.metas.insert(hash, Meta { header: block.header, total_work, invalid: false });
             return Ok(Accepted::Extended { hash, height });
         }
 
+        // A block of a side branch is stored, and its work counted, only after its proof: the cheap checks, then the fields its parent
+        // dictates (when the state of the parent can be read without executing anything), then the replay of its winning attempt. A
+        // block that claims more work than it did is refused here, before the node disconnects anything (review F1).
+        transition::check_block_cheap(self.network_id, &block)?;
+        self.check_fork_fields(&block.header)?;
+        transition::check_winning_attempt(&block, self.replay.as_ref())?;
         self.db.put_block(&hash, &block)?;
         self.metas.insert(hash, Meta { header: block.header.clone(), total_work, invalid: false });
+        self.keep_side(hash, &block);
+        if !self.side.contains_key(&hash) {
+            // The limits removed the branch of this very block.
+            return Ok(Accepted::SideChain { hash });
+        }
         if total_work <= self.tip_work() {
             return Ok(Accepted::SideChain { hash });
         }
         self.reorganise(hash, now, false)
+    }
+
+    /// Checks the consensus fields of a block of a side branch (table, version, L and b) against the state of its parent, when the parent
+    /// is on the best chain within the reorganisation guard and the undo records of the blocks above it are still there: that state is the
+    /// tip state with those records applied, read without changing anything. Other blocks (the parent is itself a side block, or too
+    /// deep) are checked when their branch is connected.
+    fn check_fork_fields(&mut self, header: &BlockHeader) -> Result<(), ChainError> {
+        let parent = header.prev_hash;
+        let Some(parent_height) = self.metas.get(&parent).map(|m| m.header.height) else { return Ok(()) };
+        if !self.on_best(&parent, parent_height) {
+            return Ok(());
+        }
+        let depth = self.height().saturating_sub(parent_height);
+        if depth == 0 || depth > self.reorg_guard || !self.ensure_fork_state(&parent, parent_height)? {
+            return Ok(());
+        }
+        let Some(writes) = self.fork_states.get(&parent) else { return Ok(()) };
+        let view = Overlay::with_writes(&self.store, writes.clone());
+        let expected = self
+            .with_view(&parent, |v| transition::expected_fields_over(&view, v, header.timestamp))
+            .unwrap_or(Err(BlockError::Parent))?;
+        let fields = [
+            (header.table_id == expected.table_id, "table_id"),
+            (header.table_version == expected.table_version, "table_version"),
+            (header.difficulty_bits == expected.difficulty_bits, "difficulty_bits"),
+            (header.rarity_bits == expected.rarity_bits, "rarity_bits"),
+        ];
+        if let Some((_, name)) = fields.iter().find(|(ok, _)| !ok) {
+            return Err(BlockError::Header(name).into());
+        }
+        Ok(())
+    }
+
+    /// Makes sure the state of the best-chain block `fork` is in `fork_states`; false when an undo record needed is gone (pruned mode).
+    fn ensure_fork_state(&mut self, fork: &Hash, fork_height: u64) -> Result<bool, ChainError> {
+        let tip = self.tip_hash();
+        if self.fork_states_tip != tip {
+            self.fork_states.clear();
+            self.fork_states_tip = tip;
+        }
+        if self.fork_states.contains_key(fork) {
+            return Ok(true);
+        }
+        let mut writes: BTreeMap<StateKey, Option<Vec<u8>>> = BTreeMap::new();
+        // Newest block first, so the oldest previous value of a key is the one that stays.
+        for height in (fork_height + 1..=self.height()).rev() {
+            let Some(hash) = self.hash_at(height) else { return Ok(false) };
+            let Some(undo) = self.db.undo(&hash)? else { return Ok(false) };
+            writes.extend(undo.previous);
+        }
+        if self.fork_states.len() >= MAX_FORK_STATES {
+            self.fork_states.clear();
+        }
+        self.fork_states.insert(*fork, writes);
+        Ok(true)
+    }
+
+    /// Keeps a block whose parent is unknown. The table is bounded in count, in bytes and in age: the oldest go first.
+    fn keep_orphan(&mut self, hash: Hash, block: Block, now: u64) {
+        let bytes = encode(&block).map_or(usize::MAX, |b| b.len());
+        let (max_count, max_bytes) = self.orphan_limits;
+        if bytes > max_bytes {
+            return;
+        }
+        while self.orphans.len() >= max_count || self.orphan_bytes.saturating_add(bytes) > max_bytes {
+            let Some(old) = self.orphans.pop_front() else { break };
+            self.orphan_bytes = self.orphan_bytes.saturating_sub(old.bytes);
+        }
+        self.orphan_bytes = self.orphan_bytes.saturating_add(bytes);
+        self.orphans.push_back(OrphanEntry { hash, parent: block.header.prev_hash, block, bytes, at: now });
+    }
+
+    /// Drops the orphans that waited longer than [`ORPHAN_TTL_SECS`].
+    fn expire_orphans(&mut self, now: u64) {
+        let (orphans, bytes) = (&mut self.orphans, &mut self.orphan_bytes);
+        orphans.retain(|o| {
+            let keep = now.saturating_sub(o.at) <= ORPHAN_TTL_SECS;
+            if !keep {
+                *bytes = bytes.saturating_sub(o.bytes);
+            }
+            keep
+        });
+    }
+
+    /// Removes and returns the orphans waiting for `parent`.
+    fn take_orphans_of(&mut self, parent: &Hash) -> Vec<Block> {
+        let mut taken = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.orphans.len());
+        for o in self.orphans.drain(..) {
+            if o.parent == *parent {
+                self.orphan_bytes = self.orphan_bytes.saturating_sub(o.bytes);
+                taken.push(o.block);
+            } else {
+                kept.push_back(o);
+            }
+        }
+        self.orphans = kept;
+        taken
+    }
+
+    /// Records a block stored off the best chain and removes the lowest ones while the limits are exceeded (never an ancestor of `hash`).
+    fn keep_side(&mut self, hash: Hash, block: &Block) {
+        let bytes = encode(block).map_or(0, |b| b.len());
+        self.side.insert(hash, SideInfo { height: block.header.height, prev: block.header.prev_hash, bytes });
+        self.side_bytes = self.side_bytes.saturating_add(bytes);
+        let (max_count, max_bytes) = self.side_limits;
+        if self.side.len() <= max_count && self.side_bytes <= max_bytes {
+            return;
+        }
+        let mut protected = BTreeSet::new();
+        let mut cur = Some(hash);
+        while let Some(h) = cur {
+            protected.insert(h);
+            cur = self.side.get(&h).map(|i| i.prev);
+        }
+        while self.side.len() > max_count || self.side_bytes > max_bytes {
+            let victim = self
+                .side
+                .iter()
+                .filter(|(h, _)| !protected.contains(*h))
+                .min_by_key(|(h, i)| (i.height, **h))
+                .map(|(h, _)| *h);
+            let Some(victim) = victim else { break };
+            self.remove_side_subtree(victim);
+        }
+    }
+
+    /// Forgets a side block and the side blocks that descend from it (they would lose their parent).
+    fn remove_side_subtree(&mut self, root: Hash) {
+        let mut stack = vec![root];
+        while let Some(h) = stack.pop() {
+            stack.extend(self.side.iter().filter(|(_, i)| i.prev == h).map(|(k, _)| *k));
+            if let Some(info) = self.side.remove(&h) {
+                self.side_bytes = self.side_bytes.saturating_sub(info.bytes);
+                self.metas.remove(&h);
+                if let Err(e) = self.db.delete_block(&h) {
+                    tracing::warn!(error = %e, "side block not removed from the database");
+                }
+            }
+        }
     }
 
     /// Pruned mode (§6.18): drops bodies and undo data more than `keep` blocks below the tip.
@@ -621,9 +938,20 @@ impl<S: ChainStore> Chain<S> {
         Ok(())
     }
 
+    /// Sets how many blocks below the tip `balance_after` reads.
+    pub fn set_balance_window(&mut self, blocks: u64) {
+        self.balance_window = blocks;
+    }
+
     /// Sets the reorganisation guard (policy value of A.3, 720 blocks by default).
     pub fn set_reorg_guard(&mut self, blocks: u64) {
         self.reorg_guard = blocks;
+    }
+
+    /// The reorganisation guard in blocks (720 unless set otherwise).
+    #[must_use]
+    pub fn reorg_guard(&self) -> u64 {
+        self.reorg_guard
     }
 
     /// The heavier branch refused by the 720-block guard, with the blocks it would disconnect.
@@ -636,7 +964,16 @@ impl<S: ChainStore> Chain<S> {
     /// must be the pending branch, and validates every block of it as usual.
     pub fn confirm_reorg(&mut self, tip: &Hash, now: u64) -> Result<Accepted, ChainError> {
         match self.pending_reorg {
-            Some((pending, _)) if pending == *tip => self.reorganise(*tip, now, true),
+            Some((pending, _)) if pending == *tip => {
+                // The entry may be old: the chain can have grown since, or another branch can have won. Only a branch that still has more
+                // work than the tip is switched to (review 2026-12-19, M3).
+                let heavier = self.metas.get(tip).is_some_and(|m| m.total_work > self.tip_work());
+                if !heavier {
+                    self.pending_reorg = None;
+                    return Err(ChainError::NoPendingReorg);
+                }
+                self.reorganise(*tip, now, true)
+            }
             _ => Err(ChainError::NoPendingReorg),
         }
     }
@@ -669,7 +1006,10 @@ impl<S: ChainStore> Chain<S> {
         self.pending_reorg = None;
 
         let mut disconnected = Vec::new();
+        // What each disconnected block wrote, newest first, so that the old chain can be put back without validating it again.
+        let mut written = Vec::new();
         while self.height() > fork_height {
+            written.push(self.tip_changes()?);
             disconnected.push(self.disconnect_tip()?);
         }
         for (i, h) in branch.iter().rev().enumerate() {
@@ -689,10 +1029,9 @@ impl<S: ChainStore> Chain<S> {
                 for _ in 0..i {
                     self.disconnect_tip()?;
                 }
-                for old in disconnected.iter().rev() {
+                for (old, changes) in disconnected.iter().zip(&written).rev() {
                     let old_hash = old.header.hash().map_err(|_| BlockError::Encoding)?;
-                    // These blocks were accepted before: no clock rule applies when putting them back.
-                    self.connect_tip(old_hash, old, u64::MAX)?;
+                    self.reconnect_tip(old_hash, old, changes)?;
                 }
                 return Err(e);
             }

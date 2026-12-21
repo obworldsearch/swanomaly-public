@@ -25,6 +25,7 @@ DT_CLAMP_MAX = 720
 SHARE_RARITY_OFFSET = 262144
 SHARE_HASH_OFFSET = 131072
 MAX_PAID_SHARES = 128
+SHARE_POOL_SLOTS = 64
 BEACON_DEPTH = 6
 CHECKPOINTS_DEFAULT = 64
 DESCRIPTOR_MAX = 32
@@ -33,6 +34,7 @@ MAX_FUTURE_DRIFT = 300
 STALL_RELIEF_ACTIVATION_HEIGHT = 1618
 MAINNET_ASERT_HALF_LIFE = 1200
 MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT = 1
+MAINNET_STALL_RELIEF_SCALE = 4
 STALL_RELIEF_GRACE = 600
 STALL_RELIEF_STEP = 60
 RECOMMENDED_CONFIRMATIONS = 30
@@ -73,7 +75,7 @@ SPONSOR_DURATION_MIN = 720
 SPONSOR_DURATION_MAX = 262800
 SPONSOR_P0 = 40000
 SPONSOR_PRICE_SLOPE = 10
-SPONSOR_CAP_TABLE_BPS = 1000
+SPONSOR_CAP_TABLE_BPS = 500
 SPONSOR_CAP_TOTAL_BPS = 4000
 SPONSOR_BURN_BPS = 5000
 REGISTRY_ACTIVATION_DELAY = 2160
@@ -112,6 +114,6 @@ TRAINING_OFF = 18446744073709551615
 CALIBRATION_MIN_ATTEMPTS = 1000000
 GOLDEN_VECTORS_MIN = 1000
 NIGHTLY_DIFFERENTIAL_SEEDS = 1000000
-Mainnet: coin_type = Some(1000000), founder_release_from = 1, asert_half_life = 1200, stall_relief_from = 1
-Testnet: coin_type = Some(1), founder_release_from = 18446744073709551615, asert_half_life = 3600, stall_relief_from = 1618
-Devnet: coin_type = Some(1), founder_release_from = 18446744073709551615, asert_half_life = 3600, stall_relief_from = 1618
+Mainnet: coin_type = Some(1000000), founder_release_from = 1, asert_half_life = 1200, stall_relief_from = 1, stall_relief_scale = 4
+Testnet: coin_type = Some(1), founder_release_from = 18446744073709551615, asert_half_life = 3600, stall_relief_from = 1618, stall_relief_scale = 1
+Devnet: coin_type = Some(1), founder_release_from = 18446744073709551615, asert_half_life = 3600, stall_relief_from = 1618, stall_relief_scale = 1

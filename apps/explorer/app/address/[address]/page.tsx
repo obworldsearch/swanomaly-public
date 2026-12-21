@@ -11,6 +11,9 @@ import { AddressLine } from "@/components/AddressLine";
 import { Crumbs } from "@/components/Crumbs";
 import { api } from "@/lib/api";
 import { figure, protection, protectionKind, short } from "@/lib/format";
+import { networkOfAddress } from "@/lib/net-name";
+
+import "../../net.css";
 
 export const dynamic = "force-dynamic";
 
@@ -34,13 +37,16 @@ export default async function AddressPage({ params }: { params: Promise<{ addres
   // The history is read after the balance and fails on its own: the balance must still show.
   const txs = await client.addressTransactions(address, 50).catch(() => null);
   const kind = protectionKind(account);
+  const net = networkOfAddress(account.address);
   return (
     <div className="ex-main ex-stack">
       <div>
         <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Address" }]} />
         <header className="ex-pagehead">
           <div>
-            <p className="t-eyebrow">Address</p>
+            <p className="t-eyebrow ex-eyebrow">
+              Address {net ? <Badge tone="neutral">{net.label}</Badge> : null}
+            </p>
             <h1 className="t-headline">{short(account.address, 8)}</h1>
             <AddressLine value={account.address} />
           </div>

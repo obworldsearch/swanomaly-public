@@ -1,5 +1,6 @@
 // A campaign (§17.5): live dashboard of draws, blocks and shares from public chain data, and the
 // results timeline (discovery-card releases on the table).
+import { segment } from "@/lib/path";
 import type { Metadata } from "next";
 
 import { Ledger, Problem, Section, Title } from "@/components/ui";
@@ -17,7 +18,7 @@ type Detail = {
 
 export default async function CampaignPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const r = await get<Detail>(`/v1/campaigns/${encodeURIComponent(id)}`);
+  const r = await get<Detail>(`/v1/campaigns/${segment(id)}`);
   if (!r.ok) return <Problem status={r.status} detail={r.detail} />;
   const { campaign: c, dashboard: d, results } = r.data;
   return (

@@ -7,8 +7,11 @@ import { useTween, WaxSeal } from "@swanomaly/ui/react";
 import { Badge, Button, Hash, Toast, ToastRegion } from "@swanomaly/ui/components";
 import { utc } from "@swanomaly/ui";
 
+import { ModelLattice } from "./ai-parts.tsx";
+import { modelOf, stepsText } from "./ai-view.ts";
 import { type BlockEvent, type Prefs, effects } from "./celebration.ts";
 import { useReducedMotion } from "./hooks.ts";
+import { useLive } from "./live.tsx";
 import { familyColor, tableInfo } from "./table-view.ts";
 
 /** Two soft notes through the Web Audio API: nothing to download, nothing played unless the user asked for it. */
@@ -42,6 +45,8 @@ export function BlockFound({ block, prefs, onClose, onSeals }: { block: BlockEve
   const fx = effects(prefs, reduced);
   const height = useTween(block.height, reduced ? 0 : 900);
   const info = tableInfo([block.tableId, 1]);
+  const L = useLive();
+  const model = modelOf(L.ai, block.tableId);
 
   useEffect(() => {
     if (fx.chime) chime();
@@ -78,7 +83,7 @@ export function BlockFound({ block, prefs, onClose, onSeals }: { block: BlockEve
   if (!prefs.celebrate) {
     return (
       <ToastRegion label="Block found">
-        <Toast tone="success" title={`Block ${block.height.toLocaleString("en-US")} found`} description={info ? `Drawn from ${info.name}.` : undefined} onDismiss={onClose} />
+        <Toast tone="success" title={`Block ${block.height.toLocaleString("en-US")} found`} description={info ? `Drawn from ${info.name}. Once confirmed, it trains that table's AI by one step.` : undefined} onDismiss={onClose} />
       </ToastRegion>
     );
   }
@@ -99,6 +104,15 @@ export function BlockFound({ block, prefs, onClose, onSeals }: { block: BlockEve
             Block <span className="dk-celebrate__height">{height.toLocaleString("en-US")}</span>
           </h2>
           <p className="dk-celebrate__lead">Your computer found a block. It is added to your seal collection once the network confirms it.</p>
+          <div className="dk-celebrate__ai" data-testid="block-ai">
+            <div className="dk-celebrate__lattice">
+              <ModelLattice pulse={1} group={info?.family?.group ?? null} />
+            </div>
+            <p>
+              <strong>This block also trains an AI.</strong> Once the network confirms it, it is one training step for the model of {info ? info.name : `table ${block.tableId}`}, which every node recomputes.
+              {model ? ` That model has ${stepsText(model.version)} in all, as last read from the network.` : ""}
+            </p>
+          </div>
           <dl className="dk-celebrate__facts">
             <div>
               <dt>Table</dt>

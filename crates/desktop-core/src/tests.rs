@@ -721,3 +721,34 @@ async fn pool_mode_is_a_setting_with_a_checked_address() {
     assert_eq!(cleared["wallet"]["payout_only"], json!(null));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn the_ai_models_come_from_the_public_api_and_their_history_is_optional() {
+    let dir = std::env::temp_dir().join(format!("swanomaly-ai-{}", std::process::id()));
+    let app = App::new(dir.clone(), SecretStore::Dir(dir.join("secrets")), LogBuffer::default());
+    let models = json!({
+        "height": 1240, "training_start_height": 100, "window_blocks": 720, "first_scored_height": 720,
+        "models": [{ "table_id": 1003, "code": "ATM-03", "version": 412, "task_version": 1, "k": 4, "h": 2,
+                     "model_hash": "ab", "open_window": null, "last_frozen": null }],
+    });
+    // No history endpoint: the answer carries the models and a null history, not an error.
+    let api = mock_api(vec![("/v1/ai".into(), models.clone())], String::new());
+    let mut config = app.config();
+    config.api = api.base.clone();
+    app.dispatch("config_save", serde_json::to_value(&config).unwrap()).await.unwrap();
+    let answer = app.dispatch("ai", json!(null)).await.unwrap();
+    assert_eq!(answer["ai"]["models"][0]["version"], 412);
+    assert!(answer["history"].is_null());
+    // With a history endpoint, it is passed through as served.
+    let history = json!({ "recorded_from_height": 10, "persisted": true, "window_blocks": 720, "models": [] });
+    let api = mock_api(vec![("/v1/ai".into(), models), ("/v1/ai/history".into(), history.clone())], String::new());
+    config.api = api.base.clone();
+    app.dispatch("config_save", serde_json::to_value(&config).unwrap()).await.unwrap();
+    assert_eq!(app.dispatch("ai", json!(null)).await.unwrap()["history"], history);
+    // Without the models there is nothing to show: an error, which the screen turns into its own state.
+    let none = mock_api(vec![], String::new());
+    config.api = none.base.clone();
+    app.dispatch("config_save", serde_json::to_value(&config).unwrap()).await.unwrap();
+    assert!(app.dispatch("ai", json!(null)).await.is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}

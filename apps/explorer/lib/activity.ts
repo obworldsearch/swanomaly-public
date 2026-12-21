@@ -19,6 +19,8 @@ export interface RegistryTable {
   name: string;
   family: string;
   status: string;
+  /** Draw weight in the registry, when the page read it: equal weights are what makes a share of 1 in N the fair expectation. */
+  weight?: number;
 }
 
 export interface Activity {
@@ -61,4 +63,10 @@ export function tableActivity(tables: readonly RegistryTable[], blocks: readonly
 /** The distinct active tables in a registry listing (a table with several versions counts once). */
 export function activeTables(tables: readonly RegistryTable[]): number {
   return new Set(tables.filter((t) => t.status === "active").map((t) => t.table_id)).size;
+}
+
+/** True when two or more active tables all carry the same positive draw weight (the registry's own figure). */
+export function equalWeights(tables: readonly RegistryTable[]): boolean {
+  const w = [...new Map(tables.filter((t) => t.status === "active").map((t) => [t.table_id, t.weight] as const)).values()];
+  return w.length > 1 && w.every((x) => x !== undefined && x > 0 && x === w[0]);
 }

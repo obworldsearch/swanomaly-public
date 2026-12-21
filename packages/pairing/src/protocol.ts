@@ -17,6 +17,35 @@ export function fromHex(s: string, len?: number): Uint8Array {
 /** The protocol's tagged hash: BLAKE3 in key-derivation mode. */
 export const taggedHash = (tag: string, data: Uint8Array) => blake3(data, { context: new TextEncoder().encode(tag) });
 
+/**
+ * The name of a relay as its clients and the relay itself write it: the lowercase host[:port] of its URL, without the scheme, a path or the
+ * default port of the scheme (mirrors `relay_id` in crates/device-relay/src/lib.rs).
+ */
+export function relayId(url: string): string {
+  const lower = url.trim().toLowerCase();
+  const secure = lower.startsWith("wss://");
+  if (!secure && !lower.startsWith("ws://")) throw new Error("not a relay url");
+  let authority = lower.slice(secure ? 6 : 5).split(/[/?#]/)[0] ?? "";
+  const dflt = secure ? ":443" : ":80";
+  if (authority.endsWith(dflt)) authority = authority.slice(0, -dflt.length);
+  if (!authority || authority.includes("@")) throw new Error("not a relay url");
+  return authority;
+}
+
+/**
+ * What a device signs to open its mailbox on the relay called `relay`: the relay's name is part of it, so a relay cannot hand another relay's
+ * challenge to a device and use the signature there (review 2026-12-19, F5). Mirrors `auth_message` in the Rust crate.
+ */
+export function authMessage(relay: string, challenge: Uint8Array): Uint8Array {
+  const name = new TextEncoder().encode(relay);
+  const data = new Uint8Array(2 + name.length + challenge.length);
+  data[0] = name.length >> 8;
+  data[1] = name.length & 0xff;
+  data.set(name, 2);
+  data.set(challenge, 2 + name.length);
+  return taggedHash("swanomaly/v2/relay-auth", data);
+}
+
 /** Mailbox of a relay key: the first 16 bytes of H("swanomaly/v1/relay-mailbox", public key). */
 export const mailboxOf = (publicKey: Uint8Array) => taggedHash("swanomaly/v1/relay-mailbox", publicKey).slice(0, 16);
 
@@ -94,6 +123,26 @@ export function parseMessage(json: string): RigMessage {
   const m = JSON.parse(json) as Record<string, unknown>;
   const fields = FIELDS[m.type as RigMessage["type"]];
   if (!fields || Object.keys(m).some((k) => !fields.includes(k)) || fields.some((k) => !(k in m))) throw new Error("unknown rig message");
+  // The field names are not enough: the phone renders these values, and `temperatures_c.map` on a string throws on every reconnect of the
+  // rig (review 2026-12-19, F6). Types are checked as the Rust side checks them when it decodes.
+  const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+  const uint = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  const ok =
+    m.type === "stats"
+      ? ["mining", "stopped", "throttled"].includes(m.status as string) &&
+        num(m.attempts_per_second) &&
+        Array.isArray(m.temperatures_c) &&
+        m.temperatures_c.every(num) &&
+        Array.isArray(m.alerts) &&
+        m.alerts.every((a) => typeof a === "string")
+      : m.type === "command"
+        ? uint(m.id) && (m.action === "start" || m.action === "stop")
+        : m.type === "command_result"
+          ? uint(m.id) && typeof m.ok === "boolean"
+          : m.type === "block_found"
+            ? uint(m.height)
+            : typeof m.static_key === "string";
+  if (!ok) throw new Error("rig message with a wrong field type");
   return m as unknown as RigMessage;
 }
 
@@ -108,6 +157,11 @@ export interface Peer {
 export const peerFromCode = (c: PairingCode): Peer => ({ mailbox: c.mailbox, psk: c.psk, pinned: null, announced: null });
 
 const eq = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** Whether `remote` may be this rig's key (the pinned one, an announced rotation, or any while none is pinned); pins nothing. */
+export function allows(peer: Peer, remote: Uint8Array): boolean {
+  return peer.pinned === null || eq(peer.pinned, remote) || (peer.announced !== null && eq(peer.announced, remote));
+}
 
 /** Pins the first key; afterwards accepts only the pinned key or an announced rotation. */
 export function admit(peer: Peer, remote: Uint8Array): void {
@@ -125,12 +179,15 @@ export class Session {
   readonly peer: Uint8Array;
   readonly id: bigint;
   private readonly t: Transport;
+  /** The rig's key and the record to pin it in, kept until a message of the rig has opened. */
+  private pending: { record: Peer; key: Uint8Array } | null;
 
-  constructor(me: Uint8Array, peer: Uint8Array, id: bigint, t: Transport) {
+  constructor(me: Uint8Array, peer: Uint8Array, id: bigint, t: Transport, pending: { record: Peer; key: Uint8Array } | null = null) {
     this.me = me;
     this.peer = peer;
     this.id = id;
     this.t = t;
+    this.pending = pending;
   }
 
   seal(m: RigMessage): Uint8Array {
@@ -140,7 +197,14 @@ export class Session {
 
   open(e: Envelope): RigMessage {
     if (e.kind !== Kind.Data || e.session !== this.id || !eq(e.from, this.peer)) throw new Error("unexpected relay envelope");
-    return parseMessage(new TextDecoder().decode(this.t.receive.decrypt(new Uint8Array(0), e.body)));
+    const message = parseMessage(new TextDecoder().decode(this.t.receive.decrypt(new Uint8Array(0), e.body)));
+    // A message that opened was sealed with keys that depend on the pairing key: only now is the rig's key pinned. The rig's reply is not
+    // covered by that key (XXpsk3), so pinning from it let anyone who could write to the phone's mailbox pin their own key (review F3).
+    if (this.pending) {
+      admit(this.pending.record, this.pending.key);
+      this.pending = null;
+    }
+    return message;
   }
 }
 
@@ -165,9 +229,10 @@ export class Initiator {
   finish(reply: Envelope): { session: Session; finish: Uint8Array } {
     if (reply.kind !== Kind.Reply || reply.session !== this.session || !eq(reply.from, this.peer.mailbox)) throw new Error("unexpected relay envelope");
     this.hs.read(reply.body);
-    admit(this.peer, this.hs.remoteStatic() ?? new Uint8Array(0));
+    const remote = this.hs.remoteStatic() ?? new Uint8Array(0);
+    if (!allows(this.peer, remote)) throw new NoiseError("the peer's key is not the paired one");
     const finish = encodeEnvelope({ from: this.me, kind: Kind.Finish, session: this.session, body: this.hs.write() });
-    return { session: new Session(this.me, this.peer.mailbox, this.session, this.hs.finish()), finish };
+    return { session: new Session(this.me, this.peer.mailbox, this.session, this.hs.finish(), { record: this.peer, key: remote }), finish };
   }
 }
 

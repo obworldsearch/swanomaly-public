@@ -11,15 +11,14 @@ export const dynamic = "force-dynamic";
 
 type User = { id: string; subject: string; email: string; name: string; role: string; active: boolean; created: number };
 
-export default async function TeamPage({ searchParams }: { searchParams: Promise<{ done?: string; error?: string }> }) {
-  const q = await searchParams;
+export default async function TeamPage() {
   const users = await get<User[]>("/v1/team");
   return (
     <>
       <Title intro="People sign in through your organisation's single sign-on with multi-factor authentication. Your identity provider can provision users with SCIM 2.0 at /scim/v2/Users using an API client with the scim scope.">
         Team
       </Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       {users.ok ? (
         <Ledger head={["Name", "Email", "Role", "Status", "Added"]} rows={users.data.map((u) => [u.name, u.email, u.role, u.active ? "Active" : "Deactivated", date(u.created)])} empty="No users." />
       ) : (

@@ -39,6 +39,8 @@ export const ROUND_POOL_BPS_OF_M = 7_000;
 export const FEE_BURN_BPS = 5_000;
 /** Most shares paid per round: every node replays each one (ADR 0139). */
 export const MAX_PAID_SHARES = 128;
+/** Slots of a round's share pool: a paid share receives at most pool / 64 (ADR 0168). */
+export const SHARE_POOL_SLOTS = 64;
 
 /** Blocks per day at the target block time. */
 export const BLOCKS_PER_DAY = 720;

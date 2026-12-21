@@ -1,21 +1,25 @@
 "use client";
 // The web wallet (§17.2): onboarding, unlock and the unlocked screens. Keys exist only in this component's memory while
 // unlocked; locking (by hand or after the auto-lock delay) drops them.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 
-import { Banner, Button, Checkbox, Dialog, Icon, Input, SkeletonGroup } from "@swanomaly/ui/components";
+import { Banner, Button, Checkbox, Dialog, Icon, Input } from "@swanomaly/ui/components";
 import { type KeyPair, type Network, type VaultRecord, type WalletAccounts, accountKey, walletAccounts, wipeKeys } from "@swanomaly/wallet";
 import { ago } from "@swanomaly/ui";
 
 import { openVault } from "../lib/api.ts";
+import { ActiveProvider } from "../lib/active.tsx";
 import { ChainProvider, friendly, useChain } from "../lib/chain.tsx";
+import { networkLabel, networkNote } from "../lib/network.ts";
 import { outbox } from "../lib/outbox.ts";
 import { markVault } from "../lib/vaultFlag.ts";
 import { type View, hrefOf, useRoute } from "../lib/route.ts";
 import { type Saved, type Settings, DEFAULT_SETTINGS, forgetVault, loadSettings, loadVault, saveSettings, saveVault } from "../lib/store.ts";
+import { AccountSwitcher } from "./Accounts.tsx";
 import { Activity, ActivityDetail } from "./Activity.tsx";
 import { AddressBlock, Card } from "./bits.tsx";
+import { HybridPage } from "./Hybrid.tsx";
 import { Home } from "./Home.tsx";
 import { Onboarding } from "./Onboarding.tsx";
 import { Receive } from "./Receive.tsx";
@@ -85,14 +89,24 @@ export function Wallet({ network, explorer, hasVault }: { network: Network; expl
 
   const showIntro = state.kind === "loading" || state.kind === "locked" || (state.kind === "new" && intro);
   let body;
-  if (storageError) body = <Banner tone="danger" title="This browser blocks storage">{storageError} Open the wallet in a normal window, or allow site data for this address.</Banner>;
+  if (storageError)
+    body = (
+      <Card className="w-narrow w-state" tone="danger">
+        <span className="w-state__icon" aria-hidden="true">
+          <Icon name="alert" size={24} />
+        </span>
+        <h2 className="w-card__title">This browser blocks storage</h2>
+        <p className="w-muted" role="alert">
+          {storageError} Open the wallet in a normal window, or allow site data for this address. Your funds are not affected: they are on the network, and your recovery phrase restores the wallet anywhere.
+        </p>
+      </Card>
+    );
   else if (state.kind === "loading")
     body = (
-      <SkeletonGroup label="Loading the wallet" className="w-card">
-        <span aria-hidden="true" className="swn-skeleton w-sk-title" />
-        <span aria-hidden="true" className="swn-skeleton w-sk-block" />
-        <span aria-hidden="true" className="swn-skeleton w-sk-line" />
-      </SkeletonGroup>
+      <div className="w-card w-narrow w-loading" role="status" aria-label="Loading the wallet">
+        <span aria-hidden="true" className="w-loading__ring" />
+        <p className="w-muted">Opening your wallet…</p>
+      </div>
     );
   else if (state.kind === "new")
     body = (
@@ -131,24 +145,26 @@ export function Wallet({ network, explorer, hasVault }: { network: Network; expl
   else
     body = (
       <ChainProvider session={state.session}>
-        <Shell
-          session={state.session}
-          settings={settings}
-          onSettings={(s) => {
-            setSettings(s);
-            void saveSettings(s);
-          }}
-          onLock={lock}
-          onForget={async () => {
-            wipeKeys(state.session.key);
-            outbox.reset();
-            await forgetVault();
-            markVault(false);
-            window.location.hash = "";
-            setIntro(true);
-            setState({ kind: "new" });
-          }}
-        />
+        <ActiveProvider>
+          <Shell
+            session={state.session}
+            settings={settings}
+            onSettings={(s) => {
+              setSettings(s);
+              void saveSettings(s);
+            }}
+            onLock={lock}
+            onForget={async () => {
+              wipeKeys(state.session.key);
+              outbox.reset();
+              await forgetVault();
+              markVault(false);
+              window.location.hash = "";
+              setIntro(true);
+              setState({ kind: "new" });
+            }}
+          />
+        </ActiveProvider>
       </ChainProvider>
     );
 
@@ -186,8 +202,12 @@ function Shell({ session, settings, onSettings, onLock, onForget }: { session: S
   const { route, go } = useRoute();
   const chain = useChain();
   const slot = useSlot("w-actions");
+  const acctSlot = useSlot("w-account");
+  const narrow = useNarrow();
+  const note = session.network === "mainnet" ? null : networkNote(session.network);
   return (
-    <div className="w-app">
+    <div className="w-app" data-network={session.network}>
+      {!narrow && acctSlot ? createPortal(<AccountSwitcher session={session} />, acctSlot) : null}
       {slot
         ? createPortal(
             <Button variant="ghost" iconStart="lock" onClick={onLock} data-testid="lock" aria-label="Lock the wallet" className="w-lock">
@@ -212,6 +232,19 @@ function Shell({ session, settings, onSettings, onLock, onForget }: { session: S
         </ul>
       </nav>
       <div className="w-main" data-view={route.view}>
+        {narrow ? (
+          <div className="w-switch-row">
+            <AccountSwitcher session={session} />
+          </div>
+        ) : null}
+        {note ? (
+          <p className="w-netnote" data-testid="network-note">
+            <Icon name="info" size={16} />
+            <span>
+              <strong>{networkLabel(session.network)}.</strong> {note.body}
+            </span>
+          </p>
+        ) : null}
         {chain.error ? (
           <Banner
             tone="warning"
@@ -230,9 +263,23 @@ function Shell({ session, settings, onSettings, onLock, onForget }: { session: S
         {route.view === "receive" ? <Receive session={session} /> : null}
         {route.view === "activity" && !route.id ? <Activity session={session} /> : null}
         {route.view === "activity" && route.id ? <ActivityDetail session={session} id={route.id} /> : null}
+        {route.view === "hybrid" ? <HybridPage session={session} /> : null}
         {route.view === "settings" ? <SettingsView session={session} settings={settings} onSettings={onSettings} onLock={onLock} onForget={onForget} /> : null}
       </div>
     </div>
+  );
+}
+
+/** Phones: the account switcher sits at the top of the content instead of the crowded header. */
+function useNarrow(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      const m = window.matchMedia("(max-width: 599.98px)");
+      m.addEventListener("change", l);
+      return () => m.removeEventListener("change", l);
+    },
+    () => window.matchMedia("(max-width: 599.98px)").matches,
+    () => false,
   );
 }
 
@@ -266,9 +313,18 @@ function Unlock({ saved, onOpen, onForget }: { saved: Saved; onOpen: (phrase: st
   };
 
   return (
-    <Card title="Unlock your wallet" className="w-narrow">
-      <p className="w-muted">This wallet is on this device.</p>
-      <AddressBlock address={saved.address} />
+    <Card className="w-narrow w-unlock">
+      <span className="w-unlock__lock" aria-hidden="true">
+        <Icon name="lock" size={24} />
+      </span>
+      <div className="w-unlock__head">
+        <h2 className="w-card__title">Welcome back</h2>
+        <p className="w-muted">This wallet is on this device, locked. Unlock it to see your balance and send.</p>
+      </div>
+      <div className="w-unlock__addr">
+        <span className="w-eyebrow">{networkLabel(saved.network)} · hybrid address</span>
+        <AddressBlock address={saved.address} />
+      </div>
       <form
         className="w-form"
         onSubmit={(e) => {

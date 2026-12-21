@@ -8,8 +8,9 @@ use clap::Parser;
 
 use swanomaly_indexer::Store;
 use swanomaly_indexer::pg::PgStore;
-use swanomaly_public_api::{Api, metrics_router, router, spawn_tip_watcher};
+use swanomaly_public_api::{Api, ApiOptions, StreamLimits, metrics_router, router, spawn_tip_watcher};
 use swanomaly_public_api::{cache::CachedNode, node::GrpcNode};
+use swanomaly_rpc::proxy::TrustedProxies;
 
 /// Command line.
 #[derive(Parser)]
@@ -37,6 +38,20 @@ struct Cli {
     /// Prometheus metrics listen address (keep it on loopback or `WireGuard`).
     #[arg(long)]
     metrics: Option<SocketAddr>,
+    /// Reverse proxies (address or network, repeatable or comma-separated) whose `X-Forwarded-For` is believed: the rate limit and the
+    /// stream cap then count the client of the proxy, not the proxy. Empty (the default): the socket peer is the client, and the header
+    /// is ignored. Never list an address that clients can reach directly.
+    #[arg(long = "trusted-proxy", value_delimiter = ',')]
+    trusted_proxies: Vec<String>,
+    /// Open `/v1/stream` sockets in total.
+    #[arg(long, default_value_t = 2_000)]
+    max_streams: usize,
+    /// Open `/v1/stream` sockets per client address.
+    #[arg(long, default_value_t = 8)]
+    max_streams_per_ip: usize,
+    /// A stream silent for this many seconds (pings are every 30 s) is closed.
+    #[arg(long, default_value_t = 90)]
+    stream_idle_seconds: u64,
 }
 
 #[tokio::main]
@@ -47,8 +62,22 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let db = cli.database.clone();
     let store: Arc<dyn Store> = Arc::new(tokio::task::spawn_blocking(move || PgStore::connect_read_only(&db)).await??);
-    let api =
-        Api::new(store, Arc::new(CachedNode::new(Arc::new(GrpcNode::new(&cli.node)?))), cli.burst, cli.per_second);
+    let options = ApiOptions {
+        trusted_proxies: TrustedProxies::parse(&cli.trusted_proxies)?,
+        streams: StreamLimits {
+            max_total: cli.max_streams,
+            max_per_ip: cli.max_streams_per_ip,
+            idle_timeout: Duration::from_secs(cli.stream_idle_seconds.max(1)),
+            ..StreamLimits::default()
+        },
+    };
+    let api = Api::with_options(
+        store,
+        Arc::new(CachedNode::new(Arc::new(GrpcNode::new(&cli.node)?))),
+        cli.burst,
+        cli.per_second,
+        options,
+    );
     if let Some(file) = cli.contribution_file.clone() {
         api.publish_contribution(file);
     }

@@ -69,6 +69,10 @@ def test_spec_agrees_with_the_node(path: Path) -> None:
     assert chain.genesis_hash.hex() == doc["genesis_hash"], "genesis hash"
     # ADR 0158: a corpus may run with the release of the unlocked vesting founder coins active.
     chain.founder_release_from = doc.get("founder_release_from", 2**64 - 1)
+    # ADR 0151, 0153, 0165: a corpus may run with the stall relief active and the mainnet half-life.
+    chain.stall_relief_from = doc.get("stall_relief_from", 2**64 - 1)
+    chain.stall_relief_scale = doc.get("stall_relief_scale", 1)
+    chain.asert_half_life = doc.get("asert_half_life", 3_600)
     trained = 0
     for i, step in enumerate(doc["steps"]):
         where = f"step {i} ({step['label']}, height {chain.parent['height'] + 1})"

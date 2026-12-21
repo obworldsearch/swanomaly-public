@@ -123,6 +123,15 @@ pub enum StateKind {
     TrainingParams = 15,
     /// The hash of the dataset file a real-data model trains on, id = `table_id` u32 LE (ADR 0149 part C). Written at genesis only.
     Dataset = 16,
+    /// The founder's payout address: where the Development Fund credits of every block go instead of `DEV_FUND`, id = empty (ADR 0164). Written at genesis only, and only when the genesis file carries one.
+    FounderPayout = 17,
+}
+
+/// The address that receives the Development Fund credits (ADR 0164).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct FounderPayoutRecord {
+    /// The payout address.
+    pub address: Address,
 }
 
 /// The dataset a table's real-data model trains on, bound by the genesis (ADR 0149 part C): the BLAKE3 hash, under the tag

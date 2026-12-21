@@ -42,6 +42,35 @@ macro_rules! curves {
     };
 }
 
+/// ADR 0167 (options A and B): what is wrong between one registry entry and this build, in plain words, or `None` when the entry commits to the
+/// curve this build replays with. A build with another curve for the same table version, or with none, would replay differently from the other nodes
+/// and ban honest peers: this is how it is caught before the first block. The commitment covers the curve only, not the simulator code.
+#[must_use]
+pub fn entry_problem(table_id: u32, version: u32, code: &str, committed: &Hash) -> Option<String> {
+    match reference_commitment(table_id, version) {
+        None => Some(format!("table {code} v{version}: this build has no calibrated curve for it")),
+        Some(own) if own != *committed => Some(format!(
+            "table {code} v{version}: the registry commits to curve {} but this build's curve is {}",
+            hex::encode(committed),
+            hex::encode(own)
+        )),
+        Some(_) => None,
+    }
+}
+
+/// The problems of every Active table of a registry against this build.
+#[must_use]
+pub fn registry_problems(tables: &[swanomaly_primitives::state::TableState]) -> Vec<String> {
+    tables
+        .iter()
+        .filter(|t| t.status == swanomaly_primitives::state::TABLE_ACTIVE)
+        .filter_map(|t| {
+            let code = String::from_utf8_lossy(&t.entry.code).trim_end_matches('\0').to_string();
+            entry_problem(t.entry.table_id, t.entry.version, &code, &t.entry.calibration_commitment)
+        })
+        .collect()
+}
+
 // The same tables as `replay::ReferenceReplay`; the test below fails if one has a replay engine and no commitment.
 curves!(
     (table_atm_11_v1, Atm11),
@@ -51,6 +80,7 @@ curves!(
     (table_swx_01_v1, Swx01),
     (table_swx_01_v2, Swx01),
     (table_spa_06_v1, Spa06),
+    (table_swx_04_v1, Swx04),
     (table_fin_01_v1, Fin01),
     (table_fin_01_v2, Fin01),
     (table_phy_12_v1, Phy12),
@@ -72,6 +102,7 @@ mod tests {
             (9001, 1),
             (9001, 2),
             (8006, 1),
+            (9004, 1),
             (15001, 1),
             (15001, 2),
             (23012, 1),
@@ -83,10 +114,10 @@ mod tests {
         assert!(reference_commitment(1, 1).is_none());
     }
 
-    /// ADR 0157: a node must be able to replay, and to check the calibration of, each of the six tables of the mainnet launch set.
+    /// ADR 0157 and ADR 0166: a node must be able to replay, and to check the calibration of, each of the seven tables of the mainnet launch set.
     #[test]
-    fn the_six_mainnet_launch_tables_have_a_commitment_and_a_curve_end() {
-        for (id, v) in [(1003, 2), (1004, 1), (9001, 2), (8006, 1), (15001, 2), (23012, 2)] {
+    fn the_seven_mainnet_launch_tables_have_a_commitment_and_a_curve_end() {
+        for (id, v) in [(1003, 2), (1004, 1), (9001, 2), (8006, 1), (9004, 1), (15001, 2), (23012, 2)] {
             assert!(reference_commitment(id, v).is_some(), "table {id} v{v}: no commitment");
             assert!(reference_curve_max(id, v).is_some_and(|end| end > 0), "table {id} v{v}: no curve end");
         }

@@ -33,7 +33,7 @@ const CHAPTERS: Chapter[] = [
     tag: "One table per block",
     art: <DrawArt />,
     paragraphs: [
-      "Every block, the protocol draws one simulation “table” at random from the set of active simulation tables, spanning domains such as weather, oceans, space weather and earthquakes.",
+      "Every block, the protocol draws one simulation “table” at random from the set of active simulation tables, spanning domains such as weather, cyclones, space weather, space, finance and particle physics.",
       "Every miner in the world works on the same table for that block. The next block draws again.",
     ],
   },
@@ -66,11 +66,12 @@ const CHAPTERS: Chapter[] = [
   },
   {
     title: "The AI",
-    tag: "In the protocol, not yet scored",
+    tag: "Trained by every block, graded every 720",
     art: <AiArt />,
     paragraphs: [
-      "Each trained table has a small model whose state is part of the chain’s state. After each block every node applies the same deterministic training step, in integer arithmetic, to the simulator runs it has already replayed, so the next state of the model follows from the chain. No gradient is sent over the network.",
-      "The model is scored on a public test set that nobody can train on in advance, against a stated baseline, and the score and the baseline are published as measurements, in windows of 720 blocks. Scoring starts at block 720, so no score exists yet. Earlier tests of mined training measured a very small benefit: on some tables a model beats a one-line rule by a small margin, and on others it learns nothing useful. We promise no result, and the AI proposes only: it never decides or confirms anything.",
+      "Each trained table has a small model whose state is part of the chain’s state. After each block every node applies the same deterministic training step, in integer arithmetic, to examples the chain itself selects, so the next state of the model follows from the chain. On the seven launch tables of the mainnet the examples are records of a real public data file that is fixed when the network starts; on the public testnet they are simulator runs the node has already replayed. No gradient is sent over the network.",
+      "The model is scored on a public test set that nobody can train on in advance, against a stated baseline, and the score and the baseline are published as measurements, in windows of 720 blocks. Scoring starts at block 720, so until the first window closes there is no score to show. Small open models learn modest, verified patterns on real public data, scored on held-out data, never a discovery. Earlier tests of mined training on simulator runs measured a very small benefit. We promise no result, and a model score is never a discovery: it decides and confirms nothing.",
+      "The AI page of this site (in the menu) tells the whole story: the seven models, what each learns, and how each is graded.",
     ],
   },
   {
@@ -79,7 +80,7 @@ const CHAPTERS: Chapter[] = [
     art: <StudyArt />,
     paragraphs: [
       "The project studies the public attempts on its own analysis servers: a robustness lab, a search for unusual behaviour and an AI that ranks unusual outcomes.",
-      "The AI proposes. Only the founder confirms a discovery. The protocol and the miners never announce one, and miners get their rewards and no right over any result.",
+      "A rare scenario in a simulation is a candidate, however rare. It becomes a discovery only when four things hold: it is physically plausible under the table's validated model, it is not in the catalogues and the literature we can check, an independent implementation reproduces it, and an expert outside the project confirms it in writing. Only the founder confirms a discovery, with two keys. The protocol and the miners never announce one, and miners get their rewards and no right over any result. None is confirmed today.",
     ],
   },
 ];
@@ -88,7 +89,7 @@ const FAQ: Array<{ q: string; a: string }> = [
   { q: "Can anyone see the simulated events?", a: "Yes. A winning attempt is public: its nonce and trace digest are in the block header, and anyone can run the table's simulator on them. Tables whose output should not be published are not part of launch." },
   { q: "Can I check a block myself?", a: "Yes. Run the table's engine on the block's nonce and compare the result with the header. A replay costs one simulator run. The specification estimates about 10 ms on the slowest tables, a figure still to be measured." },
   { q: "Do I need a pool?", a: "No. Shares are paid in the next block, up to 128 per block. Pools are allowed all the same." },
-  { q: "Does mining train an AI?", a: "Yes, it is part of the protocol: every node re-runs the same integer training step on the runs it replays, and the model’s accuracy is published against a baseline once scoring starts at block 720. We promise no result from it." },
+  { q: "Does mining train an AI?", a: "Yes, it is part of the protocol: every node re-runs the same integer training step, on records of a real public data file for each of the seven mainnet launch tables, and the model’s accuracy on held-out records is published against a baseline once scoring starts at block 720. Small open models learn modest, verified patterns, never a discovery. We promise no result from it." },
   { q: "Is this a forecast of real events?", a: "No. Results are simulation-based insight, not real-world forecasts." },
   { q: "How rare is a block?", a: "Rarity is shown in bits: a rarity of k bits means about 1 in 2^k attempts." },
 ];
@@ -114,7 +115,7 @@ export default function HowItWorks() {
       <Section id="status" eyebrow="Before you start" title="The rules of the new network">
         <Callout tone="info">
           <p>
-            This page describes the rules of the new network, public replay. It is specified, built and being tested; the model trained by mining (chapter 5) is in the protocol and not yet scored.
+            This page describes the rules of the new network, public replay. It is specified, built and being tested; the model trained by mining (chapter 5) is in the protocol, and no score exists until its first window closes.
           </p>
         </Callout>
       </Section>
@@ -177,7 +178,7 @@ export default function HowItWorks() {
           <h2 className="t-display">
             Check a block yourself<span className="dot">.</span>
           </h2>
-          <p className="t-lead">Mine the public testnet, or open the explorer and replay a real block.</p>
+          <p className="t-lead">Mine, or open the explorer and replay a real block.</p>
           <div className="actions">
             <LinkButton href="/mine" variant="primary" magnetic arrow>
               Start mining

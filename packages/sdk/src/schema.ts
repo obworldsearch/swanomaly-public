@@ -360,6 +360,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/network/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How many distinct addresses the chain has shown and how that number grew: exact cumulative counts by role and by bucket of blocks, new addresses in the last day and the last 720 blocks, and the latest first sightings. An address is a payout or account string a block or transaction named: one person can use several. While the first scan of a long chain is not finished, complete is false and the figures are exact through height only; 503 means the scan has not read its first block yet. */
+        get: {
+            parameters: {
+                query?: {
+                    points?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Address history */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["NetworkHistory"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/supply": {
         parameters: {
             query?: never;
@@ -420,6 +458,42 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Ai"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ai/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The held-out windows of every AI model that have closed, oldest first. The chain keeps only the last closed window of each model, so the API records each one the first time it sees it: a window that closed while the API was not running is absent, and recorded_from_height says where the record starts. Figures are the closed windows exactly as the node reported them. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Closed AI windows */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AiHistory"];
                     };
                 };
             };
@@ -781,6 +855,43 @@ export interface components {
                 shares: number;
             }[];
         };
+        AddressRoles: {
+            miners: number;
+            share_holders: number;
+            senders: number;
+            recipients: number;
+        };
+        AddressSpan: {
+            blocks: number;
+            seconds: number;
+            new: number;
+        };
+        NetworkHistory: {
+            height: number;
+            tip: number;
+            complete: boolean;
+            timestamp: number;
+            total: number;
+            roles: components["schemas"]["AddressRoles"];
+            last_day: components["schemas"]["AddressSpan"];
+            last_window: components["schemas"]["AddressSpan"];
+            blocks_per_point: number;
+            points: {
+                height: number;
+                timestamp: number;
+                total: number;
+                roles: components["schemas"]["AddressRoles"];
+                new: number;
+                born: components["schemas"]["AddressRoles"];
+            }[];
+            latest: {
+                address: string;
+                height: number;
+                timestamp: number;
+                /** @enum {string} */
+                role: "miner" | "share_holder" | "sender" | "recipient";
+            }[];
+        };
         Supply: {
             height: number;
             max_supply: number;
@@ -858,6 +969,17 @@ export interface components {
             window_blocks: number;
             first_scored_height: number;
             models: components["schemas"]["AiModel"][];
+        };
+        AiHistoryModel: {
+            table_id: number;
+            code: string;
+            windows: components["schemas"]["AiWindow"][];
+        };
+        AiHistory: {
+            recorded_from_height: number | null;
+            persisted: boolean;
+            window_blocks: number;
+            models: components["schemas"]["AiHistoryModel"][];
         };
     };
     responses: {

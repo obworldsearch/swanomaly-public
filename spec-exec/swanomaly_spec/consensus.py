@@ -30,11 +30,20 @@ def log2_fixed(x: int) -> int:
     return y
 
 
-def asert_l(anchor: dict[str, Any], height: int, parent_timestamp: int) -> int:
+def stall_relief_time(parent_timestamp: int, timestamp: int, height: int, activation: int, scale: int) -> int:
+    """The time the global ASERT reads for block h (ADR 0151, ADR 0165): the parent's timestamp until `activation`;
+    then the excess of the gap over the grace, in whole steps and times `scale`, is counted as elapsed time."""
+    if height < activation:
+        return parent_timestamp
+    excess = max(0, timestamp - parent_timestamp - p.STALL_RELIEF_GRACE)
+    return parent_timestamp + (excess // p.STALL_RELIEF_STEP * p.STALL_RELIEF_STEP) * scale
+
+
+def asert_l(anchor: dict[str, Any], height: int, parent_timestamp: int, half_life: int = p.ASERT_HALF_LIFE) -> int:
     """L_h = L_a + ((T x (h - a)) - (t_{h-1} - t_{a-1})) x 65,536 / tau, floored, clamped."""
     ideal = p.TARGET_BLOCK_TIME * (height - anchor["height"])
     dt = parent_timestamp - anchor["parent_timestamp"]
-    delta = ((ideal - dt) * p.BIT_UNIT) // p.ASERT_HALF_LIFE
+    delta = ((ideal - dt) * p.BIT_UNIT) // half_life
     return int(max(p.L_MIN, min(p.L_MAX, anchor["l"] + delta)))
 
 
@@ -262,12 +271,12 @@ def allocate(t: dict[str, int], height: int, b: int, fees: int) -> dict[str, int
 
 
 def round_payout(pool: int, paid_count: int | None) -> tuple[int, int]:
-    """(per share, carry): each paid share gets floor(pool / paid_count); the unpaid part (the
-    remainder, or the whole pool when the round has no paid share) is carried into the next round pool and stays with
-    the miners (ADR 0140 amended)."""
+    """(per share, carry): each paid share gets floor(pool / max(paid_count, SHARE_POOL_SLOTS)) (ADR 0168); the
+    unpaid part (the remainder, the unfilled slots, or the whole pool when the round has no paid share) is carried
+    into the next round pool and stays with the miners (ADR 0140 amended)."""
     if not paid_count:
         return 0, pool
-    per = pool // paid_count
+    per = pool // max(paid_count, p.SHARE_POOL_SLOTS)
     return per, pool - per * paid_count
 
 
@@ -365,7 +374,7 @@ def sponsor(
     if added == 0:
         return "invalid_sponsorship"
     total_after = total + added
-    if (table_base + table_sponsored + added) * p.BPS > total_after * p.SPONSOR_CAP_TABLE_BPS:
+    if (table_sponsored + added) * p.BPS > total_after * p.SPONSOR_CAP_TABLE_BPS:  # ADR 0171: what sponsors add, not the base weight
         return "sponsor_cap_table"
     if (all_sponsored + added) * p.BPS > total_after * p.SPONSOR_CAP_TOTAL_BPS:
         return "sponsor_cap_total"

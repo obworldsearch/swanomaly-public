@@ -228,7 +228,8 @@ pub struct TableEntry {
     pub manifest_hash: Hash,
     /// Package hash.
     pub package_hash: Hash,
-    /// Hash of the public calibration thresholds shipped in the table package (ADR 0139, OPEN-1): nodes check them before replaying.
+    /// Hash of the public calibration thresholds shipped in the table package (ADR 0139, OPEN-1). A node compares it with the curve compiled into its build at
+    /// start-up and after each block (ADR 0167); it covers the curve only, not the simulator code.
     pub calibration_commitment: Hash,
     /// Activation height.
     pub activation_height: u64,

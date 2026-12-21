@@ -1,8 +1,5 @@
 # ATM-03 v1 — Extreme rainfall (reference simulator)
 
-Do not publish or share outside the private repository
-(§0).
-
 This crate implements `docs/tdd/ATM-03-v1.md`, signed under the founder's delegation (ADR 0055)
 with the recommendations of `docs/tdd/DECISIONS-batch1.md`: July parameters, 32 × 32 points 2 km
 apart, buffers 250 km and 20 km, 240 h spin-up and 768 observed hours, caps at mean + 10 standard

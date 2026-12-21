@@ -15,6 +15,10 @@ use crate::MailboxId;
 pub struct RelayLimits {
     /// Waiting messages per mailbox.
     pub mailbox_messages: usize,
+    /// Mailboxes the memory store holds at once (review 2026-12-19, F2). Valkey is bounded by its `maxmemory` with `noeviction`.
+    pub mailboxes: usize,
+    /// Different mailboxes one session may write to: a phone writes to its few rigs, not to thousands of ids.
+    pub recipients_per_session: usize,
     /// Bytes per message.
     pub message_bytes: usize,
     /// How long an undelivered message is kept.
@@ -29,6 +33,8 @@ impl Default for RelayLimits {
     fn default() -> RelayLimits {
         RelayLimits {
             mailbox_messages: 256,
+            mailboxes: 200_000,
+            recipients_per_session: 16,
             message_bytes: 8 * 1024,
             message_ttl: Duration::from_hours(24),
             watch_addresses: 20,
@@ -63,6 +69,8 @@ pub struct Watch {
 pub enum StoreError {
     /// The recipient's mailbox holds the maximum number of messages.
     Full,
+    /// The relay holds the most mailboxes it takes.
+    Busy,
     /// The backend failed.
     Backend(String),
 }
@@ -71,6 +79,7 @@ impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StoreError::Full => f.write_str("mailbox full"),
+            StoreError::Busy => f.write_str("relay full"),
             StoreError::Backend(e) => write!(f, "store: {e}"),
         }
     }
@@ -116,6 +125,50 @@ fn secs(d: Duration) -> i64 {
     i64::try_from(d.as_secs()).unwrap_or(i64::MAX)
 }
 
+/// Valkey keeps a mailbox as a list; each message is stored as 13 decimal digits (its arrival, milliseconds since the epoch) followed by the
+/// ciphertext, so that its age is its own and not the mailbox's (review 2026-12-19, F7: the expiry of the list was reset by every push, and an old
+/// message lived as long as the mailbox was written to).
+const STAMP_LEN: usize = 13;
+
+/// Drops the expired messages at the head, then pushes, in one step: the cap is checked and the push done with no other client in between.
+/// Returns 1 when pushed, 0 when the mailbox is full. `KEYS[1]` the mailbox; `ARGV`: cap, ttl in seconds, now in milliseconds, message.
+const PUSH_SCRIPT: &str = r"
+local ttl_ms = tonumber(ARGV[2]) * 1000
+local now = tonumber(ARGV[3])
+while true do
+  local head = redis.call('LINDEX', KEYS[1], 0)
+  if not head then break end
+  local stamp = tonumber(string.sub(head, 1, 13))
+  if stamp and now - stamp > ttl_ms then redis.call('LPOP', KEYS[1]) else break end
+end
+if redis.call('LLEN', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
+redis.call('RPUSH', KEYS[1], ARGV[4])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+";
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+fn stamped(message: &[u8]) -> Vec<u8> {
+    let mut out = format!("{:013}", now_ms()).into_bytes();
+    out.extend_from_slice(message);
+    out
+}
+
+/// The message and whether it is still within its time to live; a stored value with no stamp is returned as it is.
+fn unstamp(stored: Vec<u8>, ttl: Duration) -> (Vec<u8>, bool) {
+    let stamp = stored.get(..STAMP_LEN).and_then(|s| std::str::from_utf8(s).ok()).and_then(|s| s.parse::<u64>().ok());
+    match stamp {
+        Some(t) => {
+            let live = u128::from(now_ms().saturating_sub(t)) <= ttl.as_millis();
+            (stored[STAMP_LEN..].to_vec(), live)
+        }
+        None => (stored, true),
+    }
+}
+
 fn poisoned<T>(_: T) -> StoreError {
     StoreError::Backend("lock poisoned".into())
 }
@@ -144,6 +197,14 @@ impl Store {
         match self {
             Store::Memory(m) => {
                 let mut boxes = m.mailboxes.lock().map_err(poisoned)?;
+                if !boxes.contains_key(to) && boxes.len() >= limits.mailboxes {
+                    // Mailboxes whose messages all expired are not counted: forget them before refusing.
+                    let now = Instant::now();
+                    boxes.retain(|_, q| q.back().is_some_and(|(t, _)| now.saturating_duration_since(*t) <= limits.message_ttl));
+                    if boxes.len() >= limits.mailboxes {
+                        return Err(StoreError::Busy);
+                    }
+                }
                 let q = boxes.entry(*to).or_default();
                 let now = Instant::now();
                 while q.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > limits.message_ttl) {
@@ -157,17 +218,17 @@ impl Store {
             }
             Store::Valkey(c) => {
                 let mut c = c.clone();
-                let key = mb_key(to);
-                let len: usize = c.llen(&key).await?;
-                if len >= limits.mailbox_messages {
-                    return Err(StoreError::Full);
-                }
-                let _: () = redis::pipe()
-                    .rpush(&key, message)
-                    .expire(&key, secs(limits.message_ttl))
+                let pushed: i64 = redis::cmd("EVAL")
+                    .arg(PUSH_SCRIPT)
+                    .arg(1)
+                    .arg(mb_key(to))
+                    .arg(limits.mailbox_messages)
+                    .arg(secs(limits.message_ttl))
+                    .arg(now_ms())
+                    .arg(stamped(&message))
                     .query_async(&mut c)
                     .await?;
-                Ok(())
+                if pushed == 1 { Ok(()) } else { Err(StoreError::Full) }
             }
         }
     }
@@ -176,14 +237,18 @@ impl Store {
     ///
     /// # Errors
     /// When the backend fails.
-    pub async fn unpop(&self, id: &MailboxId, message: Vec<u8>) -> Result<(), StoreError> {
+    pub async fn unpop(&self, id: &MailboxId, message: Vec<u8>, limits: &RelayLimits) -> Result<(), StoreError> {
         match self {
             Store::Memory(m) => {
                 m.mailboxes.lock().map_err(poisoned)?.entry(*id).or_default().push_front((Instant::now(), message));
                 Ok(())
             }
             Store::Valkey(c) => {
-                let _: () = c.clone().lpush(mb_key(id), message).await?;
+                // A mailbox emptied by the pop no longer exists, and a push to a missing key gives it no expiry: without this the message
+                // stayed for ever (review 2026-12-19, F7).
+                let key = mb_key(id);
+                let _: () =
+                    redis::pipe().lpush(&key, stamped(&message)).expire(&key, secs(limits.message_ttl)).query_async(&mut c.clone()).await?;
                 Ok(())
             }
         }
@@ -199,15 +264,30 @@ impl Store {
                 let mut boxes = m.mailboxes.lock().map_err(poisoned)?;
                 let Some(q) = boxes.get_mut(id) else { return Ok(None) };
                 let now = Instant::now();
+                let mut found = None;
                 while let Some((t, msg)) = q.pop_front() {
                     if now.saturating_duration_since(t) <= limits.message_ttl {
-                        return Ok(Some(msg));
+                        found = Some(msg);
+                        break;
                     }
                 }
-                boxes.remove(id);
-                Ok(None)
+                // An emptied mailbox is forgotten, so that the cap counts mailboxes that hold something.
+                if q.is_empty() {
+                    boxes.remove(id);
+                }
+                Ok(found)
             }
-            Store::Valkey(c) => Ok(c.clone().lpop(mb_key(id), None).await?),
+            Store::Valkey(c) => {
+                let mut c = c.clone();
+                loop {
+                    let stored: Option<Vec<u8>> = c.lpop(mb_key(id), None).await?;
+                    let Some(stored) = stored else { return Ok(None) };
+                    let (message, live) = unstamp(stored, limits.message_ttl);
+                    if live {
+                        return Ok(Some(message));
+                    }
+                }
+            }
         }
     }
 

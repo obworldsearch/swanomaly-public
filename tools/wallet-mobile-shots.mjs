@@ -2,7 +2,11 @@
 // ink and paper, against the mock of the public API (tools/wallet-mock-api.mjs). Run inside the dev image after
 // `cd apps/mobile && EXPO_NO_TELEMETRY=1 CI=1 node node_modules/expo/bin/cli export --platform web --output-dir dist && node scripts/copy-fonts.mjs`:
 //
-//   node tools/wallet-mobile-shots.mjs <out dir> [--only <screen prefix>] [--themes ink,paper] [--overflow]
+//   node tools/wallet-mobile-shots.mjs <out dir> [--only <screen prefix>] [--themes ink,paper] [--widths 375,1280] [--scenarios onboarding,main,send,states,animation,pulse] [--overflow]
+//
+// The mock of the public API has no network documents: tools/wallet-mobile-routes.mjs gives the page under test the network
+// documents and launch-table blocks, so the pulse card is checked in every state it can be in (full, first scan unfinished, no
+// history, nothing).
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { OTHER, OTHER_CLASSICAL, PASSWORD, PHRASE, accounts, api, mock, reset } from "./wallet-mock-api.mjs";
+import { installRoutes, pulse } from "./wallet-mobile-routes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const req = createRequire(join(HERE, "acceptance", "package.json"));
@@ -20,8 +25,9 @@ const OUT = argv[0] && !argv[0].startsWith("--") ? argv[0] : "/tmp/wallet-mobile
 const flag = (n) => argv.includes(`--${n}`);
 const opt = (n, d) => (argv.includes(`--${n}`) ? argv[argv.indexOf(`--${n}`) + 1] : d);
 const ONLY = opt("only", "");
-const SCEN = opt("scenarios", "onboarding,main,send,states,animation").split(",");
+const SCEN = opt("scenarios", "onboarding,main,send,states,animation,pulse").split(",");
 const THEMES = opt("themes", "ink,paper").split(",");
+const WIDTHS = opt("widths", "375").split(",").map(Number);
 const BASE = "http://127.0.0.1:3400/";
 mkdirSync(OUT, { recursive: true });
 
@@ -41,6 +47,7 @@ async function context(theme, width, reduced = true) {
   const ctx = await browser.newContext({ viewport: { width, height: 844 }, colorScheme: theme === "ink" ? "dark" : "light", reducedMotion: reduced ? "reduce" : "no-preference", permissions: ["clipboard-read", "clipboard-write"] });
   await ctx.addInitScript((t) => localStorage.setItem("swanomaly.theme", t), theme);
   await ctx.route("**/__axe.js", (r) => r.fulfill({ contentType: "text/javascript", body: AXE }));
+  await installRoutes(ctx, mock);
   const page = await ctx.newPage();
   page.errors = [];
   page.on("pageerror", (e) => page.errors.push(String(e)));
@@ -52,8 +59,8 @@ async function shoot(page, name, { axe = true } = {}) {
   if (ONLY && !name.startsWith(ONLY)) return;
   await page.waitForTimeout(450);
   // The scroll area holds the page: grow the window to its content for a full-length picture, then put it back.
-  await page.evaluate(() => document.querySelectorAll("div").forEach((d) => d.scrollTop > 0 && (d.scrollTop = 0)));
-  const h = await page.evaluate(() => Math.max(844, ...[...document.querySelectorAll("div")].filter((d) => d.scrollHeight > d.clientHeight + 2 && getComputedStyle(d).overflowY !== "visible").map((d) => d.scrollHeight + 140)));
+  await page.evaluate(() => document.querySelectorAll("*").forEach((d) => d.scrollTop > 0 && (d.scrollTop = 0)));
+  const h = await page.evaluate(() => Math.max(844, ...[...document.querySelectorAll("*")].filter((d) => d.scrollHeight > d.clientHeight + 2 && getComputedStyle(d).overflowY !== "visible" && getComputedStyle(d).overflowY !== "hidden").map((d) => d.scrollHeight + 140)));
   await page.setViewportSize({ width: page.viewportSize().width, height: Math.min(h, 4000) });
   await page.waitForTimeout(250);
   await page.screenshot({ path: join(OUT, `${slug(name)}-${tag}.png`), animations: "disabled" });
@@ -77,6 +84,7 @@ async function importWallet(page) {
   await btn(page, "Import a recovery phrase").click();
   await page.getByLabel("24 words", { exact: true }).fill(PHRASE);
   await btn(page, "Continue").click();
+  await btn(page, "This is my wallet").click();
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await btn(page, "Save the wallet").click();
   await page.getByRole("tab", { name: "Home", exact: true }).waitFor({ timeout: 40_000 });
@@ -119,6 +127,12 @@ async function onboarding(page) {
   await page.getByLabel("24 words", { exact: true }).fill("abandon abandon abandon");
   await btn(page, "Continue").click();
   await shoot(page, "onb-7-import-error");
+  await page.getByLabel("24 words", { exact: true }).fill(PHRASE);
+  await btn(page, "Continue").click();
+  await page.locator('[data-testid="restore-hybrid"]').waitFor();
+  const shownRestore = await page.locator('[data-testid="restore-hybrid"]').getAttribute("aria-label");
+  if (shownRestore !== `Address ${accounts.hybrid.address}`) fail(`restore check shows ${shownRestore}`);
+  await shoot(page, "onb-8-restore-check");
 }
 
 async function main(page) {
@@ -136,9 +150,15 @@ async function main(page) {
   await shoot(page, "receive");
   await btn(page, "Copy address").click();
   await shoot(page, "receive-copied", { axe: false });
-  await page.getByText("Advanced: classical address").click();
+  await page.getByRole("radio", { name: /^Classical account/ }).click();
+  await page.locator('[data-testid="classical-address"]').waitFor();
   await shoot(page, "receive-classical");
+  await page.getByRole("radio", { name: /^Hybrid account/ }).click();
   await btn(page, "Home").click();
+  await page.locator('[data-testid="account-classical"]').click();
+  await page.waitForTimeout(900);
+  await shoot(page, "home-classical");
+  await page.locator('[data-testid="account-hybrid"]').click();
   await tab(page, "Activity");
   await page.locator('[data-testid="activity-row"]').first().waitFor();
   await shoot(page, "activity");
@@ -275,15 +295,37 @@ async function animation(page) {
   await page.getByText("Payment confirmed").waitFor({ timeout: 30_000 });
   for (const ms of [150, 450, 1_100]) {
     await page.waitForTimeout(ms === 150 ? 150 : ms === 450 ? 300 : 650);
-    await page.screenshot({ path: join(OUT, `anim-confirm-${ms}-${tag}.png`), animations: "allow", clip: { x: 0, y: 150, width: 390, height: 360 } });
+    await page.screenshot({ path: join(OUT, `anim-confirm-${ms}-${tag}.png`), animations: "allow", clip: { x: 0, y: 150, width: Math.min(WIDTHS[0], 720), height: 360 } });
   }
+}
+
+async function pulseStates(page) {
+  for (const mode of ["full", "partial", "network-only", "none"]) {
+    pulse.mode = mode;
+    reset();
+    if (mode === "full") await importWallet(page);
+    else {
+      await page.goto(BASE);
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await btn(page, "Unlock").click();
+      await page.getByRole("tab", { name: "Home", exact: true }).waitFor({ timeout: 40_000 });
+    }
+    await settled(page);
+    await page.locator('[data-testid="pulse-height"]').waitFor();
+    await page.waitForTimeout(1_800);
+    const text = await page.locator('[data-testid="pulse-addresses"]').textContent();
+    const expected = { full: "418", partial: "131", "network-only": "418", none: "Not read" }[mode];
+    if (text !== expected) fail(`pulse ${mode}: addresses show "${text}", expected "${expected}"`);
+    await shoot(page, `pulse-${mode}`);
+  }
+  pulse.mode = "full";
 }
 
 async function run(name, fn) {
   if (!SCEN.includes(name)) return;
-  for (const theme of THEMES) {
-    tag = `${theme}-390`;
-    const { ctx, page } = await context(theme, 390, name !== "animation");
+  for (const width of WIDTHS) for (const theme of THEMES) {
+    tag = `${theme}-${width}`;
+    const { ctx, page } = await context(theme, width, name !== "animation");
     try {
       await fn(page);
       if (page.errors.length) fail(`${name} ${tag}: page errors: ${[...new Set(page.errors)].join(" | ").slice(0, 400)}`);
@@ -353,6 +395,7 @@ try {
     await run("send", send);
     await run("states", states);
     await run("animation", animation);
+    await run("pulse", pulseStates);
   }
 } finally {
   await browser.close();

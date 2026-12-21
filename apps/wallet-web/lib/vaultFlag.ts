@@ -5,5 +5,9 @@ export const VAULT_FLAG = "w-vault";
 
 export function markVault(present: boolean): void {
   if (typeof document === "undefined") return;
-  document.cookie = present ? `${VAULT_FLAG}=1; path=/; max-age=31536000; SameSite=Strict` : `${VAULT_FLAG}=; path=/; max-age=0; SameSite=Strict`;
+  // Secure on https (every real deployment; plain http only on a developer's localhost). HttpOnly cannot apply: the page sets the cookie itself.
+  const secure = typeof location !== "undefined" && location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = present
+    ? `${VAULT_FLAG}=1; path=/; max-age=31536000; SameSite=Strict${secure}`
+    : `${VAULT_FLAG}=; path=/; max-age=0; SameSite=Strict${secure}`;
 }

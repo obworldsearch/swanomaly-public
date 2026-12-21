@@ -170,6 +170,11 @@ def build(file: dict[str, Any]) -> tuple[State, Chain]:
         (TABLE_COUNCIL, "table_council_policy"),
     ):
         st.set_account(address, {"balance": 0, "nonce": 0, "multisig": policies[key], "vesting": None})
+    if file.get("founder_payout"):
+        payout = bech32.decode(file["founder_payout"], hrp)
+        if payout in excluded:
+            raise GenesisError("founder payout is a protocol account")
+        st.put(s.KIND_FOUNDER_PAYOUT, b"", s.FOUNDER_PAYOUT_RECORD, {"address": payout})
     for t in tables:
         st.set_table({"entry": t, "status": p.TABLE_ACTIVE, "c_t": 0, "u_t": 0, "sponsored_weight": 0})
     st.put(
@@ -196,7 +201,8 @@ def build(file: dict[str, Any]) -> tuple[State, Chain]:
                     "weights": list(m["weights"]),
                 },
             )
-            # ADR 0149 part C: a model on the real-data task (task version 2) whose file declares a dataset hash binds it into the state.
+            # ADR 0149 part C: a model on the real-data task (task version 2) whose file declares a dataset hash
+            # binds it into the state.
             pins = {pin["table_id"]: pin["hash"] for pin in training.get("real_data", [])}
             if m["task_version"] == 2 and m["table_id"] in pins:
                 raw = bytes.fromhex(pins[m["table_id"]])

@@ -37,6 +37,10 @@ struct NetArgs {
     /// gRPC listen address.
     #[arg(long)]
     grpc: Option<SocketAddr>,
+    /// Reverse proxies (address or network, repeatable or comma-separated) whose `x-forwarded-for` the gRPC rate limit believes, so the
+    /// limit counts the client of the proxy and not the proxy. Empty (the default): the socket peer is the client and the header is ignored.
+    #[arg(long = "trusted-proxy", value_delimiter = ',')]
+    trusted_proxies: Vec<String>,
     /// Prometheus metrics listen address (keep it on loopback or `WireGuard`).
     #[arg(long)]
     metrics: Option<SocketAddr>,
@@ -134,7 +138,7 @@ enum GenesisCmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Write a genesis TEMPLATE of the six launch tables (ADR 0135, ADR 0157): equal weights, the founder's two 2-of-3
+    /// Write a genesis TEMPLATE of the seven launch tables (ADR 0135, ADR 0157, ADR 0166): equal weights, the founder's two 2-of-3
     /// policies, the tokenomics defaults. What only a ceremony, a signed package or a calibration can give is left at
     /// zero, so `genesis check` refuses the file until it is filled in. Prints what is still missing.
     ExportLaunch {
@@ -203,6 +207,19 @@ enum GenesisCmd {
         /// JSON array of `{ "address": "swnm1...", "amount": cygnets }`.
         #[arg(long)]
         allocations: PathBuf,
+        /// Output genesis file.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Set the founder's own wallet address: the Development Fund credits of every block go there instead of `DEV_FUND` (ADR 0164).
+    /// It is fixed for the life of the chain. Run `genesis check` on the result.
+    SetFounderPayout {
+        /// Genesis JSON file to update.
+        #[arg(long)]
+        genesis: PathBuf,
+        /// The wallet address of the network (`swnm1...` on the mainnet). Public: no key is ever given to this tool.
+        #[arg(long)]
+        address: String,
         /// Output genesis file.
         #[arg(long)]
         out: PathBuf,
@@ -306,6 +323,7 @@ async fn main() -> anyhow::Result<()> {
                 genesis: Some(genesis),
                 rpc: net.rpc,
                 grpc: net.grpc,
+                trusted_proxies: swanomaly_rpc::TrustedProxies::parse(&net.trusted_proxies)?,
                 metrics: net.metrics,
                 dns_seeds: (!net.dns_seeds.is_empty()).then_some(net.dns_seeds),
                 asmap: net.asmap,
@@ -336,6 +354,7 @@ async fn main() -> anyhow::Result<()> {
                 genesis: None,
                 rpc: net.rpc,
                 grpc: net.grpc,
+                trusted_proxies: swanomaly_rpc::TrustedProxies::parse(&net.trusted_proxies)?,
                 metrics: net.metrics,
                 dns_seeds: (!net.dns_seeds.is_empty()).then_some(net.dns_seeds),
                 asmap: net.asmap,
@@ -464,6 +483,17 @@ fn genesis_command(command: GenesisCmd) -> anyhow::Result<()> {
             println!("wrote {}: {n} allocations; run `genesis check` on it", out.display());
             Ok(())
         }
+        GenesisCmd::SetFounderPayout { genesis: path, address, out } => {
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            let mut file: GenesisFile = serde_json::from_str(&text).context("parsing the genesis file")?;
+            file.set_founder_payout(&address)?;
+            std::fs::write(&out, serde_json::to_string_pretty(&file)?)?;
+            println!(
+                "wrote {}: the fund pays {address} (fixed for the life of the chain); run `genesis check` on it",
+                out.display()
+            );
+            Ok(())
+        }
         GenesisCmd::SetCalibration { genesis: path, out } => {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             let mut file: GenesisFile = serde_json::from_str(&text).context("parsing the genesis file")?;
@@ -548,6 +578,16 @@ fn genesis_command(command: GenesisCmd) -> anyhow::Result<()> {
                     ceiling.len()
                 );
             }
+            let commitments = declared.commitment_problems();
+            if !commitments.is_empty() {
+                for p in &commitments {
+                    println!("calibration commitment: {p}");
+                }
+                anyhow::bail!(
+                    "{} table(s) do not match this build (ADR 0167): build the release from the tagged source, or run `genesis set-calibration`",
+                    commitments.len()
+                );
+            }
             let problems = declared.real_data_problems(real_data_dir.as_deref());
             if !problems.is_empty() {
                 for p in &problems {
@@ -593,6 +633,7 @@ fn genesis_command(command: GenesisCmd) -> anyhow::Result<()> {
                 &config.dev_fund_policy,
                 &config.table_council_policy,
             ));
+            println!("{}", declared.founder_payout_line()?);
             let g = genesis::build(&config)?;
             println!(
                 "genesis {} valid for {:?}, state root {}",

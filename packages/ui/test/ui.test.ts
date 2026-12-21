@@ -83,6 +83,7 @@ test("protocol constants match swanomaly-primitives::params", () => {
   assert.equal(value("ROUND_POOL_BPS_OF_M"), P.ROUND_POOL_BPS_OF_M);
   assert.equal(value("FEE_BURN_BPS"), P.FEE_BURN_BPS);
   assert.equal(value("MAX_PAID_SHARES"), P.MAX_PAID_SHARES);
+  assert.equal(value("SHARE_POOL_SLOTS"), P.SHARE_POOL_SLOTS);
   assert.equal(P.MINING_CAP_SWNM + P.TESTNET_ALLOCATION_SWNM, P.MAX_SUPPLY_SWNM);
   assert.equal(value("SLOW_START_BLOCKS"), P.SLOW_START_BLOCKS);
   assert.equal(value("SLOW_START_INITIAL_BPS"), P.SLOW_START_INITIAL_BPS);

@@ -106,13 +106,33 @@ pub fn engine_for(table_id: u32, version: u32) -> Result<Box<dyn Engine + Send>,
     Err(MinerError::NoEngine(table_id, version))
 }
 
-/// Golden vectors `(seed, trace digest)` of a built-in table version (§9.8).
+/// The golden vectors file of a table version of the mainnet launch set (ADR 0157, ADR 0166), embedded in the miner so that the start-up
+/// check (§12.4) runs for every table the miner can be drawn, not only for the built-in reference table. Each file is the one of the
+/// table's folder (`tables/<code>/v<n>/golden/v<n>.json`). A table added later needs its file added here: a miner never mines a table
+/// it cannot check.
+fn launch_golden(table_id: u32, version: u32) -> Option<&'static str> {
+    Some(match (table_id, version) {
+        (1003, 2) => include_str!("../../../tables/atm-03/v2/golden/v2.json"),
+        (1004, 1) => include_str!("../../../tables/atm-04/v1/golden/v1.json"),
+        (9001, 2) => include_str!("../../../tables/swx-01/v2/golden/v2.json"),
+        (8006, 1) => include_str!("../../../tables/spa-06/v1/golden/v1.json"),
+        (9004, 1) => include_str!("../../../tables/swx-04/v1/golden/v1.json"),
+        (15001, 2) => include_str!("../../../tables/fin-01/v2/golden/v2.json"),
+        (23012, 2) => include_str!("../../../tables/phy-12/v2/golden/v2.json"),
+        _ => return None,
+    })
+}
+
+/// Golden vectors `(seed, trace digest)` of the built-in table version and of the tables of the mainnet launch set (§9.8).
+///
+/// # Errors
+/// [`MinerError::NoEngine`] for a table whose vectors are not embedded.
 pub fn golden_vectors(table_id: u32, version: u32) -> Result<Vec<([u8; 32], Hash)>, MinerError> {
     use table_atm_11_v1::{Atm11, GOLDEN_V1};
-    if (table_id, version) != (Atm11::TABLE_ID, Atm11::VERSION) {
-        return Err(MinerError::NoEngine(table_id, version));
+    if (table_id, version) == (Atm11::TABLE_ID, Atm11::VERSION) {
+        return parse_golden(GOLDEN_V1);
     }
-    parse_golden(GOLDEN_V1)
+    parse_golden(launch_golden(table_id, version).ok_or(MinerError::NoEngine(table_id, version))?)
 }
 
 /// Parses the golden vectors file of any table version (`tables/<code>/v<n>/golden/v<n>.json`): `(seed, trace digest)` pairs.
@@ -434,5 +454,24 @@ mod pool_rule_tests {
             assert!(ticket_wins_pool_share(&tk, 14 * BIT_UNIT, 8 * BIT_UNIT, 6));
             assert_eq!(h.network, ticket_wins_share(&tk, 14 * BIT_UNIT, 8 * BIT_UNIT));
         }
+    }
+}
+
+#[cfg(test)]
+mod launch_golden_tests {
+    use super::*;
+
+    /// Review 2026-12-19, L-5: the golden vectors of every mainnet launch table are inside the miner.
+    #[test]
+    fn every_launch_table_has_its_golden_vectors() {
+        for (id, v) in [(1003, 2), (1004, 1), (9001, 2), (8006, 1), (9004, 1), (15001, 2), (23012, 2), (1011, 1)] {
+            let vectors = golden_vectors(id, v).unwrap_or_else(|e| panic!("table {id} v{v}: {e}"));
+            assert_eq!(vectors.len(), 1000, "table {id} v{v}");
+            if let Some(text) = launch_golden(id, v) {
+                let doc: serde_json::Value = serde_json::from_str(text).unwrap();
+                assert_eq!(doc["table_id"], id, "the embedded file of table {id} v{v} is another table's");
+            }
+        }
+        assert!(golden_vectors(9_999, 1).is_err());
     }
 }

@@ -1,5 +1,8 @@
 // Small server components shared by the portal screens.
+import { cookies } from "next/headers";
 import type { ReactNode } from "react";
+
+import { NOTICE_COOKIE, decodeNotice } from "@/lib/notice";
 
 /** A screen title with an optional introduction. */
 export function Title({ children, intro }: { children: ReactNode; intro?: ReactNode }) {
@@ -69,13 +72,14 @@ export function Ledger({ head, rows, empty }: { head: string[]; rows: ReactNode[
   );
 }
 
-/** A notice from a completed form action (`?done=` or `?error=` in the URL, plain text only). */
-export function Notice({ done, error }: { done?: string | undefined; error?: string | undefined }) {
-  if (error) return <Problem status={400} detail={error} />;
-  if (!done) return null;
+/** The notice a completed form action left in its cookie (plain text; never read from the address, review 2026-12-19, E-3). */
+export async function Notice() {
+  const notice = decodeNotice((await cookies()).get(NOTICE_COOKIE)?.value);
+  if (!notice) return null;
+  if (notice.kind === "error") return <Problem status={400} detail={notice.text} />;
   return (
     <p role="status" className="mb-16 rounded-sm border border-hairline p-12 text-14">
-      {done}
+      {notice.text}
     </p>
   );
 }

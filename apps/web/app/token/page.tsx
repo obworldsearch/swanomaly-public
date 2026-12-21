@@ -25,6 +25,9 @@ import {
 
 import { Callout, Figures, Page, PageHero, Section } from "@/components/blocks";
 import { RewardDiagram } from "@/components/Diagrams";
+import { FUND_PAYOUT_ADDRESS } from "@/lib/site";
+
+import "../wow.css";
 
 export const metadata: Metadata = { title: "SWNM", description: "The SWNM supply cap, the halving schedule, where each block's subsidy goes and what is burned." };
 
@@ -150,7 +153,43 @@ export default function Token() {
           In era 0 a block of {b} SWNM gives {df.toFixed(2)} SWNM to the Development Fund, {((m * WINNER_BPS_OF_M) / 10_000).toFixed(2)} SWNM to the winner and {((m * ROUND_POOL_BPS_OF_M) / 10_000).toFixed(2)} SWNM to the
           shares. The part of the share pool that is not paid, for example when a round has no paid share, is carried into the next block’s share pool and stays with the miners.
         </p>
-        <p>There is no Discovery Pool and no Discovery Bonus. The protocol never pays or announces a discovery: the AI proposes, and only the founder confirms one.</p>
+        <p>There is no Discovery Pool and no Discovery Bonus. The protocol never pays or announces a discovery: only the founder confirms one.</p>
+      </Section>
+
+      <Section id="fund" eyebrow="The fund wallet" title="Where the Development Fund lands">
+        <p>
+          The fund share of every block ({pct(DEV_FUND_BPS)}) is public from the first block. It does not sit in a hidden account: one fixed address, set once in the genesis, receives it, and the explorer shows
+          it like any other address.
+          {FUND_PAYOUT_ADDRESS ? (
+            <>
+              {" "}
+              That address is <code>{FUND_PAYOUT_ADDRESS}</code>.
+            </>
+          ) : (
+            " The address is published here and in the explorer with the genesis."
+          )}
+        </p>
+        <div className="fund-bar" role="img" aria-label="Eighty percent of the fund share is paid to the fund address after 720 blocks; twenty percent is locked and unlocks block by block over 262,800 blocks.">
+          <span />
+          <span />
+        </div>
+        <ul className="fund" role="list">
+          <li>
+            <span className="fund-n">80 %</span>
+            <p className="fund-t">Paid after 720 blocks</p>
+            <p>Each block&rsquo;s operations part reaches the fund address after the same 720-block maturity as any mined coin.</p>
+          </li>
+          <li>
+            <span className="fund-n">20 %</span>
+            <p className="fund-t">Locked, then released</p>
+            <p>This part stays in a locked account and unlocks in equal steps over 262,800 blocks. Each unlocked part moves to the fund address by itself, with no signature.</p>
+          </li>
+          <li>
+            <span className="fund-n">1</span>
+            <p className="fund-t">Address, fixed for life</p>
+            <p>No transaction can change it, and the rate of {pct(DEV_FUND_BPS)} cannot change either. Both are written into the genesis, as every other rule.</p>
+          </li>
+        </ul>
       </Section>
 
       <Section id="burns" eyebrow="Burns" title="What is burned">

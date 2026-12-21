@@ -41,15 +41,16 @@ pub fn asert_l_with(anchor: &DifficultyAnchor, height: u64, parent_timestamp: u6
 /// The time the global ASERT reads for block h (ADR 0151). Until `activation` it is the parent's timestamp, as before. From
 /// `activation` on, a block whose timestamp is more than [`STALL_RELIEF_GRACE`] after its parent's counts the excess, in whole
 /// steps of [`STALL_RELIEF_STEP`], as elapsed time: while nobody finds the block, the difficulty keeps falling with the clock,
-/// one bit per half-life, and no operator is needed. A block inside the grace behaves exactly as under the old rule.
+/// one bit per half-life, and no operator is needed. A block inside the grace behaves exactly as under the old rule. The counted excess is
+/// multiplied by `scale` (ADR 0165: 4 on the mainnet, so the difficulty falls one bit per quarter half-life; 1 elsewhere).
 #[must_use]
-pub fn stall_relief_time(parent_timestamp: u64, timestamp: u64, height: u64, activation: u64) -> u64 {
+pub fn stall_relief_time(parent_timestamp: u64, timestamp: u64, height: u64, activation: u64, scale: u64) -> u64 {
     if height < activation {
         return parent_timestamp;
     }
     let gap = timestamp.saturating_sub(parent_timestamp);
     let excess = gap.saturating_sub(STALL_RELIEF_GRACE);
-    parent_timestamp.saturating_add(excess / STALL_RELIEF_STEP * STALL_RELIEF_STEP)
+    parent_timestamp.saturating_add((excess / STALL_RELIEF_STEP * STALL_RELIEF_STEP).saturating_mul(scale))
 }
 
 /// Result of splitting L into rarity and hash bits (§6.8 step 2).
@@ -255,26 +256,74 @@ mod tests {
     fn stall_relief_is_inactive_before_its_height_and_inside_the_grace() {
         let p = 1_800_000_000;
         // Before the activation height the parent's timestamp is read, whatever the block's own time.
-        assert_eq!(stall_relief_time(p, p + 20_000, 99, 100), p);
+        assert_eq!(stall_relief_time(p, p + 20_000, 99, 100, 1), p);
         // Inside the grace (and at its edge) the rule is the old one.
-        assert_eq!(stall_relief_time(p, p, 100, 100), p);
-        assert_eq!(stall_relief_time(p, p + 120, 100, 100), p);
-        assert_eq!(stall_relief_time(p, p + STALL_RELIEF_GRACE, 100, 100), p);
+        assert_eq!(stall_relief_time(p, p, 100, 100, 1), p);
+        assert_eq!(stall_relief_time(p, p + 120, 100, 100, 1), p);
+        assert_eq!(stall_relief_time(p, p + STALL_RELIEF_GRACE, 100, 100, 1), p);
         // A timestamp before the parent's cannot add time.
-        assert_eq!(stall_relief_time(p, p.saturating_sub(5), 100, 100), p);
+        assert_eq!(stall_relief_time(p, p.saturating_sub(5), 100, 100, 1), p);
         // Never active.
-        assert_eq!(stall_relief_time(p, p + 20_000, u64::MAX - 1, u64::MAX), p);
+        assert_eq!(stall_relief_time(p, p + 20_000, u64::MAX - 1, u64::MAX, 1), p);
     }
 
     #[test]
     fn stall_relief_counts_the_excess_in_whole_steps() {
         let p = 1_800_000_000;
-        assert_eq!(stall_relief_time(p, p + STALL_RELIEF_GRACE + 1, 100, 100), p);
-        assert_eq!(stall_relief_time(p, p + STALL_RELIEF_GRACE + STALL_RELIEF_STEP, 100, 100), p + STALL_RELIEF_STEP);
+        assert_eq!(stall_relief_time(p, p + STALL_RELIEF_GRACE + 1, 100, 100, 1), p);
         assert_eq!(
-            stall_relief_time(p, p + STALL_RELIEF_GRACE + 2 * STALL_RELIEF_STEP - 1, 100, 100),
+            stall_relief_time(p, p + STALL_RELIEF_GRACE + STALL_RELIEF_STEP, 100, 100, 1),
             p + STALL_RELIEF_STEP
         );
+        assert_eq!(
+            stall_relief_time(p, p + STALL_RELIEF_GRACE + 2 * STALL_RELIEF_STEP - 1, 100, 100, 1),
+            p + STALL_RELIEF_STEP
+        );
+    }
+
+    /// The liveness guarantee of the mainnet, pinned (runbook D6 and D7, ADR 0153, ADR 0165 option C): after the grace, the
+    /// difficulty asked of the next block falls by exactly one bit for every 300 s of waiting (the half-life of 1,200 s with a relief scale of
+    /// 4), so a chain that lost a fraction 2^-k of its hash rate needs about k times 300 s plus the grace to ask what the remaining miners can
+    /// find. A change of this table is a change of consensus and needs an ADR.
+    #[test]
+    fn on_the_mainnet_the_difficulty_falls_one_bit_per_300_seconds_of_waiting() {
+        use swanomaly_primitives::address::Network;
+        let net = Network::Mainnet;
+        assert_eq!((net.asert_half_life(), net.stall_relief_scale()), (1_200, 4));
+        assert_eq!((Network::Testnet.stall_relief_scale(), Network::Devnet.stall_relief_scale()), (1, 1));
+        let (h, p) = (5_000u64, 1_800_000_000u64);
+        let anchor = DifficultyAnchor { height: h - 1, l: 24 * BIT_UNIT, parent_timestamp: p - TARGET_BLOCK_TIME };
+        let ask = |wait: u64| {
+            let read = stall_relief_time(p, p + wait, h, net.stall_relief_from(), net.stall_relief_scale());
+            asert_l_with(&anchor, h, read, net.asert_half_life())
+        };
+        let on_schedule = ask(0);
+        assert_eq!(on_schedule, 24 * BIT_UNIT);
+        // Nothing moves inside the grace.
+        assert_eq!(ask(STALL_RELIEF_GRACE), on_schedule);
+        // 300 s after the grace: one bit. 600 s: two bits. Ten bits at 3,000 s.
+        for k in 1..=10i64 {
+            let wait = STALL_RELIEF_GRACE + 300 * u64::try_from(k).unwrap();
+            assert_eq!(on_schedule - ask(wait), k * BIT_UNIT, "{k} bits of relief");
+        }
+        // The relief never raises the difficulty, and a longer wait never asks more.
+        let mut last = on_schedule;
+        for wait in (0..40_000u64).step_by(37) {
+            let now = ask(wait);
+            assert!(now <= last);
+            last = now;
+        }
+    }
+
+    /// The scale multiplies the counted waiting time and nothing else: with a scale of 1 the rule is the one of ADR 0151.
+    #[test]
+    fn the_relief_scale_multiplies_the_counted_wait_only() {
+        let p = 1_800_000_000;
+        for g in [0u64, 599, 600, 601, 659, 660, 5_000] {
+            let one = stall_relief_time(p, p + g, 100, 100, 1) - p;
+            assert_eq!(stall_relief_time(p, p + g, 100, 100, 4) - p, 4 * one, "gap {g}");
+        }
+        assert_eq!(stall_relief_time(p, p + 5_000, 99, 100, 4), p, "still off before its height");
     }
 
     #[test]
@@ -283,7 +332,7 @@ mod tests {
         let anchor = DifficultyAnchor { height: 1_000, l: 20 * BIT_UNIT, parent_timestamp: 1_800_000_000 };
         let p = 1_800_000_000 + TARGET_BLOCK_TIME * 51;
         let on_schedule = asert_l(&anchor, 1_052, p);
-        let relieved = asert_l(&anchor, 1_052, stall_relief_time(p, p + 14_928, 1_052, 1_000));
+        let relieved = asert_l(&anchor, 1_052, stall_relief_time(p, p + 14_928, 1_052, 1_000, 1));
         let relief = on_schedule - relieved;
         assert!((38 * BIT_UNIT / 10..4 * BIT_UNIT).contains(&relief), "{relief}");
         // The relief is exactly what the ASERT would credit for the excess time.
@@ -471,8 +520,8 @@ mod tests {
 
         #[test]
         fn stall_relief_is_monotone_and_bounded(p in 0u64..2_000_000_000, g1 in 0u64..200_000, d in 0u64..100_000) {
-            let a = stall_relief_time(p, p + g1, 100, 100);
-            let b = stall_relief_time(p, p + g1 + d, 100, 100);
+            let a = stall_relief_time(p, p + g1, 100, 100, 1);
+            let b = stall_relief_time(p, p + g1 + d, 100, 100, 1);
             prop_assert!(a >= p && a <= p + g1);
             prop_assert!(b >= a);
             prop_assert!(b - a <= d + STALL_RELIEF_STEP);

@@ -52,16 +52,17 @@ test("a table id maps to its group; the genesis block and unknown ids map to non
   assert.equal(groupOfTable(Number.NaN), null);
 });
 
-test("the launch tables light seven or eight clusters honestly: life has none and is drawn dim", () => {
+test("the seven launch tables light four clusters honestly: the other four families are drawn dim", () => {
   const by = tablesByGroup(launch);
-  assert.equal(Object.values(by).reduce((n, l) => n + l.length, 0), 12);
+  assert.equal(Object.values(by).reduce((n, l) => n + l.length, 0), 7);
   const scene = buildScene("wide", by);
   assert.equal(scene.clusters.length, 8);
-  const active = scene.clusters.filter((c) => c.active).map((c) => c.group);
-  assert.ok(!active.includes("life"));
-  assert.equal(active.length, 7);
+  const active = scene.clusters.filter((c) => c.active).map((c) => c.group).sort();
+  assert.deepEqual(active, ["earth", "economy", "science", "space"]);
+  const space = scene.clusters.find((c) => c.group === "space")!;
+  assert.deepEqual(space.stars.filter((s) => s.table).map((s) => s.table!.code).sort(), ["SPA-06", "SWX-01", "SWX-04"]);
   const earth = scene.clusters.find((c) => c.group === "earth")!;
-  assert.deepEqual(earth.stars.filter((s) => s.table).map((s) => s.table!.code).sort(), ["ATM-03", "ATM-04", "ATM-11", "GEO-08"]);
+  assert.deepEqual(earth.stars.filter((s) => s.table).map((s) => s.table!.code).sort(), ["ATM-03", "ATM-04"]);
 });
 
 test("the scene is deterministic and every cluster sits inside its stage, apart from the others", () => {

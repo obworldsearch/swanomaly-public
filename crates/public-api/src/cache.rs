@@ -110,6 +110,10 @@ impl NodeApi for CachedNode {
         self.tables.read(self.fresh, self.patience, self.inner.tables()).await
     }
 
+    async fn sponsorships(&self) -> Result<Vec<crate::SponsorshipView>, String> {
+        self.inner.sponsorships().await
+    }
+
     async fn network(&self) -> Result<NodeNetwork, String> {
         self.network.read(self.fresh, self.patience, self.inner.network()).await
     }

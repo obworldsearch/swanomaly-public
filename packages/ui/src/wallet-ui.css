@@ -1,0 +1,38 @@
+/* Wallet building blocks (SealPress, QR plate, balance trail). On the design tokens only; no inline styles.
+   Motion carries meaning (the hold closing a ring, a new balance point) and stops under prefers-reduced-motion. */
+
+/* ---- SealPress ---------------------------------------------------------------------------------------------- */
+.wl-press { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.wl-press__btn { --press: 0; position: relative; isolation: isolate; display: flex; align-items: center; justify-content: center; gap: 12px; min-block-size: 60px; padding: 10px 20px; overflow: hidden; border: 1px solid var(--theme-critical-action); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--theme-critical-action) 14%, var(--theme-surface)); color: var(--theme-text); font: 600 17px / 1.2 var(--font-display, var(--font-ui)); letter-spacing: -0.01em; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: border-color var(--motion-duration-120) var(--motion-easing-enter), box-shadow var(--motion-duration-240) var(--motion-easing-enter); }
+.wl-press__btn:hover:not(:disabled) { box-shadow: 0 0 0 4px color-mix(in srgb, var(--theme-critical-action) 16%, transparent); }
+.wl-press__btn:disabled { border-color: var(--theme-hairline); background: var(--theme-surface); color: var(--theme-text-secondary); cursor: not-allowed; }
+.wl-press__fill { position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--theme-critical-action) 42%, transparent); transform-origin: 0 50%; transform: scaleX(var(--press)); }
+.wl-press__btn[data-live="sealed"] { color: var(--theme-critical-action-text); }
+.wl-press__btn[data-live="sealed"] .wl-press__fill { background: var(--theme-critical-action); }
+.wl-press__ring { flex: none; }
+.wl-press__track { stroke: color-mix(in srgb, currentColor 26%, transparent); }
+.wl-press__arc { stroke: currentColor; }
+.wl-press__label { text-wrap: balance; text-align: center; }
+.wl-press__hint { color: var(--theme-text-secondary); font-size: 13px; text-align: center; }
+
+/* ---- QR plate ------------------------------------------------------------------------------------------------ */
+.wl-qr { position: relative; display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 0; }
+.wl-qr__svg { display: block; inline-size: min(100%, 248px); block-size: auto; aspect-ratio: 1; padding: 6px; border-radius: 20px; background: var(--color-paper-50); box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-ink-950) 10%, transparent), 0 18px 48px -18px color-mix(in srgb, var(--color-ink-950) 55%, transparent); }
+.wl-qr__dots { fill: var(--color-ink-950); }
+.wl-qr__finder rect { stroke: var(--color-ink-950); }
+.wl-qr__finder rect:last-child { fill: var(--color-ink-950); stroke: none; }
+.wl-qr__cap { color: var(--theme-text-secondary); font-size: 13px; text-align: center; }
+.wl-qr__svg { animation: wl-qr-in var(--motion-duration-400) var(--motion-easing-enter) both; }
+@keyframes wl-qr-in { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: none; } }
+
+/* ---- Balance trail ------------------------------------------------------------------------------------------- */
+.wl-trail { display: block; inline-size: 100%; block-size: auto; aspect-ratio: 240 / 64; color: var(--w-live, var(--theme-live)); overflow: visible; }
+.wl-trail__line { stroke-dasharray: 1; }
+.wl-trail__dot { fill: currentColor; }
+.wl-trail[data-live] .wl-trail__dot { animation: wl-beat 2.4s var(--motion-easing-enter) infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes wl-beat { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.55; transform: scale(1.7); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .wl-qr__svg, .wl-trail__dot { animation: none !important; }
+  .wl-press__btn { transition: none; }
+}

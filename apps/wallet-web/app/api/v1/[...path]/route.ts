@@ -2,6 +2,9 @@
 // CSP can keep connect-src at 'self'. Only public data and already-signed transactions pass here.
 import { type NextRequest, NextResponse } from "next/server";
 
+import { readCapped } from "../../../../lib/bridge-body.ts";
+
+const MAX_BODY = 64 * 1024 * 2;
 const READ = [/^status$/, /^blocks\/\d{1,10}$/, /^address\/[a-z0-9]{1,90}$/, /^address\/[a-z0-9]{1,90}\/txs$/, /^tx\/[0-9a-f]{64}$/];
 
 function upstream(): string {
@@ -30,7 +33,8 @@ export async function GET(request: NextRequest, ctx: { params: Promise<{ path: s
 
 export async function POST(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   if ((await ctx.params).path.join("/") !== "tx") return NextResponse.json({ error: "not found" }, { status: 404 });
-  const body = await request.text();
-  if (body.length > 64 * 1024 * 2) return NextResponse.json({ error: "transaction too large" }, { status: 413 });
-  return forward(`${upstream()}/v1/tx`, { method: "POST", headers: { "content-type": "application/json" }, body });
+  // The size is checked before the body is read (declared length first, then a capped read): 64 KiB of transaction is 128 KiB of JSON hex.
+  const body = await readCapped(request, MAX_BODY);
+  if (!body.ok) return NextResponse.json({ error: "transaction too large" }, { status: 413 });
+  return forward(`${upstream()}/v1/tx`, { method: "POST", headers: { "content-type": "application/json" }, body: body.text });
 }

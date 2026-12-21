@@ -112,6 +112,9 @@ export function shiftLightness(hex: string, tenths: number): string {
 
 /** The seal of a block. */
 export function sealParams(blockHash: string, height: number, tableId: number): SealParams {
+  // The height is printed into the SVG that the apps insert as markup: an API that sent a string there would put markup in the page (review
+  // 2026-12-19, F8). Only a block height passes.
+  if (!Number.isSafeInteger(height) || height < 0) throw new Error("a seal needs a block height");
   const seed = sealSeed(blockHash);
   const b = (i: number) => seed[i] ?? 0;
   const family = FAMILIES[Math.floor(tableId / 1000) - 1];

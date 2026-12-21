@@ -1,28 +1,28 @@
-// Home (§17.2): a story in eight parts. A hero with the chain as light (a canvas scene over a still image
-// the server draws), how a block is made, a block you can check yourself, mining in minutes, the eight
-// science families, pools, a few questions, and a closing call to action. The words come from the pages
-// they point to; nothing here adds a claim, a price or a promise. Live figures come from the public API;
-// when it cannot be reached the page says so and plays a labelled replay of recorded blocks.
+// Home (§17.2): a story in nine parts. A hero with the seven launch tables as lights and the chain as a lane of blocks, how a block is made
+// (a simulation and a model step), the seven tables, the AI trained by the miners, a block you can check yourself, wallets, mining in minutes,
+// what a discovery is, pools, a few questions and a closing call to action. The words come from the pages they point to; nothing here adds a
+// claim, a price, a date or a promise. Live figures come from the public API; when it cannot be reached the page says so and plays a labelled
+// replay of recorded blocks.
 import Link from "next/link";
 import { cache, Suspense } from "react";
 
-import type { Block, Table } from "@swanomaly/sdk";
-import { FAMILIES, GROUP_NAMES } from "@swanomaly/ui";
+import type { Ai, Block, Network, Table } from "@swanomaly/sdk";
 import { ProofStatus } from "@swanomaly/ui/components";
 
+import { AiPulse, AiWindows, BlockLoop } from "@/components/AiBits";
 import { ChainFeed, FeedSeed } from "@/components/ChainFeed";
-import { AttemptsDiagram, ReplayDiagram, RewardDiagram } from "@/components/Diagrams";
-import { HeroFigures } from "@/components/HeroFigures";
-import { HeroStill } from "@/components/HeroStill";
+import { HeroFigures, type HeroFacts } from "@/components/HeroFigures";
 import { LinkButton } from "@/components/LinkButton";
-import { SceneLayer } from "@/components/SceneLayer";
+import { type SceneTable, SevenScene } from "@/components/SevenScene";
+import { TableGallery } from "@/components/TableGallery";
 import { api, publicApiBase } from "@/lib/api";
 import { type BlockLite, lite } from "@/lib/blocks";
-import { RECORDED_BLOCKS, RECORDED_TIP, REPLAY_LABEL, replayTimeline } from "@/lib/recorded";
-import { GROUP_ORDER, GROUP_SHORT, groupOfTable, tablesByGroup, type GroupKey } from "@/lib/scene";
-import { LAUNCH_TABLES, companion } from "@/lib/site";
+import { RECORDED_TIP, REPLAY_LABEL } from "@/lib/recorded";
+import { groupOfTable, type GroupKey } from "@/lib/scene";
+import { LAUNCH_TABLES, MAINNET, companion } from "@/lib/site";
 
 import "./home.css";
+import "./wow.css";
 
 export const dynamic = "force-dynamic";
 
@@ -42,40 +42,56 @@ interface Facts {
   /** True when the tables come from the registry, false when they are the launch list. */
   registry: boolean;
   live: boolean;
+  network: Network | null;
+  ai: Ai | null;
 }
 
-const NO_FACTS: Facts = {
-  recent: [],
-  tip: null,
-  tables: LAUNCH_TABLES.map((t) => ({ id: t.id, code: t.code, name: t.name })),
-  registry: false,
-  live: false,
-};
+const LAUNCH_SCENE: SceneTable[] = LAUNCH_TABLES.map((t) => ({ id: t.id, code: t.code, name: t.name }));
+
+const NO_FACTS: Facts = { recent: [], tip: null, tables: LAUNCH_SCENE, registry: false, live: false, network: null, ai: null };
 
 /** One read of the chain per request, shared by every part of the page that needs it. */
 const facts = cache(loadFacts);
 
 async function loadFacts(): Promise<Facts> {
   const client = api();
-  const [blocks, registry] = await Promise.all([patient<Block[]>(client.blocks({ limit: 100 }), []), patient<Table[] | null>(client.tables(), null)]);
+  const [blocks, registry, network, ai] = await Promise.all([
+    patient<Block[]>(client.blocks({ limit: 100 }), []),
+    patient<Table[] | null>(client.tables(), null),
+    patient<Network | null>(client.network(), null),
+    patient<Ai | null>(client.ai(), null),
+  ]);
   const active = registry?.filter((t) => t.status === "active").map((t) => ({ id: t.table_id, code: t.code, name: t.name })) ?? null;
   const tip = blocks[0];
   return {
     recent: blocks.map(lite),
     tip: tip ? { height: tip.height, tableId: tip.table_id, hash: tip.hash, nonce: tip.nonce, traceDigest: tip.trace_digest, rarityBits: tip.rarity_bits, difficultyBits: tip.difficulty_bits } : null,
-    tables: active && active.length > 0 ? active : LAUNCH_TABLES.map((t) => ({ id: t.id, code: t.code, name: t.name })),
+    tables: active && active.length > 0 ? active : LAUNCH_SCENE,
     registry: !!active && active.length > 0,
     live: blocks.length > 0,
+    network,
+    ai,
+  };
+}
+
+const NETWORK_NAME: Readonly<Record<string, string>> = { mainnet: "Mainnet", testnet: "Public testnet", devnet: "Development network" };
+
+function heroFacts(f: Facts): HeroFacts {
+  const name = f.network?.node?.network ?? null;
+  return {
+    networkName: name ? (NETWORK_NAME[name.toLowerCase()] ?? null) : null,
+    addressesSeen: f.network ? f.network.addresses_seen : null,
+    firstScored: f.ai ? f.ai.first_scored_height : null,
+    windowBlocks: f.ai ? f.ai.window_blocks : null,
   };
 }
 
 // ---- Hero ------------------------------------------------------------------------------------------
 
 /*
- * The hero is sent in two layers. The copy is plain markup and goes out with the first bytes, so the first paint already holds
- * the headline and the paragraph (the largest paint). What depends on the chain (the scene layer, the still image with its blocks,
- * the figures) is read in parallel and streams in behind: until it arrives the stage shows the launch tables and the figures say
- * unknown. Nothing waits for the chain longer than API_PATIENCE_MS.
+ * The hero is sent in two layers. The copy is plain markup and goes out with the first bytes, so the first paint already holds the headline and
+ * the paragraph (the largest paint). What depends on the chain (the scene's blocks, the figures) is read in parallel and streams in behind: until
+ * it arrives the scene shows the seven launch tables and the figures say unknown. Nothing waits for the chain longer than API_PATIENCE_MS.
  */
 function Hero() {
   return (
@@ -90,26 +106,28 @@ function Hero() {
             <h1 id="hero-title" className="t-display">
               Find the anomaly<span className="dot">.</span>
             </h1>
-            <p className="hero-tagline">Mining that explores rare scenarios</p>
+            <p className="hero-tagline">Every block is a simulation, and a lesson for an AI.</p>
             {/* The intro paragraph is the largest paint: it appears at once, so LCP does not wait for an animation (§17.8). */}
             <p className="t-lead">
-              Swanomaly miners explore rare simulated scenarios: record heatwaves, grid blackouts, rogue waves, market crashes. Each attempt is one run of a
-              scientific model, and anyone can run it again to check it.
+              Swanomaly miners run scientific simulations of rare events: storms, solar blackouts, superflares, market crashes. Each block also trains a small
+              AI model on real public data. Every node recomputes both, so nobody has to be trusted.
             </p>
             <div className="hero-actions enter enter-3">
               <LinkButton href="/mine" variant="primary" magnetic arrow>
                 Start mining
               </LinkButton>
-              <LinkButton href="/how-it-works" variant="secondary">
-                See how it works
+              <LinkButton href="/ai" variant="secondary">
+                See the AI trained by miners
               </LinkButton>
             </div>
           </div>
-          <Suspense fallback={<HeroStill tables={tablesByGroup(NO_FACTS.tables)} chain={[]} recorded={false} />}>
-            <HeroStage />
-          </Suspense>
+          <div className="sc-stage">
+            <Suspense fallback={<SevenScene tables={LAUNCH_SCENE} initial={[]} />}>
+              <HeroStage />
+            </Suspense>
+          </div>
         </div>
-        <Suspense fallback={<HeroFigures tableCount={NO_FACTS.tables.length} tablesLabel="Launch tables" initial={null} />}>
+        <Suspense fallback={<HeroFigures tableCount={LAUNCH_SCENE.length} tablesLabel="Launch tables" initial={null} facts={heroFacts(NO_FACTS)} apiBase={publicApiBase()} />}>
           <HeroNumbers />
         </Suspense>
       </section>
@@ -119,82 +137,111 @@ function Hero() {
 
 async function HeroFx() {
   const f = await facts();
-  return (
-    <>
-      <FeedSeed blocks={f.recent} />
-      <SceneLayer tables={f.tables} />
-    </>
-  );
+  return <FeedSeed blocks={f.recent} />;
 }
 
 async function HeroStage() {
   const f = await facts();
-  const chain = f.live
-    ? f.recent.slice(0, 14).map((b) => ({ height: b.height, tableId: b.table_id }))
-    : replayTimeline(RECORDED_BLOCKS)
-        .slice(0, 6)
-        .map((s) => ({ height: s.height, tableId: s.tableId }))
-        .reverse();
-  return <HeroStill tables={tablesByGroup(f.tables)} chain={chain} recorded={!f.live} />;
+  const initial = f.live ? f.recent.slice(0, 14).map((b) => ({ height: b.height, tableId: b.table_id })) : [];
+  return <SevenScene tables={LAUNCH_SCENE} initial={initial} />;
 }
 
 async function HeroNumbers() {
   const f = await facts();
-  return <HeroFigures tableCount={f.tables.length} tablesLabel={f.registry ? "Active tables" : "Launch tables"} initial={f.recent} />;
+  return <HeroFigures tableCount={f.tables.length} tablesLabel={f.registry ? "Active tables" : "Launch tables"} initial={f.recent} facts={heroFacts(f)} apiBase={publicApiBase()} />;
 }
 
 // ---- How a block is made ---------------------------------------------------------------------------
 
-const STEPS = [
-  {
-    n: "01",
-    title: "A simulation attempt",
-    text: "Each block, the protocol draws one simulation table. Miners run it on a nonce, and an attempt wins when its simulated event is rarer than the current difficulty and a small hash condition passes.",
-    diagram: <AttemptsDiagram />,
-  },
-  {
-    n: "02",
-    title: "A public replay",
-    text: "The winning attempt is public: every node runs it again, and every paid share too, and accepts the block only if the results match.",
-    diagram: <ReplayDiagram />,
-  },
-  {
-    n: "03",
-    title: "A shared reward",
-    text: "Every subsidy is split: 90 % to miners and 10 % to the Development Fund.",
-    diagram: <RewardDiagram />,
-    more: { href: "/mine#earn", label: "How the miners' share is split" },
-  },
-] as const;
-
-function HowItWorks() {
+function BlockStory() {
   return (
     <section className="band section" aria-labelledby="how-title" id="how">
       <div className="wrap">
         <header className="section-head reveal">
           <p className="t-eyebrow">How a block is made</p>
           <h2 id="how-title" className="t-headline">
-            A simulation, a public replay, a shared reward
+            One block, two jobs
           </h2>
-          <p className="t-lead">Every full node checks each block by running the winning attempt again.</p>
+          <p className="t-lead">
+            A block is a simulation that was searched and replayed, and a model that was trained. Every full node checks both before it accepts the block.
+          </p>
         </header>
-        <ol className="steps-grid" role="list">
-          {STEPS.map((s) => (
-            <li key={s.n} className="step reveal">
-              <div className="step-art">{s.diagram}</div>
-              <p className="step-n" aria-hidden="true">
-                {s.n}
-              </p>
-              <h3 className="t-title">{s.title}</h3>
-              <p>{s.text}</p>
-              {"more" in s ? (
-                <Link href={s.more.href} className="text-link">
-                  {s.more.label}
-                </Link>
-              ) : null}
-            </li>
-          ))}
-        </ol>
+        <BlockLoop />
+        <p className="section-foot reveal">
+          <Link href="/how-it-works" className="text-link">
+            The whole story, chapter by chapter
+          </Link>
+        </p>
+      </div>
+    </section>
+  );
+}
+
+// ---- The seven tables --------------------------------------------------------------------------------
+
+async function TablesNow() {
+  const f = await facts();
+  return (
+    <section className="band band-alt section" aria-labelledby="tables-title" id="tables">
+      <div className="wrap">
+        <header className="section-head reveal">
+          <p className="t-eyebrow">The launch tables</p>
+          <h2 id="tables-title" className="t-headline">
+            Seven simulations, one drawn for every block
+          </h2>
+          <p className="t-lead">
+            Each table is a scientific model of a rare event, with its own engines. Each also carries a small AI that learns from real public records, credited to the people who
+            keep them. Equal weight: no table is favoured.
+          </p>
+        </header>
+        <TableGallery ai={f.ai} />
+        <p className="section-foot reveal">
+          <Link href="/domains" className="text-link">
+            Every domain and table of the catalogue
+          </Link>
+        </p>
+      </div>
+    </section>
+  );
+}
+
+// ---- The AI trained by the miners --------------------------------------------------------------------
+
+async function AiNow() {
+  const f = await facts();
+  return (
+    <section className="band section ai-band" aria-labelledby="ai-title" id="ai">
+      <div className="wrap">
+        <header className="section-head reveal">
+          <p className="t-eyebrow">The AI trained by the miners</p>
+          <h2 id="ai-title" className="t-headline">
+            An AI that every block teaches, and every node checks
+          </h2>
+          <p className="t-lead">
+            The block you mine trains the small model of its table, in whole numbers that every node recomputes. Every {MAINNET.windowBlocks} blocks the models sit an exam on records they never
+            studied, against a constant guess. The result is published whatever it is.
+          </p>
+        </header>
+        <AiPulse ai={f.ai} />
+        <div className="split ai-split">
+          <ul className="facts-list reveal" role="list">
+            <li>Real public data: weather records, space-weather records, exchange rates, planet-candidate catalogues, particle-collision records.</li>
+            <li>Honest grading: the score can be above zero, at zero or below, and it is shown either way. A model that does not beat the guess says so.</li>
+            <li>A measurement, not a verdict: the score changes no payout and decides no block.</li>
+            <li>Never a discovery: a score is not a finding. Only the founder confirms a discovery, on four proofs.</li>
+          </ul>
+          <div className="reveal">
+            <AiWindows />
+          </div>
+        </div>
+        <div className="actions reveal">
+          <LinkButton href="/ai" variant="primary" arrow>
+            How the AI works
+          </LinkButton>
+          <LinkButton href={`${companion("explorer")}/ai`} variant="secondary" external>
+            See the models live
+          </LinkButton>
+        </div>
       </div>
     </section>
   );
@@ -217,7 +264,7 @@ function Verify({ facts }: { facts: Facts }) {
     ["Rarity", `${b.rarityBits} bits (about 1 in 2^${b.rarityBits} attempts)`],
   ];
   return (
-    <section className="band band-alt section" aria-labelledby="verify-title" id="verify">
+    <section className="band section" aria-labelledby="verify-title" id="verify">
       <div className="wrap split">
         <div className="split-copy reveal">
           <p className="t-eyebrow">Verify it yourself</p>
@@ -225,8 +272,8 @@ function Verify({ facts }: { facts: Facts }) {
             Do not trust it. Run it again.
           </h2>
           <p className="t-lead">
-            A block carries the nonce of its winning attempt and its trace digest, in the clear. Run the table&rsquo;s engine on them and compare the result
-            with the header: that is exactly what every full node does before it accepts a block.
+            A block carries the nonce of its winning attempt and its trace digest, in the clear. Run the table&rsquo;s engine on them and compare the result with the header: that is
+            exactly what every full node does before it accepts a block. The training step is recomputed the same way, and the block&rsquo;s state commits to the result.
           </p>
           <div className="actions">
             <LinkButton href={companion("explorer")} variant="primary" external arrow>
@@ -267,6 +314,63 @@ function Verify({ facts }: { facts: Facts }) {
   );
 }
 
+// ---- Wallets and addresses -------------------------------------------------------------------------
+
+const APPS = [
+  { name: "Web wallet", tag: "Any browser", text: "Keys made and kept in your browser, encrypted with your password. Nothing is sent to us." },
+  { name: "Desktop app", tag: "Windows, macOS, Linux", text: "Wallet and miner in one app, with updates that install only when their signature matches our published key." },
+  { name: "Android app", tag: "Phone", text: "Watch your mining computer and get a note when an address you follow is paid." },
+] as const;
+
+function Wallets() {
+  return (
+    <section className="band band-alt section" aria-labelledby="wallet-title" id="wallets">
+      <div className="wrap">
+        <header className="section-head reveal">
+          <p className="t-eyebrow">Wallets and addresses</p>
+          <h2 id="wallet-title" className="t-headline">
+            One address, two signatures
+          </h2>
+          <p className="t-lead">
+            Every mainnet address is hybrid: it needs a classical signature (Ed25519) and a post-quantum one (ML-DSA-65) together. It starts with{" "}
+            <code>{MAINNET.addressPrefix}</code>, and your keys never leave your device.
+          </p>
+        </header>
+        <div className="hy reveal" role="img" aria-label={`A ${MAINNET.addressPrefix} address is made from two keys, ${MAINNET.signatures}, and both signatures are needed to spend.`}>
+          <span className="hy-key hy-a">Ed25519</span>
+          <span className="hy-plus" aria-hidden="true">
+            +
+          </span>
+          <span className="hy-key hy-b">ML-DSA-65</span>
+          <span className="hy-eq" aria-hidden="true">
+            =
+          </span>
+          <span className="hy-addr">
+            <code>{MAINNET.addressPrefix}q…</code>
+          </span>
+        </div>
+        <ul className="apps" role="list">
+          {APPS.map((a) => (
+            <li key={a.name} className="card reveal">
+              <p className="t-eyebrow">{a.tag}</p>
+              <h3 className="t-title">{a.name}</h3>
+              <p>{a.text}</p>
+            </li>
+          ))}
+        </ul>
+        <div className="actions reveal">
+          <LinkButton href="/wallet" variant="primary" arrow>
+            Choose a wallet
+          </LinkButton>
+          <LinkButton href="/download" variant="secondary">
+            Downloads
+          </LinkButton>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 // ---- Mine in minutes -------------------------------------------------------------------------------
 
 const SYSTEMS = [
@@ -302,7 +406,7 @@ function Mine() {
           <h2 id="mine-title" className="t-headline">
             Mine with the machine you have
           </h2>
-          <p className="t-lead">A processor is enough to take part. An NVIDIA card makes most tables much faster.</p>
+          <p className="t-lead">A processor is enough to take part. An NVIDIA card is much faster on every launch table once the packages carry the NVIDIA engines, which they do not yet, so mining will then favour machines with one.</p>
         </header>
         <ul className="systems" role="list">
           {SYSTEMS.map((s) => (
@@ -328,7 +432,7 @@ function Mine() {
                 <span className="prompt" aria-hidden="true">
                   ${" "}
                 </span>
-                swanomaly-miner benchmark --table 1011
+                swanomaly-miner benchmark --table 1003
               </code>
             </pre>
           </figure>
@@ -347,66 +451,52 @@ function Mine() {
   );
 }
 
-// ---- Science families ------------------------------------------------------------------------------
+// ---- Discoveries ------------------------------------------------------------------------------------
 
-function Families({ facts }: { facts: Facts }) {
-  const by = tablesByGroup(facts.tables);
-  const activeFamilies = new Set(facts.tables.map((t) => FAMILIES[Math.floor(t.id / 1000) - 1]?.code).filter(Boolean));
+const PROOFS = [
+  ["a", "Plausible", "Physically plausible under the table's validated model."],
+  ["b", "Not found", "Not in the catalogues and the literature we can check."],
+  ["c", "Reproduced", "Run again by an independent implementation, with the same result."],
+  ["d", "Confirmed", "Confirmed in writing by an expert outside the project."],
+] as const;
+
+function Discoveries() {
   return (
-    <section className="band band-alt section" aria-labelledby="fam-title" id="families">
+    <section className="band band-alt section" aria-labelledby="disc-title" id="discoveries">
       <div className="wrap">
         <header className="section-head reveal">
-          <p className="t-eyebrow">The registry</p>
-          <h2 id="fam-title" className="t-headline">
-            Eight science families, {FAMILIES.length} domains
+          <p className="t-eyebrow">Discoveries</p>
+          <h2 id="disc-title" className="t-headline">
+            A discovery needs four proofs and one signature
           </h2>
           <p className="t-lead">
-            {activeFamilies.size} of the {FAMILIES.length} domains have active tables {facts.registry ? "at the moment" : "at launch"}. The others are prepared and switched on later.
+            A rare scenario in a simulation is a candidate, however rare. It becomes a discovery only when all four proofs exist and the founder confirms it. Miners and models never announce one.
           </p>
         </header>
-        <ul className="families" role="list">
-          {GROUP_ORDER.map((g) => {
-            const list = by[g] ?? [];
-            const domains = FAMILIES.filter((f) => f.group === g);
-            return (
-              <li key={g} className={`card family fam fam-${g} reveal`}>
-                <p className="family-name">
-                  <span className="family-swatch" aria-hidden="true" />
-                  <span>
-                    <span className="sr-only">Family: </span>
-                    {GROUP_SHORT[g]}
-                  </span>
-                </p>
-                <h3 className="family-title">{GROUP_NAMES[g]}</h3>
-                <p className="family-tables">
-                  {list.length > 0 ? (
-                    <>
-                      <strong>
-                        {list.length} active {list.length === 1 ? "table" : "tables"}
-                      </strong>
-                      <span>{list.map((t) => t.code).join(" · ")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <strong>Prepared</strong>
-                      <span>Not active yet</span>
-                    </>
-                  )}
-                </p>
-                <p className="family-domains">
-                  {domains.map((d) => (
-                    <Link key={d.code} href={`/domains/${d.code.toLowerCase()}`} title={d.name}>
-                      {d.code}
-                    </Link>
-                  ))}
-                </p>
-              </li>
-            );
-          })}
-        </ul>
+        <ol className="proofs" role="list">
+          {PROOFS.map(([k, t, d]) => (
+            <li key={k} className="reveal">
+              <span className="proofs-k" aria-hidden="true">
+                {k}
+              </span>
+              <h3 className="proofs-t">{t}</h3>
+              <p>{d}</p>
+            </li>
+          ))}
+        </ol>
+        <div className="empty reveal" role="status">
+          <svg viewBox="0 0 48 48" width="40" height="40" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+            <circle cx="24" cy="24" r="15" strokeDasharray="3 5" />
+            <circle cx="24" cy="24" r="3" />
+          </svg>
+          <div>
+            <p className="empty-t">No discovery is confirmed yet</p>
+            <p>The list below stays empty until the founder confirms one. A candidate is not a discovery, and a model score is never one.</p>
+          </div>
+        </div>
         <p className="section-foot reveal">
-          <Link href="/domains" className="text-link">
-            See every domain and table
+          <Link href="/how-it-works#c5" className="text-link">
+            How the study works
           </Link>
         </p>
       </div>
@@ -451,7 +541,8 @@ const QUESTIONS: ReadonlyArray<readonly [string, string]> = [
   ["Is this a forecast of real events?", "No. Results are simulation-based insight, not real-world forecasts."],
   ["Can I check a block myself?", "Yes. Run the table's engine on the block's nonce and compare the result with the header. A replay costs one simulator run."],
   ["Do I need a pool?", "No. Shares are paid in the next block, up to 128 per block. Pools are allowed all the same."],
-  ["Does mining train an AI?", "Yes, it is part of the protocol; its accuracy is published against a baseline from block 720 on. We promise no result from it."],
+  ["Does mining train an AI?", "Yes, every block trains the small model of its table, and every node recomputes the step. Every 720 blocks each model is graded on held-out records against a constant guess, and the result is published whatever it is. We promise no result from it."],
+  ["Can the AI make a discovery?", "No. A model score is a measurement. Only the founder can confirm a discovery, on four proofs, and none is confirmed today."],
 ];
 
 function Questions() {
@@ -524,22 +615,23 @@ async function VerifyNow() {
   return <Verify facts={await facts()} />;
 }
 
-async function FamiliesNow() {
-  return <Families facts={await facts()} />;
-}
-
 export default function Home() {
   return (
     <div className="home">
       <Hero />
-      <HowItWorks />
+      <BlockStory />
+      <Suspense fallback={null}>
+        <TablesNow />
+      </Suspense>
+      <Suspense fallback={null}>
+        <AiNow />
+      </Suspense>
       <Suspense fallback={<Verify facts={NO_FACTS} />}>
         <VerifyNow />
       </Suspense>
+      <Wallets />
       <Mine />
-      <Suspense fallback={<Families facts={NO_FACTS} />}>
-        <FamiliesNow />
-      </Suspense>
+      <Discoveries />
       <Pools />
       <Questions />
       <Closing />

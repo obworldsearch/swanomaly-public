@@ -68,8 +68,11 @@ cat >"$TARGET/webview2/tauri.windows-gnu.conf.json" <<JSON
 JSON
 
 echo "== NSIS installer"
+# What the bundler downloads is checked against our pins before it is used (a cache from an earlier run) and after it was fetched (review 2026-12-19).
+"$ROOT/tools/check-tauri-cache.sh" "$XDG_CACHE_HOME/tauri"
 (cd apps/desktop && pnpm exec tauri build --runner cargo --target "$TRIPLE" --bundles nsis --ci \
     --config "$TARGET/webview2/tauri.windows-gnu.conf.json" -- --locked)
+"$ROOT/tools/check-tauri-cache.sh" "$XDG_CACHE_HOME/tauri"
 SETUP="$(find "$TARGET/$TRIPLE/release/bundle/nsis" -name '*-setup.exe' -newer "$TARGET/webview2/tauri.windows-gnu.conf.json" | head -1)"
 [ -f "$SETUP" ] || { echo "the bundler wrote no setup .exe" >&2; exit 1; }
 echo "files the bundler cached (downloaded once):"; find "$XDG_CACHE_HOME/tauri" -type f 2>/dev/null | sort || true

@@ -60,3 +60,9 @@ test("the same hash always gives the same seal (snapshots)", () => {
 });
 
 const SNAPSHOTS: Record<string, string> = { a: "a9edd8bea6e278c1", b: "b37fdbdaeb4a030e", c: "9755ee7d8c986312" };
+
+test("a seal refuses a height that is not a block height (review 2026-12-19, F8)", () => {
+  for (const bad of ["</text><img src=x onerror=1>", -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 60]) {
+    assert.throws(() => sealParams(H, bad as unknown as number, 1011), Error, String(bad));
+  }
+});

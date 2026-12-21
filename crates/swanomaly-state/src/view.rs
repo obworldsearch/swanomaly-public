@@ -5,13 +5,13 @@ use borsh::BorshDeserialize;
 use swanomaly_consensus::draw::Candidate;
 use swanomaly_consensus::emission::{founder_reserved, immature, locked, loyalty_locked, loyalty_period};
 use swanomaly_primitives::Address;
-use swanomaly_primitives::address::protocol_accounts::DEV_FUND_VESTING;
+use swanomaly_primitives::address::protocol_accounts::{DEV_FUND, DEV_FUND_VESTING};
 use swanomaly_primitives::hash::Hash;
 use swanomaly_primitives::params::REWARD_MATURITY_BLOCKS;
 use swanomaly_primitives::state::{
-    Account, ChainTotals, DatasetRecord, DifficultyAnchor, FounderVesting, HeldoutRecord, Maturing, MaturingCredit,
-    ModelRecord, ScheduledChange, Sponsorship, StateKind, TABLE_ACTIVE, TableState, TestnetParticipant,
-    TokenomicsParams, TrainingParams,
+    Account, ChainTotals, DatasetRecord, DifficultyAnchor, FounderPayoutRecord, FounderVesting, HeldoutRecord,
+    Maturing, MaturingCredit, ModelRecord, ScheduledChange, Sponsorship, StateKind, TABLE_ACTIVE, TableState,
+    TestnetParticipant, TokenomicsParams, TrainingParams,
 };
 
 use crate::error::StateError;
@@ -95,6 +95,17 @@ impl Overlay<'_> {
         self.get(&StateKey::tokenomics())?.ok_or(StateError::Corrupt)
     }
 
+    /// The founder's payout address, when the genesis carries one (ADR 0164).
+    pub fn founder_payout(&self) -> Result<Option<Address>, StateError> {
+        Ok(self.get::<FounderPayoutRecord>(&StateKey::founder_payout())?.map(|r| r.address))
+    }
+
+    /// The account that receives the Development Fund credits of a block (ADR 0164): the founder's payout address when the genesis has
+    /// one, else the protocol account `DEV_FUND`.
+    pub fn fund_account(&self) -> Result<Address, StateError> {
+        Ok(self.founder_payout()?.unwrap_or_else(|| Address::protocol_account(DEV_FUND)))
+    }
+
     /// The founder's rolling vesting (default before block 1).
     pub fn founder_vesting(&self) -> Result<FounderVesting, StateError> {
         Ok(self.get(&StateKey::founder_vesting())?.unwrap_or_default())
@@ -164,6 +175,14 @@ impl Overlay<'_> {
                 weight: u64::from(t.entry.base_weight).saturating_add(t.sponsored_weight),
             })
             .collect())
+    }
+
+    /// Every running sponsorship campaign.
+    pub fn sponsorships(&self) -> Result<Vec<Sponsorship>, StateError> {
+        self.entries_of_kind(StateKind::Sponsorship)
+            .iter()
+            .map(|(_, v)| borsh::from_slice::<Sponsorship>(v).map_err(|_| StateError::Corrupt))
+            .collect()
     }
 
     /// A sponsorship.

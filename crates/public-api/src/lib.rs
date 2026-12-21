@@ -8,14 +8,14 @@
 // async-graphql resolvers are async even when they do not await.
 #![allow(clippy::unused_async, clippy::unused_async_trait_impl)]
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_graphql::{Context, EmptyMutation, EmptySubscription, Object, Schema, SimpleObject};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, Path, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, MatchedPath, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -27,11 +27,15 @@ use swanomaly_indexer::{BlockRow, IndexError, Indexed, ShareRow, Store, TxRow};
 use swanomaly_primitives::Network;
 use swanomaly_primitives::params::BIT_UNIT;
 use swanomaly_primitives::state::TokenomicsParams;
+use swanomaly_rpc::connections::{ConnectionCap, ConnectionPermit};
+use swanomaly_rpc::proxy::TrustedProxies;
 use swanomaly_rpc::server::RateLimiter;
 
+pub mod ai_history;
 pub mod cache;
 pub mod contribution;
 pub mod metrics;
+pub mod network_history;
 pub mod node;
 pub mod proof;
 pub mod proof_cache;
@@ -454,6 +458,23 @@ pub struct AiView {
     pub models: Vec<AiModelView>,
 }
 
+/// A sponsorship campaign that is running (the record is removed by the chain when the campaign ends).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
+pub struct SponsorshipView {
+    /// The id: the id of the `SponsorTable` transaction (hex).
+    pub id: String,
+    /// The sponsored table.
+    pub table_id: u32,
+    /// Draw weight the campaign adds.
+    pub weight: u64,
+    /// First block of the campaign.
+    pub start_height: u64,
+    /// The block after the last block of the campaign.
+    pub end_height: u64,
+    /// Cygnets of the campaign's pool not yet released to the round pools.
+    pub pool_remaining: u64,
+}
+
 /// What the API reads through a node.
 #[tonic::async_trait]
 pub trait NodeApi: Send + Sync {
@@ -463,6 +484,10 @@ pub trait NodeApi: Send + Sync {
     async fn send(&self, raw: Vec<u8>) -> Result<String, String>;
     /// The Table Registry (public fields).
     async fn tables(&self) -> Result<Vec<TableView>, String>;
+    /// The sponsorship campaigns that are running. Empty when the node does not say.
+    async fn sponsorships(&self) -> Result<Vec<SponsorshipView>, String> {
+        Ok(Vec::new())
+    }
     /// The node's network summary.
     async fn network(&self) -> Result<NodeNetwork, String> {
         Err("network information is not available".into())
@@ -482,11 +507,56 @@ pub trait NodeApi: Send + Sync {
     }
 }
 
+/// Largest height the store can hold (a signed 64-bit column). A larger value in a request cannot name a block.
+pub const MAX_HEIGHT: u64 = i64::MAX as u64;
+
+/// Limits of the `/v1/stream` WebSocket (review finding A-2): open sockets are counted, not only requests, and a socket whose
+/// client stops answering is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamLimits {
+    /// Open streams in total.
+    pub max_total: usize,
+    /// Open streams from one client address.
+    pub max_per_ip: usize,
+    /// A ping is sent this often.
+    pub ping_every: Duration,
+    /// A stream that has sent nothing (not even a pong) for this long is closed.
+    pub idle_timeout: Duration,
+}
+
+impl Default for StreamLimits {
+    /// 2,000 streams, 8 per address, a ping every 30 seconds, closed after 90 seconds of silence.
+    fn default() -> StreamLimits {
+        StreamLimits {
+            max_total: 2_000,
+            max_per_ip: 8,
+            ping_every: Duration::from_secs(30),
+            idle_timeout: Duration::from_secs(90),
+        }
+    }
+}
+
+/// Deployment options of the API.
+#[derive(Debug, Clone, Default)]
+pub struct ApiOptions {
+    /// Reverse proxies whose `X-Forwarded-For` is believed (review finding A-1). Empty: the socket peer is the client.
+    pub trusted_proxies: TrustedProxies,
+    /// WebSocket limits.
+    pub streams: StreamLimits,
+}
+
+/// The client address of a request, as the rate limiter and the stream cap see it.
+#[derive(Debug, Clone, Copy)]
+struct ClientIp(IpAddr);
+
 /// The server state.
 pub struct Api {
     store: Arc<dyn Store>,
     node: Arc<dyn NodeApi>,
     limiter: RateLimiter,
+    proxies: TrustedProxies,
+    stream_limits: StreamLimits,
+    stream_cap: Arc<ConnectionCap>,
     schema: Schema<QueryRoot, EmptyMutation, EmptySubscription>,
     blocks: tokio::sync::broadcast::Sender<String>,
     metrics: metrics::ApiMetrics,
@@ -510,6 +580,18 @@ impl Api {
     /// An API over a store and a node.
     #[must_use]
     pub fn new(store: Arc<dyn Store>, node: Arc<dyn NodeApi>, burst: u32, per_second: u32) -> Arc<Api> {
+        Api::with_options(store, node, burst, per_second, ApiOptions::default())
+    }
+
+    /// An API with deployment options (trusted proxies, stream limits).
+    #[must_use]
+    pub fn with_options(
+        store: Arc<dyn Store>,
+        node: Arc<dyn NodeApi>,
+        burst: u32,
+        per_second: u32,
+        options: ApiOptions,
+    ) -> Arc<Api> {
         let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
             .data(Arc::clone(&store))
             .limit_depth(6)
@@ -519,6 +601,9 @@ impl Api {
             store,
             node,
             limiter: RateLimiter::new(burst, per_second),
+            proxies: options.trusted_proxies,
+            stream_limits: options.streams,
+            stream_cap: ConnectionCap::new(options.streams.max_total, options.streams.max_per_ip),
             schema,
             blocks: tokio::sync::broadcast::channel(256).0,
             metrics: metrics::ApiMetrics::default(),
@@ -604,7 +689,16 @@ async fn status(State(api): State<Arc<Api>>) -> Reply<StatusView> {
     Ok(axum::Json(StatusView { height, hash }))
 }
 
+/// A height or cursor the store cannot hold is a bad request, not an internal error (review finding A-3).
+fn in_range(before: Option<u64>) -> Result<(), ApiError> {
+    if before.is_some_and(|b| b > MAX_HEIGHT) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "before is out of range"));
+    }
+    Ok(())
+}
+
 async fn blocks(State(api): State<Arc<Api>>, Query(p): Query<Page>) -> Reply<Vec<BlockView>> {
+    in_range(p.before)?;
     let tip = api.tip().await?;
     let lim = limit(p.limit);
     let rows = api.blocking(move |s| s.blocks(p.before, lim)).await?;
@@ -614,6 +708,10 @@ async fn blocks(State(api): State<Arc<Api>>, Query(p): Query<Page>) -> Reply<Vec
 async fn block(State(api): State<Arc<Api>>, Path(id): Path<String>) -> Reply<BlockDetail> {
     let tip = api.tip().await?;
     let height = if let Ok(h) = id.parse::<u64>() {
+        // No block can sit at a height the store cannot hold.
+        if h > MAX_HEIGHT {
+            return Err(ApiError::not_found());
+        }
         Some(h)
     } else if id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()) {
         let hash = id.to_ascii_lowercase();
@@ -641,6 +739,7 @@ async fn address_txs(
     Path(addr): Path<String>,
     Query(p): Query<Page>,
 ) -> Reply<Vec<TxView>> {
+    in_range(p.before)?;
     let lim = limit(p.limit);
     let rows = api.blocking(move |s| s.address_txs(&addr, lim)).await?;
     Ok(axum::Json(rows.iter().map(tx_view).collect()))
@@ -648,6 +747,21 @@ async fn address_txs(
 
 async fn tables(State(api): State<Arc<Api>>) -> Reply<Vec<TableView>> {
     api.node.tables().await.map(axum::Json).map_err(|e| ApiError::internal(&e))
+}
+
+/// Optional filter of `/v1/sponsorships`.
+#[derive(Deserialize)]
+struct SponsorshipQuery {
+    table_id: Option<u32>,
+}
+
+/// The sponsorship campaigns that are running, public chain data only; `?table_id=` keeps one table's.
+async fn sponsorships(State(api): State<Arc<Api>>, Query(q): Query<SponsorshipQuery>) -> Reply<Vec<SponsorshipView>> {
+    let mut all = api.node.sponsorships().await.map_err(|e| ApiError::internal(&e))?;
+    if let Some(t) = q.table_id {
+        all.retain(|s| s.table_id == t);
+    }
+    Ok(axum::Json(all))
 }
 
 /// Blocks the network statistics look back over.
@@ -741,7 +855,7 @@ pub const MAX_PROOFS: u32 = 25;
 /// Re-checkable data of the blocks `from..from + limit`, oldest first, up to the tip.
 async fn proofs(
     State(api): State<Arc<Api>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(ClientIp(client)): Extension<ClientIp>,
     Query(r): Query<ProofRange>,
 ) -> Reply<Vec<proof::ProofView>> {
     let tip = api.tip().await?;
@@ -752,7 +866,7 @@ async fn proofs(
     let last = r.from.saturating_add(limit - 1).min(tip);
     // The request itself paid for the first block.
     let more = u32::try_from(last - r.from).unwrap_or(MAX_PROOFS);
-    if more > 0 && !api.limiter.allow_many(peer.ip(), more, Instant::now()) {
+    if more > 0 && !api.limiter.allow_many(client, more, Instant::now()) {
         api.metrics.rate_limited();
         return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate limited"));
     }
@@ -840,6 +954,7 @@ async fn address_rewards(
     Path(addr): Path<String>,
     Query(p): Query<Page>,
 ) -> Reply<RewardsView> {
+    in_range(p.before)?;
     let chain_id = api.node.network().await.map_err(|e| ApiError::internal(&e))?.chain_id;
     let lim = limit(p.limit);
     let before = p.before;
@@ -911,15 +1026,33 @@ struct Resume {
     from: Option<u64>,
 }
 
-async fn stream(State(api): State<Arc<Api>>, Query(r): Query<Resume>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| serve_stream(api, socket, r.from))
+async fn stream(
+    State(api): State<Arc<Api>>,
+    Extension(ClientIp(client)): Extension<ClientIp>,
+    Query(r): Query<Resume>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    // Open sockets are counted per client and in total: the request limiter counts requests, and an idle socket costs none.
+    let Some(permit) = api.stream_cap.try_open(client) else {
+        api.metrics.rate_limited();
+        let busy = api.stream_cap.open() >= api.stream_limits.max_total;
+        return if busy {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "too many open streams").into_response()
+        } else {
+            ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too many open streams from this address").into_response()
+        };
+    };
+    // The client never needs to send more than a close or a pong: small frames only.
+    ws.max_message_size(4_096).max_frame_size(4_096).on_upgrade(move |socket| serve_stream(api, socket, r.from, permit))
 }
 
-/// Sends the blocks from `from` (at most 1,000 back), then every new block, as JSON text.
-async fn serve_stream(api: Arc<Api>, socket: WebSocket, from: Option<u64>) {
+/// Sends the blocks from `from` (at most 1,000 back), then every new block, as JSON text. The permit is held until the
+/// stream ends, however it ends.
+async fn serve_stream(api: Arc<Api>, socket: WebSocket, from: Option<u64>, permit: ConnectionPermit) {
     api.metrics.ws_client(1);
     serve_stream_inner(&api, socket, from).await;
     api.metrics.ws_client(-1);
+    drop(permit);
 }
 
 async fn serve_stream_inner(api: &Arc<Api>, mut socket: WebSocket, from: Option<u64>) {
@@ -938,16 +1071,37 @@ async fn serve_stream_inner(api: &Arc<Api>, mut socket: WebSocket, from: Option<
             sent = Some(h);
         }
     }
-    while let Ok(text) = live.recv().await {
-        let height = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["height"].as_u64());
-        match (height, sent) {
-            (Some(h), Some(s)) if h <= s => continue,
-            (Some(h), _) => sent = Some(h),
-            // A reorganisation notice: later blocks at lower heights are new.
-            (None, _) => sent = None,
-        }
-        if socket.send(Message::Text(text.into())).await.is_err() {
-            return;
+    // A client must show life: any frame (a pong included) counts. The server pings, so a browser that is alive answers by itself.
+    let limits = api.stream_limits;
+    let mut last_heard = Instant::now();
+    let mut ping = tokio::time::interval(limits.ping_every);
+    ping.tick().await;
+    loop {
+        tokio::select! {
+            note = live.recv() => {
+                let Ok(text) = note else { return };
+                let height = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["height"].as_u64());
+                match (height, sent) {
+                    (Some(h), Some(s)) if h <= s => continue,
+                    (Some(h), _) => sent = Some(h),
+                    // A reorganisation notice: later blocks at lower heights are new.
+                    (None, _) => sent = None,
+                }
+                if socket.send(Message::Text(text.into())).await.is_err() {
+                    return;
+                }
+            }
+            frame = socket.recv() => {
+                match frame {
+                    None | Some(Err(_) | Ok(Message::Close(_))) => return,
+                    Some(Ok(_)) => last_heard = Instant::now(),
+                }
+            }
+            _ = ping.tick() => {
+                if last_heard.elapsed() > limits.idle_timeout || socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -955,6 +1109,7 @@ async fn serve_stream_inner(api: &Arc<Api>, mut socket: WebSocket, from: Option<
 /// Watches the store's tip and publishes new blocks (and `{"reorg": height}` on rollbacks) to
 /// WebSocket clients.
 pub fn spawn_tip_watcher(api: Arc<Api>, every: std::time::Duration) {
+    ai_history::spawn_recorder(Arc::clone(&api));
     tokio::spawn(async move {
         let mut last: Option<(u64, String)> = None;
         loop {
@@ -990,10 +1145,13 @@ pub fn spawn_tip_watcher(api: Arc<Api>, every: std::time::Duration) {
 async fn limit_rate(
     State(api): State<Arc<Api>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: Next,
 ) -> Response {
-    if !api.limiter.allow(peer.ip(), Instant::now()) {
+    // Behind the reverse proxy the peer is the proxy; the client is in X-Forwarded-For, believed only from a trusted peer.
+    let client = api.proxies.client_ip_http(peer.ip(), req.headers());
+    req.extensions_mut().insert(ClientIp(client));
+    if !api.limiter.allow(client, Instant::now()) {
         api.metrics.rate_limited();
         return ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate limited").into_response();
     }
@@ -1021,11 +1179,14 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/address/{address}/txs"),
     ("get", "/v1/address/{address}/rewards"),
     ("get", "/v1/network"),
+    ("get", "/v1/network/history"),
     ("get", "/v1/supply"),
     ("get", "/v1/ai"),
+    ("get", "/v1/ai/history"),
     ("get", "/v1/contribution"),
     ("get", "/v1/proofs"),
     ("get", "/v1/tables"),
+    ("get", "/v1/sponsorships"),
     ("get", "/v1/openapi.json"),
     ("post", "/v1/graphql"),
     ("get", "/v1/stream"),
@@ -1043,11 +1204,14 @@ pub fn router(api: Arc<Api>) -> axum::Router {
         .route("/v1/address/{address}/txs", get(address_txs))
         .route("/v1/address/{address}/rewards", get(address_rewards))
         .route("/v1/network", get(network))
+        .route("/v1/network/history", get(network_history::network_history))
         .route("/v1/supply", get(supply))
         .route("/v1/ai", get(ai))
+        .route("/v1/ai/history", get(ai_history::ai_history))
         .route("/v1/contribution", get(contribution_counts))
         .route("/v1/proofs", get(proofs))
         .route("/v1/tables", get(tables))
+        .route("/v1/sponsorships", get(sponsorships))
         .route("/v1/openapi.json", get(openapi))
         .route("/v1/graphql", post(graphql))
         .route("/v1/stream", get(stream))
@@ -1106,12 +1270,18 @@ impl QueryRoot {
         before: Option<u64>,
         limit: Option<u32>,
     ) -> async_graphql::Result<Vec<BlockView>> {
+        if before.is_some_and(|b| b > MAX_HEIGHT) {
+            return Err("before is out of range".into());
+        }
         let tip = gq(ctx, |s| s.tip()).await?.map_or(0, |(h, _)| h);
         let lim = self::limit(limit);
         Ok(gq(ctx, move |s| s.blocks(before, lim)).await?.iter().map(|b| block_view(b, tip)).collect())
     }
 
     async fn block(&self, ctx: &Context<'_>, height: u64) -> async_graphql::Result<Option<BlockDetail>> {
+        if height > MAX_HEIGHT {
+            return Ok(None);
+        }
         let tip = gq(ctx, |s| s.tip()).await?.map_or(0, |(h, _)| h);
         Ok(gq(ctx, move |s| s.block(height)).await?.map(|x| detail(&x, tip)))
     }

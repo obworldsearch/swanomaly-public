@@ -46,7 +46,7 @@ export default async function Mine() {
       <Callout tone="info" title="Status of the Windows build: in test">
         <p>
           The native Windows miner is in test and is not on the download page yet. The first build uses the processor only; NVIDIA engines for Windows
-          are being finished. Until the Windows build is published, use the WSL2 route below.
+          are being finished, and the Linux packages do not carry an NVIDIA engine yet either. Until the Windows build is published, use the WSL2 route below.
         </p>
       </Callout>
       <p>
@@ -116,7 +116,7 @@ export default async function Mine() {
               <p>
                 The benchmark prints the attempts per second of your processor on the reference table. Then run the miner with the entry points of the network and your payout address.
               </p>
-              <Code label="Shell" copyLabel="the benchmark command">{"./swanomaly-miner benchmark --table 1011"}</Code>
+              <Code label="Shell" copyLabel="the benchmark command">{"./swanomaly-miner benchmark --table 1003"}</Code>
               <Code label="Shell" copyLabel="the miner command">{command}</Code>
             </>,
           ],
@@ -153,7 +153,7 @@ export default async function Mine() {
       <PageHero
         eyebrow="Mine"
         title="Mine with the machine you have"
-        lead="Every attempt runs a scientific simulation, and every node can run it again to check it. A processor is enough to take part. An NVIDIA card makes most tables much faster."
+        lead="Every attempt runs a scientific simulation, and every node can run it again to check it. A processor is enough to take part. An NVIDIA card is much faster on every launch table once the packages carry the NVIDIA engines, which they do not yet, so mining will then favour machines with one."
         seed={5}
       >
         <ButtonLink href="/download" arrow>
@@ -207,10 +207,11 @@ export default async function Mine() {
               steady work: expect your processor to run hot, and mind your electricity bill and your machine’s cooling.
             </p>
           </Card>
-          <Card title="NVIDIA GPU" tag="Faster on ten of twelve tables">
+          <Card title="NVIDIA GPU" tag="Engines written, not in the packages yet">
             <p>
-              Ten of the twelve launch tables ship a CUDA engine. Add <code>--gpu</code> and the miner uses the card where it is faster, and falls back to the processor where it
-              is not. ATM-11 and ATM-03 are processor-only.
+              Each of the seven mainnet launch tables has a CUDA engine in its sources, and the speeds below were measured with them. The signed packages published so far carry the processor engine only: with <code>--gpu</code>, the miner then
+              warns that the package has no CUDA engine for this host and mines on the processor. NVIDIA engines are being added to the packages. Once a package carries one, on the computer measured below the card is about 4 times faster than the
+              processor on ATM-03 and about 57 times faster on SWX-04, so a machine with a card would do several times the work of a processor-only machine: mining then favours machines with a GPU. On the public testnet, which draws from its own twelve tables, ATM-11 and ATM-03 have no CUDA engine at all.
             </p>
             <p>An NVIDIA card with a current driver is needed. Other graphics cards are not supported yet.</p>
           </Card>
@@ -265,8 +266,8 @@ export default async function Mine() {
         </div>
         <Callout tone="note" title="How to read this table">
           <p>
-            One computer only: a 24-thread processor and a laptop NVIDIA RTX 5070 Ti, 8 seconds per engine, measured on 10 December 2026. ATM-11, the reference table, is
-            processor-only and is not in the table. Your numbers will differ with your hardware, its temperature and its power settings. These are speeds of one miner, not an
+            One computer only: a laptop with a 24-thread processor and an NVIDIA RTX 5070 Ti, 8 seconds per engine, the median of three passes on a quiet machine on 16 December 2026 (ATM-03 after its GPU engine
+            was repaired the same day). SWX-01 and FIN-01 were measured on their first versions; the launch packages are their second versions, which were not measured. Your numbers will differ with your hardware, its temperature and its power settings. These are speeds of one miner, not an
             estimate of what you will earn.
           </p>
         </Callout>

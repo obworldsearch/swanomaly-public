@@ -9,12 +9,17 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use swanomaly_primitives::block::{Block, BlockBody, BlockHeader, ShareLeaf, tx_root};
 use swanomaly_primitives::hash::encode;
+use swanomaly_primitives::params::MAX_BLOCK_SIZE;
 use swanomaly_primitives::transaction::SignedTransaction;
 
 /// Gossip kind byte of a full block.
 pub const FULL: u8 = 0;
 /// Gossip kind byte of a compact block.
 pub const COMPACT: u8 = 1;
+
+/// The most transactions a compact block may name: a transaction is far larger than 64 bytes, so a block of `MAX_BLOCK_SIZE` bytes holds fewer.
+/// Gossip lets a message carry about 275,000 short ids; a longer list than a block can hold is refused (review 2026-12-19, H2).
+pub const MAX_COMPACT_TXS: usize = MAX_BLOCK_SIZE / 64;
 
 /// A block without its transactions, which are named by short ids.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -50,6 +55,14 @@ impl CompactBlock {
     /// Rebuilds the block from transactions found by `lookup`; `None` when one is missing or the
     /// rebuilt transactions do not match `tx_root` (a short-id collision).
     pub fn rebuild(&self, lookup: impl Fn(&[u8; 8]) -> Option<SignedTransaction>) -> Option<Block> {
+        // Refused before any lookup: a repeated id (a block never holds a transaction twice) or a list longer than a block can hold.
+        if self.short_ids.len() > MAX_COMPACT_TXS {
+            return None;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if !self.short_ids.iter().all(|id| seen.insert(*id)) {
+            return None;
+        }
         let transactions = self.short_ids.iter().map(lookup).collect::<Option<Vec<_>>>()?;
         if tx_root(&transactions).ok()? != self.header.tx_root {
             return None;

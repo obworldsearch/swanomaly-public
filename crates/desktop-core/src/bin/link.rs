@@ -1,6 +1,7 @@
 //! `swanomaly-link`: link a testnet address to the mainnet address that is to be paid by the testnet program (ADR 0147).
 //!
-//!   `swanomaly-link sign --mainnet-address <swnm1...> [--index 0] [--classic] [--out claim.json]`
+//!   `swanomaly-link sign (--mainnet-address <swnm1...> | --same-words) [--index 0] [--classic] [--out claim.json]`
+//!       `--same-words` pays the mainnet address that the same 24 words give in a mainnet wallet (no mainnet wallet is needed yet).
 //!       reads the 24-word recovery phrase of the testnet wallet from standard input (one line), prints or writes the claim.
 //!       Nothing secret is in the claim and nothing is sent anywhere. Run it on your own computer, and never paste the phrase anywhere else.
 //!   `swanomaly-link verify <claim.json>...`   checks claims with no secret (also a directory of `*.json`).
@@ -12,11 +13,11 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use swanomaly_desktop_core::link::{Claim, sign_claim, verify_claim};
+use swanomaly_desktop_core::link::{Claim, same_words_mainnet_address, sign_claim, verify_claim};
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  swanomaly-link sign --mainnet-address <addr> [--index N] [--classic] [--out FILE]   (phrase on stdin)\n  swanomaly-link verify <claim.json|dir>...\n  swanomaly-link collect <dir> --out FILE"
+        "usage:\n  swanomaly-link sign (--mainnet-address <addr> | --same-words) [--index N] [--classic] [--out FILE]   (phrase on stdin)\n  swanomaly-link verify <claim.json|dir>...\n  swanomaly-link collect <dir> --out FILE"
     );
     std::process::exit(2)
 }
@@ -59,7 +60,11 @@ fn main() {
     let opt = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).cloned();
     match cmd.as_str() {
         "sign" => {
-            let Some(mainnet) = opt("--mainnet-address") else { usage() };
+            let same_words = rest.iter().any(|a| a == "--same-words");
+            let given = opt("--mainnet-address");
+            if same_words == given.is_some() {
+                usage()
+            }
             let index: u32 = opt("--index").map_or(0, |v| v.parse().unwrap_or_else(|_| usage()));
             let classic = rest.iter().any(|a| a == "--classic");
             eprintln!(
@@ -67,6 +72,16 @@ fn main() {
             );
             let mut phrase = String::new();
             std::io::stdin().lock().read_line(&mut phrase).expect("reading the phrase");
+            let mainnet = match given {
+                Some(m) => m,
+                None => match same_words_mainnet_address(phrase.trim(), index) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("refused: {e}");
+                        std::process::exit(1)
+                    }
+                },
+            };
             let claim = match sign_claim(phrase.trim(), index, classic, &mainnet) {
                 Ok(c) => c,
                 Err(e) => {
@@ -78,7 +93,7 @@ fn main() {
             match opt("--out") {
                 Some(path) => {
                     std::fs::write(&path, format!("{json}\n")).expect("writing the claim");
-                    eprintln!("claim for {} written to {path}", claim.testnet_address);
+                    eprintln!("claim for {} -> {} written to {path}", claim.testnet_address, claim.mainnet_address);
                 }
                 None => println!("{json}"),
             }
@@ -99,14 +114,17 @@ fn main() {
         "collect" => {
             let (Some(dir), Some(out)) = (rest.first(), opt("--out")) else { usage() };
             // One mainnet address per testnet address: two valid claims that disagree are both set aside for a human to resolve.
+            // A claim that verifies has both addresses in their canonical spelling (nothing trimmed, lower case, zero padding), so the
+            // strings below are the one spelling of the addresses they name: a spelling variant is refused here, with its reason.
             let mut by_testnet: BTreeMap<String, Vec<Claim>> = BTreeMap::new();
             let mut refused = 0;
             for path in files(std::slice::from_ref(dir)) {
-                match read_claim(&path) {
-                    Ok(c) if verify_claim(&c).is_ok() => {
-                        by_testnet.entry(c.testnet_address.clone()).or_default().push(c);
+                match read_claim(&path).and_then(|c| verify_claim(&c).map(|()| c).map_err(|e| e.to_string())) {
+                    Ok(c) => by_testnet.entry(c.testnet_address.clone()).or_default().push(c),
+                    Err(e) => {
+                        refused += 1;
+                        eprintln!("refused {}: {e}", path.display());
                     }
-                    _ => refused += 1,
                 }
             }
             let mut linked = Vec::new();

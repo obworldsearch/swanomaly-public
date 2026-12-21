@@ -1,4 +1,5 @@
 // The public API (§18.1). Amounts stay below 2^53 cygnets, so JSON numbers are exact.
+import type { PulseHistory, PulseNetwork } from "@swanomaly/ui";
 
 export interface Account {
   address: string;
@@ -53,6 +54,10 @@ export function api(base: string) {
     blocks: (limit = 20) => get<Block[]>(`/v1/blocks?limit=${limit}`),
     rewards: (a: string) => get<{ blocks: MinedBlock[] }>(`/v1/address/${a}/rewards?limit=100`),
     status: () => get<{ height: number; hash: string }>("/v1/status"),
+    /** The network figures (mean block time, distinct addresses seen). */
+    network: () => get<PulseNetwork>("/v1/network"),
+    /** The growth of the distinct addresses; an API without it answers 404 and the card falls back to `network`. */
+    networkHistory: (points = 48) => get<PulseHistory>(`/v1/network/history?points=${points}`),
     block: (id: string) => get<{ block: Block; transactions: Tx[] }>(`/v1/blocks/${id}`),
     broadcast: (raw: string) =>
       fetch(`${b}/v1/tx`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ raw }) }).then((r) => json<{ id: string }>(r)),

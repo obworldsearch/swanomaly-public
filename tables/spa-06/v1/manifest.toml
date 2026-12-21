@@ -40,7 +40,7 @@ cycles_p95_atm11_scaled = 4_199_000
 
 [private]
 tdd = "docs/tdd/SPA-06-v1.md"
-calibration_hash = ""           # filled by the 10^8-attempt campaign (§9.7)
+calibration_hash = ""           # filled by the measurement campaign (§9.7)
 
 [robustness]
 # Dynamics type and Validation Lab rule (master brief §3, ADR 0048, ADR 0072); TDD §7 and §7.1.

@@ -95,6 +95,9 @@ pub struct GenesisFile {
     /// The AI models the chain trains and when (ADR 0142); absent means the chain trains nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub training: Option<TrainingFile>,
+    /// The founder's own wallet address: the Development Fund credits of every block go there instead of `DEV_FUND` (ADR 0164). Absent: `DEV_FUND`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founder_payout: Option<String>,
 }
 
 /// Training genesis parameters (ADR 0142).
@@ -358,6 +361,7 @@ impl GenesisFile {
                 .map(|(a, amount)| AllocationFile { address: a.encode(n).unwrap_or_default(), amount: *amount })
                 .collect(),
             training: (!c.training.models.is_empty()).then(|| TrainingFile::from(&c.training)),
+            founder_payout: c.founder_payout.and_then(|a| a.encode(n).ok()),
         }
     }
 
@@ -416,13 +420,18 @@ impl GenesisFile {
             tokenomics: self.tokenomics.map_or_else(|| TokenomicsParams::brief_defaults(network), Into::into),
             devnet_faucet,
             training: self.training.as_ref().map_or_else(TrainingGenesis::default, TrainingGenesis::from),
+            founder_payout: self
+                .founder_payout
+                .as_deref()
+                .map(|a| Address::decode(a, network).map_err(|e| anyhow!("founder_payout {a}: {e}")))
+                .transpose()?,
         })
     }
 }
 
-/// The six launch tables (ADR 0157, which replaces the twelve of ADR 0135, 0150, 0155 and 0156): the tables whose AI task beats its
+/// The seven launch tables (ADR 0157, which replaces the twelve of ADR 0135, 0150, 0155 and 0156, plus SWX-04 under ADR 0166): the tables whose AI task beats its
 /// baseline on real public data, by catalogue code.
-pub const LAUNCH_TABLES: [&str; 6] = ["ATM-03", "ATM-04", "SWX-01", "SPA-06", "FIN-01", "PHY-12"];
+pub const LAUNCH_TABLES: [&str; 7] = ["ATM-03", "ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"];
 
 /// Public keys of the founder's two multisig policies (2 of 3, slots A, B and C), as in the genesis file. ADR 0144 (D1): every key is a
 /// **hybrid** key, written `hybrid:` followed by the hex of the Ed25519 key (64 characters) and of the ML-DSA-65 key (3,904 characters), one
@@ -547,6 +556,15 @@ pub fn founder_key_problems(dev_fund: &MultisigPolicy, table_council: &MultisigP
 }
 
 impl GenesisFile {
+    /// The line `genesis check` prints for the founder payout address (ADR 0164): the address, or the words that it is not set. It cannot be
+    /// changed after the launch, and a file with another valid address passes every other check (review 2026-12-19, G-1).
+    pub fn founder_payout_line(&self) -> anyhow::Result<String> {
+        Ok(match &self.founder_payout {
+            Some(address) => format!("founder payout address {address} (irreversible after the launch: compare it with the wallet of the founder)"),
+            None => "founder payout address NOT SET".to_owned(),
+        })
+    }
+
     /// `founder_key_problems` of the two policies of this file.
     pub fn founder_key_problems(&self) -> anyhow::Result<Vec<String>> {
         Ok(founder_key_problems(&policy(&self.dev_fund_policy)?, &policy(&self.table_council_policy)?))
@@ -610,7 +628,23 @@ impl GenesisFile {
             .collect()
     }
 
-    /// A genesis template of the six launch tables (ADR 0135 for the equal weights, ADR 0157 for the list): every table at the same base weight, the founder's
+    /// ADR 0167 (option B): the tables whose commitment is not the curve this build replays with, or that this build has no curve for. The devnet
+    /// is exempt (its commitments are placeholders and no value rides on it). `genesis check` refuses a testnet or mainnet genesis that lists any.
+    #[must_use]
+    pub fn commitment_problems(&self) -> Vec<String> {
+        if self.network == "devnet" {
+            return Vec::new();
+        }
+        self.tables
+            .iter()
+            .filter_map(|t| {
+                let committed: [u8; 32] = hex::decode(&t.calibration_commitment).ok().and_then(|b| b.try_into().ok())?;
+                crate::calibration::entry_problem(t.table_id, t.version, &t.code, &committed)
+            })
+            .collect()
+    }
+
+    /// A genesis template of the seven launch tables (ADR 0135 for the equal weights, ADR 0157 and ADR 0166 for the list): every table at the same base weight, the founder's
     /// two 2-of-3 policies, the tokenomics defaults of `network`. Everything that only a real ceremony, a signed
     /// package or a calibration campaign can give is left at zero, so `genesis check` refuses the file until it is
     /// filled in: a template cannot be signed by mistake.
@@ -660,7 +694,26 @@ impl GenesisFile {
             training: Some(TrainingFile::from(&crate::train::default_training(0, |id| {
                 entries.iter().any(|t| t.table_id == id)
             }))),
+            founder_payout: None,
         })
+    }
+
+    /// Sets the founder's payout address (ADR 0164). It must decode for this genesis' network; `genesis check` refuses a protocol account.
+    pub fn set_founder_payout(&mut self, address: &str) -> anyhow::Result<()> {
+        let network = match self.network.as_str() {
+            "mainnet" => Network::Mainnet,
+            "testnet" => Network::Testnet,
+            "devnet" => Network::Devnet,
+            other => bail!("unknown network `{other}`"),
+        };
+        let payout = Address::decode(address, network).map_err(|e| anyhow!("{address}: {e}"))?;
+        if self.allocations.iter().any(|a| Address::decode(&a.address, network).is_ok_and(|x| x == payout)) {
+            bail!(
+                "{address}: this address holds a testnet allocation; the founder payout address never receives one (brief F.6)"
+            );
+        }
+        self.founder_payout = Some(address.to_string());
+        Ok(())
     }
 
     /// Replaces the testnet-program allocations of the genesis (ADR 0147: the list `tools/testnet-ledger/allocate.py` writes). Every address must
@@ -677,6 +730,9 @@ impl GenesisFile {
             let address = Address::decode(&a.address, network).map_err(|e| anyhow!("{}: {e}", a.address))?;
             if a.amount == 0 || !seen.insert(address) {
                 bail!("{}: a zero amount or a repeated address", a.address);
+            }
+            if self.founder_payout.as_deref().is_some_and(|p| Address::decode(p, network).is_ok_and(|p| p == address)) {
+                bail!("{}: the founder payout address never receives a testnet allocation (brief F.6)", a.address);
             }
         }
         let n = list.len();

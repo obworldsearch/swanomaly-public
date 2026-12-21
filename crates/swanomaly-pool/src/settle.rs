@@ -84,6 +84,9 @@ pub struct Settler {
     pub fee: Fee,
     /// Where to start when the books have no cursor yet; the tip when `None` (rewards before the pool ran are not its workers').
     pub start_height: Option<u64>,
+    /// Heights of booked credits found on the chain at least `REWARD_MATURITY_BLOCKS` after their block: they are not looked at again by this
+    /// process (review 2026-12-19, P-5). Start it empty (`Default::default()`).
+    pub final_heights: Mutex<std::collections::BTreeSet<u64>>,
 }
 
 /// Cygnets the pool address sent and received through transactions of a block, and the fees of the block.
@@ -256,7 +259,16 @@ impl Settler {
         let mut checked: BTreeMap<u64, Option<String>> = BTreeMap::new();
         let mut voids: Vec<Entry> = Vec::new();
         let mut rewind: Option<u64> = None;
-        for s in books.settled.iter().filter(|s| s.height.saturating_add(REWARD_MATURITY_BLOCKS) > tip) {
+        // Every booking is checked until it has been seen on the chain once it is mature. Checking only the young ones left a credit booked for a block
+        // that a reorganisation removed while the pool was down for longer than the maturity (review 2026-12-19, P-5): its workers' balances were then
+        // paid from funds the chain never credited. A restart checks them all once.
+        let final_now: std::collections::BTreeSet<u64> =
+            self.final_heights.lock().map_err(|_| anyhow::anyhow!("final heights lock poisoned"))?.clone();
+        for s in books
+            .settled
+            .iter()
+            .filter(|s| s.height.saturating_add(REWARD_MATURITY_BLOCKS) > tip || !final_now.contains(&s.height))
+        {
             let canonical = if let Some(c) = checked.get(&s.height) {
                 c.clone()
             } else {
@@ -264,7 +276,11 @@ impl Settler {
                 checked.insert(s.height, c.clone());
                 c
             };
-            if canonical.as_deref() != Some(s.hash.as_str()) {
+            if canonical.as_deref() == Some(s.hash.as_str()) {
+                if s.height.saturating_add(REWARD_MATURITY_BLOCKS) <= tip {
+                    self.final_heights.lock().map_err(|_| anyhow::anyhow!("final heights lock poisoned"))?.insert(s.height);
+                }
+            } else {
                 tracing::warn!(
                     height = s.height,
                     "a booked block left the chain in a reorganisation: its credit is void"

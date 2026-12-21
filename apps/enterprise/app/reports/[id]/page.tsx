@@ -1,4 +1,5 @@
 // Interactive report viewer (§17.5): sections, tables and the methodology appendix, with the PDF.
+import { segment } from "@/lib/path";
 import type { Metadata } from "next";
 
 import { Ledger, Notice, Problem, Section, Title } from "@/components/ui";
@@ -10,16 +11,15 @@ export const dynamic = "force-dynamic";
 
 type Report = { id: string; title: string; created: number; label: string; sections: { heading: string; paragraphs: string[]; table: string[][] }[] };
 
-export default async function ReportPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ done?: string; error?: string }> }) {
+export default async function ReportPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const q = await searchParams;
-  const r = await get<Report>(`/v1/reports/${encodeURIComponent(id)}`);
+  const r = await get<Report>(`/v1/reports/${segment(id)}`);
   if (!r.ok) return <Problem status={r.status} detail={r.detail} />;
   const report = r.data;
   return (
     <>
       <Title intro={`Created ${date(report.created)}.`}>{report.title}</Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       <p className="mb-16 text-14 font-semibold">{report.label}</p>
       <p className="mb-24">
         <a className="button" href={`/reports/${report.id}/pdf`}>

@@ -15,6 +15,7 @@ use swanomaly_primitives::block::BlockHeader;
 use swanomaly_primitives::hash::{Hash, encode};
 use swanomaly_primitives::{Address, Network};
 
+use crate::proxy::TrustedProxies;
 use crate::server::RateLimiter;
 use crate::{Backend, BlockId, RpcError, codes};
 
@@ -121,11 +122,14 @@ fn model_info(table_id: u32, v: &serde_json::Value) -> pb::ModelInfo {
 struct NodeService {
     backend: Arc<dyn Backend>,
     limiter: Arc<RateLimiter>,
+    proxies: TrustedProxies,
 }
 
 impl NodeService {
     fn limit<T>(&self, req: &Request<T>) -> Result<(), Status> {
-        match req.remote_addr().map(|a| a.ip()) {
+        // Behind the reverse proxy the peer is the proxy: the client is in `x-forwarded-for`, believed only from a trusted peer.
+        let client = req.remote_addr().map(|a| self.proxies.client_ip_grpc(a.ip(), req.metadata()));
+        match client {
             Some(ip) if !self.limiter.allow(ip, Instant::now()) => Err(Status::resource_exhausted("rate limited")),
             _ => Ok(()),
         }
@@ -328,7 +332,19 @@ impl Node for NodeService {
                 }
             })
             .collect();
-        Ok(Response::new(pb::RegistryReply { tables }))
+        let sponsorships = call(&self.backend, Backend::sponsorships)
+            .await?
+            .iter()
+            .map(|s| pb::Sponsorship {
+                id: s.id.to_vec(),
+                table_id: s.table_id,
+                weight: s.weight,
+                start_height: s.start_height,
+                end_height: s.end_height,
+                pool_remaining: s.pool_remaining,
+            })
+            .collect();
+        Ok(Response::new(pb::RegistryReply { tables, sponsorships }))
     }
 
     async fn get_difficulty(&self, req: Request<pb::Empty>) -> Result<Response<pb::DifficultyReply>, Status> {
@@ -462,8 +478,18 @@ impl Admin for AdminService {
 
 /// The gRPC routes for a backend (exposed for tests).
 pub fn routes(backend: Arc<dyn Backend>, admin_token: Option<String>) -> tonic::service::Routes {
+    routes_behind(backend, admin_token, TrustedProxies::none())
+}
+
+/// [`routes`] for a node behind a reverse proxy: the rate limit is kept per client address taken from the proxy's
+/// `x-forwarded-for`, believed only when the socket peer is in `proxies` (review finding A-1).
+pub fn routes_behind(
+    backend: Arc<dyn Backend>,
+    admin_token: Option<String>,
+    proxies: TrustedProxies,
+) -> tonic::service::Routes {
     let limiter = Arc::new(RateLimiter::new(200, 50));
-    tonic::service::Routes::new(NodeServer::new(NodeService { backend: Arc::clone(&backend), limiter }))
+    tonic::service::Routes::new(NodeServer::new(NodeService { backend: Arc::clone(&backend), limiter, proxies }))
         .add_service(AdminServer::new(AdminService { backend, token: admin_token }))
 }
 
@@ -473,8 +499,18 @@ pub async fn serve(
     listen: SocketAddr,
     admin_token: Option<String>,
 ) -> Result<(), tonic::transport::Error> {
-    tracing::info!(addr = %listen, "gRPC listening");
-    tonic::transport::Server::builder().add_routes(routes(backend, admin_token)).serve(listen).await
+    serve_behind(backend, listen, admin_token, TrustedProxies::none()).await
+}
+
+/// [`serve`] behind a reverse proxy (see [`routes_behind`]).
+pub async fn serve_behind(
+    backend: Arc<dyn Backend>,
+    listen: SocketAddr,
+    admin_token: Option<String>,
+    proxies: TrustedProxies,
+) -> Result<(), tonic::transport::Error> {
+    tracing::info!(addr = %listen, behind_proxy = !proxies.is_empty(), "gRPC listening");
+    tonic::transport::Server::builder().add_routes(routes_behind(backend, admin_token, proxies)).serve(listen).await
 }
 
 #[cfg(test)]

@@ -32,6 +32,9 @@ spec-vectors seeds="10" blocks="150":
     for s in $(seq 1 {{seeds}}); do cargo run -q --release -p swanomaly-node --bin spec-vectors -- $s {{blocks}} "${CARGO_TARGET_DIR:-target}/spec-vectors/seed-$s.json"; done
     # A sequence with the release of the unlocked vesting founder coins active from block 1 (ADR 0158, the mainnet rule).
     cargo run -q --release -p swanomaly-node --bin spec-vectors -- 102 {{blocks}} "${CARGO_TARGET_DIR:-target}/spec-vectors/release-102.json" 1
+    # A sequence with the release active and a founder payout address in the genesis (ADR 0164, the mainnet rule when the founder sets one).
+    cargo run -q --release -p swanomaly-node --bin spec-vectors -- 103 {{blocks}} "${CARGO_TARGET_DIR:-target}/spec-vectors/payout-103.json" 1 payout
+    cargo run -q --release -p swanomaly-node --bin spec-vectors -- 104 {{blocks}} "${CARGO_TARGET_DIR:-target}/spec-vectors/mainnet-104.json" 1 payout mainnet-rules
     # One long sequence so sponsorship campaigns (720 blocks at least) reach their end. 1,500 blocks also cover a held-out window of the model training (ADR 0142), frozen at block 1439.
     cargo run -q --release -p swanomaly-node --bin spec-vectors -- 101 1500 "${CARGO_TARGET_DIR:-target}/spec-vectors/long-101.json"
 

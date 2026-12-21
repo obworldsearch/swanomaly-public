@@ -26,7 +26,7 @@ import {
 
 import { useRows } from "./Activity.tsx";
 import { api } from "./api.ts";
-import { HybridNote, Mono } from "./bits.tsx";
+import { ExactAmount, HybridNote, Mono } from "./bits.tsx";
 import { friendly, useChain } from "./chain.tsx";
 import type { Ctx } from "./ctx.ts";
 import { money } from "./money.ts";
@@ -36,10 +36,13 @@ import { confirmWithBiometrics } from "./platform.ts";
 import { Scanner } from "./Scanner.tsx";
 import { StatusMark, StatusPill } from "./status.tsx";
 import { usePalette } from "./theme.ts";
+import { recipientHint } from "./words.ts";
+import { BlockSeal } from "./wow.tsx";
 import { AddressChunks, Badge, Banner, Body, Button, Card, Details, Fact, Field, H1, Segmented, Stepper } from "./ui.tsx";
 
 type Step = "recipient" | "amount" | "review" | "result";
 interface Summary {
+  scheme: "hybrid" | "ed25519";
   amount: bigint;
   fee: bigint;
   to: string;
@@ -59,8 +62,8 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
   const [toTouched, setToTouched] = useState(false);
   const [amountText, setAmountText] = useState("");
   const [memo, setMemo] = useState("");
-  const [from, setFrom] = useState<AccountKind>("hybrid");
-  const [touched, setTouched] = useState(false);
+  const [from, setFrom] = useState<AccountKind>(ctx.account);
+  const [touched, setTouched] = useState(ctx.account === "classical");
   const [result, setResult] = useState<Result | null>(null);
   const [scanning, setScanning] = useState(false);
   const [pasteNote, setPasteNote] = useState<string | null>(null);
@@ -105,7 +108,7 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
 
   const send = async () => {
     if (!draft || fee === null || !spender) return;
-    const summary = { amount: draft.amount, fee, to: recipient.state === "ok" ? recipient.address : "" };
+    const summary = { scheme: spender.scheme, amount: draft.amount, fee, to: recipient.state === "ok" ? recipient.address : "" };
     if (!(await confirmWithBiometrics("Send SWNM"))) return;
     setResult({ kind: "sending", summary });
     setStep("result");
@@ -166,7 +169,7 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
               <Button grow kind="secondary" icon="copy" label="Paste" onPress={() => void paste()} testID="paste-address" />
             </View>
           )}
-          <Field label="Recipient address" mono value={to} onChangeText={(t) => { setTo(t); setPasteNote(null); }} onBlur={() => setToTouched(true)} hint={`A ${network} address, starting with ${network === "devnet" ? "dswnm1" : "tswnm1"}. The checksum is checked as you type.`} error={recipientMessage} testID="send-to" multiline rows={3} />
+          <Field label="Recipient address" mono value={to} onChangeText={(t) => { setTo(t); setPasteNote(null); }} onBlur={() => setToTouched(true)} hint={recipientHint(network)} error={recipientMessage} testID="send-to" multiline rows={3} />
           {pasteNote ? <Body muted small>{pasteNote}</Body> : null}
           {recipient.state === "ok" ? (
             <View testID="recipient-kind" style={{ gap: 10, padding: 12, borderWidth: 1, borderColor: p.hairline, borderRadius: 6, backgroundColor: p.bg }}>
@@ -239,8 +242,8 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
       {step === "review" && draft && recipient.state === "ok" && fee !== null && total !== null && spender ? (
         <Card title="Review and send">
           <View style={{ gap: 4 }}>
-            <Text style={{ color: p["text-secondary"], fontSize: 14 }}>You send</Text>
-            <Text style={{ color: p.text, fontSize: 30, fontWeight: "600", fontVariant: ["tabular-nums"] }} numberOfLines={1} adjustsFontSizeToFit>{money(draft.amount)}</Text>
+            <Text style={{ color: p["text-secondary"], fontSize: 12, letterSpacing: 1.2, textTransform: "uppercase", fontWeight: "600" }}>You send</Text>
+            <ExactAmount testID="review-amount" cygnets={draft.amount} />
           </View>
           <View style={{ gap: 10, padding: 12, borderWidth: 1, borderColor: p.hairline, borderRadius: 6, backgroundColor: p.bg }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
@@ -301,7 +304,8 @@ function SendResult({ ctx, result, onRetry, onEdit, onDone, onActivity }: { ctx:
           {state === "confirmed" ? <StatusPill status="verified" label={`Confirmed${row?.confirmations ? ` · ${row.confirmations} confirmation${row.confirmations === 1 ? "" : "s"}` : ""}`} /> : null}
           {state === "failed" ? <StatusPill status="rejected" label="Not sent" /> : null}
         </View>
-        {state === "sending" ? <Body muted>Signing with both keys and handing the payment to the network. Keep the app open.</Body> : null}
+        {state === "confirmed" && row?.height ? <BlockSeal ctx={ctx} height={row.height} caption={`Sealed in block ${row.height.toLocaleString("en-US")}`} /> : null}
+        {state === "sending" ? <Body muted>{result.summary.scheme === "hybrid" ? "Signing with both keys and handing the payment to the network. Keep the app open." : "Signing with the classical key and handing the payment to the network. Keep the app open."}</Body> : null}
         {state === "pending" ? <Body muted>{`The network accepted your payment. It becomes final when a block includes it, usually within a few seconds. ${slow ? "It is taking longer than usual; nothing is lost and you do not need to send it again. " : ""}This screen updates by itself.`}</Body> : null}
         {state === "confirmed" ? <Body muted>{`A block includes your payment${row?.height ? ` (block ${row.height.toLocaleString("en-US")})` : ""}. It is final.`}</Body> : null}
         {state === "failed" && result.kind === "failed" ? (

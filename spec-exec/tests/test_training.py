@@ -214,7 +214,8 @@ def _golden() -> dict[str, Any]:
 def test_the_golden_file_is_complete() -> None:
     doc = _golden()
     assert doc["format"] == "swanomaly-train-golden-v1"
-    assert len(doc["tables"]) == 8
+    # The mainnet-only line trains five tables (commit d00c7a8); the testnet line had eight.
+    assert len(doc["tables"]) == 5
     for t in doc["tables"]:
         assert len(t["examples"]) >= 200
         assert [len(layout["steps"]) for layout in t["layouts"]] == [8, 8]

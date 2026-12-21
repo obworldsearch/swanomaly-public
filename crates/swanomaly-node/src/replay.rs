@@ -19,15 +19,15 @@ macro_rules! reference_tables {
                             return None;
                         }
                         let curve = CalibrationCurve { cal_min: c::CURVE_MIN, cal_max: c::CURVE_MAX, thresholds: c::CURVE.to_vec() };
+                        // A rarity outside the curve cannot be judged: the block is refused, and before the simulator runs, which costs tens of
+                        // milliseconds that a forged block would make the node spend for nothing (review 2026-12-19, H1). The answer is the same.
+                        let Some(block) = curve.threshold(rarity_bits) else {
+                            return Some(Err(ReplayError::Engine));
+                        };
                         let mut outcome = Outcome::<CHECKPOINTS>::default();
                         if <$sim as Simulator<CHECKPOINTS>>::run(seed, &mut outcome).is_err() {
                             return Some(Err(ReplayError::Engine));
                         }
-                        // A rarity outside the curve cannot be judged: the block is refused.
-                        let Some(block) = curve.threshold(rarity_bits) else {
-                            outcome.wipe();
-                            return Some(Err(ReplayError::Engine));
-                        };
                         let share = curve.threshold(rarity_bits - SHARE_RARITY_OFFSET);
                         let replayed = Replayed {
                             trace_digest: outcome.trace_digest(),
@@ -52,6 +52,7 @@ reference_tables!(
     (table_swx_01_v1, Swx01),
     (table_swx_01_v2, Swx01),
     (table_spa_06_v1, Spa06),
+    (table_swx_04_v1, Swx04),
     (table_fin_01_v1, Fin01),
     (table_fin_01_v2, Fin01),
     (table_phy_12_v1, Phy12),
@@ -220,7 +221,7 @@ mod memo_tests {
 mod launch_tests {
     use super::*;
 
-    /// ADR 0157: the node replays an attempt of each of the six tables of the mainnet launch set with its reference simulator (a table the build
+    /// ADR 0157 and ADR 0166: the node replays an attempt of each of the seven tables of the mainnet launch set with its reference simulator (a table the build
     /// cannot replay would have every block of it refused). The answer is the same twice and differs from one seed to another.
     /// SWX-01 v2 and FIN-01 v2 (TDDs signed 2026-12-16) are replayable too, next to their v1; which version a chain lists is the genesis file's choice.
     #[test]
@@ -253,8 +254,8 @@ mod launch_tests {
     }
 
     #[test]
-    fn the_node_replays_each_of_the_six_mainnet_launch_tables() {
-        for (id, version) in [(1003, 2), (1004, 1), (9001, 2), (8006, 1), (15001, 2), (23012, 2)] {
+    fn the_node_replays_each_of_the_seven_mainnet_launch_tables() {
+        for (id, version) in [(1003, 2), (1004, 1), (9001, 2), (8006, 1), (9004, 1), (15001, 2), (23012, 2)] {
             let end = crate::calibration::reference_curve_max(id, version).unwrap();
             let first =
                 ReferenceReplay.replay(id, version, &[1u8; 32], end).unwrap_or_else(|e| panic!("table {id}: {e:?}"));
@@ -266,5 +267,34 @@ mod launch_tests {
             let other = ReferenceReplay.replay(id, version, &[2u8; 32], end).unwrap();
             assert_ne!(first.trace_digest, other.trace_digest, "table {id}: two seeds, one digest");
         }
+    }
+}
+
+#[cfg(test)]
+mod off_curve_tests {
+    use super::*;
+
+    /// A block whose rarity is outside the calibration curve (above its end, or between two steps) is refused whatever the simulator says, but
+    /// the simulation used to run first: a forged block of 300 bytes cost a whole simulation, and the refusal ("engine") is not held against the
+    /// sender, so nothing stopped a stream of them (H1 of the 2026-12-19 node review). The curve is looked up before the simulator now. The test
+    /// compares the time of the two answers on one table, so it holds on a slow or a fast machine.
+    #[test]
+    fn a_rarity_off_the_curve_is_refused_without_running_the_simulator() {
+        let (id, version) = (1003, 2);
+        let end = crate::calibration::reference_curve_max(id, version).unwrap();
+        let seed = [7u8; 32];
+        let time = |rarity: i64| {
+            let started = std::time::Instant::now();
+            let answer = ReferenceReplay.replay(id, version, &seed, rarity);
+            (started.elapsed(), answer)
+        };
+        let (on_curve, answer) = time(end);
+        assert!(answer.is_ok(), "an on-curve rarity is replayed");
+        let (above, answer) = time(end + 16);
+        assert_eq!(answer, Err(ReplayError::Engine), "above the end of the curve: refused");
+        let (between, answer) = time(end - 1);
+        assert_eq!(answer, Err(ReplayError::Engine), "between two steps of the curve: refused");
+        assert!(above * 20 < on_curve, "above the curve: {above:?} against {on_curve:?} on the curve");
+        assert!(between * 20 < on_curve, "between two steps: {between:?} against {on_curve:?} on the curve");
     }
 }

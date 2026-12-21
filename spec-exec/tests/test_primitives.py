@@ -65,6 +65,10 @@ def test_emission_and_allocation() -> None:
     assert c.round_payout(651_000_000, 512) == (1_271_484, 651_000_000 - 1_271_484 * 512)
     assert c.round_payout(651_000_000, None) == (0, 651_000_000)
     assert c.round_payout(651_000_000, 0) == (0, 651_000_000)
+    # ADR 0168: a share is paid at most pool / 64, whatever the block lists; the unfilled slots are carried.
+    assert c.round_payout(651_000_000, 1) == (651_000_000 // 64, 651_000_000 - 651_000_000 // 64)
+    assert c.round_payout(651_000_000, 64) == (651_000_000 // 64, 651_000_000 % 64)
+    assert c.round_payout(651_000_000, 100) == (651_000_000 // 100, 651_000_000 % 100)
     v = {"allocation": 1_000 * SWNM, "start_height": 0, "locked_bps_at_start": 9_000, "duration_blocks": 131_400}
     assert c.locked(v, 0) == 900 * SWNM
     assert c.locked(v, 65_700) == 450 * SWNM
@@ -112,7 +116,11 @@ def test_loyalty() -> None:
 
 def test_sponsorship() -> None:
     assert c.sponsor(2_880_000_000, 720, 100, 0, 0, 18_000) == (100, 1_440_000_000, 1_440_000_000)
-    assert c.sponsor(1_900 * 720 * 40_000, 720, 100, 0, 0, 18_000) == "sponsor_cap_table"
+    assert c.sponsor(947 * 720 * 40_000, 720, 100, 0, 0, 18_000) == (947, 947 * 720 * 40_000 // 2, 947 * 720 * 40_000 - 947 * 720 * 40_000 // 2)
+    assert c.sponsor(948 * 720 * 40_000, 720, 100, 0, 0, 18_000) == "sponsor_cap_table"
+    # ADR 0171: seven equal tables of 100 can be sponsored up to 36 weight each
+    assert c.sponsor(36 * 720 * 40_000, 720, 100, 0, 0, 700)[0] == 36
+    assert c.sponsor(37 * 720 * 40_000, 720, 100, 0, 0, 700) == "sponsor_cap_table"
     assert c.sponsor(1, 719, 100, 0, 0, 18_000) == "invalid_sponsorship"
 
 

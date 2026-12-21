@@ -31,6 +31,7 @@ use tokio::sync::{Semaphore, watch};
 use tonic::{Request, Response, Status};
 
 use crate::WORKER_HEADER;
+use crate::gate::{Gate, Turned};
 use crate::ledger::{Journal, RoundKey, ShareBook, ShareEntry};
 use crate::rule::{self, PoolRound, ShareClass, ShareError};
 use crate::settle::{Upstream, retry};
@@ -55,8 +56,12 @@ pub struct ServerConfig {
     pub rate_per_second: u32,
     /// Most work streams open at once.
     pub max_workers: usize,
+    /// Most work streams one client address (the /64 of an IPv6 client) keeps open (review 2026-12-19, P-2).
+    pub max_streams_per_client: usize,
     /// Most replays at once (CPU bound).
     pub max_replays: usize,
+    /// Reverse proxies whose `x-forwarded-for` the rate limit believes; none: the peer is the client (review finding A-1).
+    pub proxies: swanomaly_rpc::TrustedProxies,
 }
 
 /// Counters, for the log.
@@ -83,7 +88,11 @@ pub struct PoolState {
     journal: Journal,
     limiter: RateLimiter,
     replays: Arc<Semaphore>,
+    /// Who holds the replay slots (review 2026-12-19, P-4).
+    gate: Arc<Gate>,
     workers: AtomicUsize,
+    /// Work streams per client.
+    streams: Arc<swanomaly_rpc::connections::ConnectionCap>,
     /// What happened so far.
     pub counters: Counters,
 }
@@ -114,9 +123,12 @@ impl PoolState {
         shares: Arc<Mutex<ShareBook>>,
         journal: Journal,
     ) -> Arc<PoolState> {
+        let cfg_streams_per_client = cfg.max_streams_per_client.max(1);
         let burst = cfg.rate_per_second.saturating_mul(2).max(8);
         let limiter = RateLimiter::new(burst, cfg.rate_per_second.max(1));
         let replays = Arc::new(Semaphore::new(cfg.max_replays.max(1)));
+        // One client may hold half the slots, and at least one.
+        let gate = Gate::new((cfg.max_replays / 2).max(1));
         Arc::new(PoolState {
             cfg,
             upstream,
@@ -127,7 +139,9 @@ impl PoolState {
             journal,
             limiter,
             replays,
+            gate,
             workers: AtomicUsize::new(0),
+            streams: swanomaly_rpc::connections::ConnectionCap::new(usize::MAX, cfg_streams_per_client),
             counters: Counters::default(),
         })
     }
@@ -224,7 +238,10 @@ impl PoolState {
     }
 
     fn limit<T>(&self, request: &Request<T>, cost: u32) -> Result<(), Status> {
-        match request.remote_addr().map(|a| a.ip()) {
+        // A cost above the burst would never be served: cap it there.
+        let cost = cost.min(self.cfg.rate_per_second.saturating_mul(2).max(8));
+        let client = request.remote_addr().map(|a| self.cfg.proxies.client_ip_grpc(a.ip(), request.metadata()));
+        match client {
             Some(ip) if !self.limiter.allow_many(ip, cost, Instant::now()) => {
                 Err(Status::resource_exhausted("rate limited"))
             }
@@ -265,7 +282,12 @@ impl PoolState {
     }
 
     /// A pool share from a worker.
-    pub async fn take_share(self: &Arc<Self>, worker: &str, raw: &[u8]) -> Result<pb::SubmitReply, Status> {
+    pub async fn take_share(
+        self: &Arc<Self>,
+        worker: &str,
+        client: Option<std::net::IpAddr>,
+        raw: &[u8],
+    ) -> Result<pb::SubmitReply, Status> {
         let leaf: ShareLeaf = borsh::from_slice(raw).map_err(|_| Status::invalid_argument("raw does not decode"))?;
         let round = self.current_round().ok_or_else(|| Status::unavailable("the pool has no work yet"))?;
         let (key, class) = match rule::precheck(&round, &leaf) {
@@ -281,7 +303,17 @@ impl PoolState {
         if !new {
             return Ok(reply(key.to_vec(), "already_known"));
         }
-        // The replay is the costly step: at most `max_replays` at once, never queued.
+        // The replay is the costly step: at most `max_replays` at once, never queued, and no one client holds them all (P-4).
+        let slot = match self.gate.enter(client, Instant::now()) {
+            Ok(slot) => slot,
+            Err(why) => {
+                self.forget(&rkey, &key);
+                return Err(match why {
+                    Turned::Banned => Status::resource_exhausted("too many refused shares from this address: try again later"),
+                    Turned::TooMany => Status::resource_exhausted("this address already has shares being replayed"),
+                });
+            }
+        };
         let Ok(permit) = Arc::clone(&self.replays).try_acquire_owned() else {
             self.forget(&rkey, &key);
             return Err(Status::resource_exhausted("the pool is busy replaying shares"));
@@ -294,9 +326,10 @@ impl PoolState {
         })
         .await;
         match verdict {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => self.gate.forgive(&slot),
             Ok(Err(e)) => {
                 self.forget(&rkey, &key);
+                self.gate.strike(&slot, Instant::now());
                 self.counters.refused.fetch_add(1, Ordering::Relaxed);
                 return Err(Status::invalid_argument(e.to_string()));
             }
@@ -310,7 +343,11 @@ impl PoolState {
             self.forget(&rkey, &key);
             return Ok(reply(key.to_vec(), "stale"));
         }
-        self.credit(&rkey, worker, &key)?;
+        if let Err(e) = self.credit(&rkey, worker, &key) {
+            // The share is not recorded: its key is released, so that the worker's retry is replayed and credited and not told "already known".
+            self.forget(&rkey, &key);
+            return Err(e);
+        }
         self.counters.pool_shares.fetch_add(1, Ordering::Relaxed);
         if class == ShareClass::Network {
             self.counters.network_shares.fetch_add(1, Ordering::Relaxed);
@@ -360,6 +397,10 @@ impl PoolState {
         Ok(answer)
     }
 }
+
+/// Tokens a submitted block costs: the pool forwards it to the node, which checks it and shares one rate limit with every call of the pool (review
+/// 2026-12-19, P-1). A miner finds a block rarely; a client that sends junk is stopped after a few.
+const BLOCK_COST: u32 = 20;
 
 type WorkStream = Pin<Box<dyn Stream<Item = Result<pb::TemplateReply, Status>> + Send>>;
 type TipStream = Pin<Box<dyn Stream<Item = Result<pb::Tip, Status>> + Send>>;
@@ -413,6 +454,12 @@ impl Node for PoolNode {
                 state.cfg.pool_text, state.cfg.pool_text
             )));
         }
+        // One client cannot hold every stream: the permit is kept for the life of the stream.
+        let permit = request
+            .remote_addr()
+            .map(|a| state.cfg.proxies.client_ip_grpc(a.ip(), request.metadata()))
+            .map(|ip| state.streams.try_open(ip).ok_or_else(|| Status::resource_exhausted("too many work streams from this address")))
+            .transpose()?;
         if state.workers.fetch_add(1, Ordering::Relaxed) >= state.cfg.max_workers {
             state.workers.fetch_sub(1, Ordering::Relaxed);
             return Err(Status::resource_exhausted("the pool has all the workers it takes"));
@@ -423,6 +470,7 @@ impl Node for PoolNode {
         tracing::info!(%worker, "worker subscribed");
         tokio::spawn(async move {
             let _slot = slot;
+            let _permit = permit;
             loop {
                 let current = rx.borrow_and_update().clone();
                 if let Some(t) = current
@@ -440,7 +488,7 @@ impl Node for PoolNode {
     }
 
     async fn submit_block(&self, request: Request<pb::RawRequest>) -> Result<Response<pb::SubmitReply>, Status> {
-        self.0.limit(&request, 1)?;
+        self.0.limit(&request, BLOCK_COST)?;
         let worker = self.0.worker_of(&request)?;
         Ok(Response::new(self.0.take_block(&worker, &request.get_ref().raw).await?))
     }
@@ -498,7 +546,8 @@ impl Pool for PoolNode {
         // One token to be heard, three more for the replay.
         self.0.limit(&request, 4)?;
         let worker = self.0.worker_of(&request)?;
-        Ok(Response::new(self.0.take_share(&worker, &request.get_ref().raw).await?))
+        let client = request.remote_addr().map(|a| self.0.cfg.proxies.client_ip_grpc(a.ip(), request.metadata()));
+        Ok(Response::new(self.0.take_share(&worker, client, &request.get_ref().raw).await?))
     }
 
     async fn get_pool_info(&self, request: Request<pb::Empty>) -> Result<Response<pb::PoolInfoReply>, Status> {

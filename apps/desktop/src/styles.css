@@ -10,6 +10,7 @@
 @import "@swanomaly/ui/cinema.css";
 @import "@swanomaly/ui/components.css";
 @import "./desktop.css";
+@import "./wow.css";
 @source "../../../packages/ui/src";
 
 @custom-variant dark (&:where([data-theme="ink"], [data-theme="ink"] *));

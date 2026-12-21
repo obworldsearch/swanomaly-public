@@ -8,7 +8,7 @@
 #
 # GPU (ADR 0122): with SWN_CUDA_DIR=<crates/engine-cuda/out> (fat binaries built by tools/build-cuda-fatbins.sh, embedded in the engine and loaded through the NVIDIA driver) a table whose engine crate has the `cuda` feature also gets its CUDA engine
 # in the package (`linux-x86_64-cuda.so`, built into $CARGO_TARGET_DIR_GPU, default /target/devnet-gpu); with SWN_GPU_MINE=1 the miner then mines on GPU 0 and the run checks
-# that it did (the container needs the GPU: SWANOMALY_DEV_GPUS=1 tools/dev.sh env SWN_CUDA_DIR=/work/crates/engine-cuda/out SWN_GPU_MINE=1 tools/package-devnet-tables.sh ...).
+# that it did; SWN_LINUX_CUDA_DIR=<output of tools/build-cuda-engines-linux.sh> packages those prebuilt libraries instead of building them (the container needs the GPU: SWANOMALY_DEV_GPUS=1 tools/dev.sh env SWN_CUDA_DIR=/work/crates/engine-cuda/out SWN_GPU_MINE=1 tools/package-devnet-tables.sh ...).
 set -euo pipefail
 
 BIN="${CARGO_TARGET_DIR:-/target}/release"
@@ -43,7 +43,12 @@ for dir in "${TABLES[@]}"; do
     cargo build -q --release -p "$crate"
     GPU_ARGS=()
     GPU_MINE=()
-    if [ -n "${SWN_CUDA_DIR:-}" ] && grep -q '^cuda = ' "$dir/engine/Cargo.toml"; then
+    if [ -n "${SWN_LINUX_CUDA_DIR:-}" ] && grep -q '^cuda = ' "$dir/engine/Cargo.toml"; then
+        # The library built and checked by tools/build-cuda-engines-linux.sh and tools/check-engines-linux.sh, the very file that tools/package-stage.sh stages.
+        [ -f "$SWN_LINUX_CUDA_DIR/$code/linux-x86_64-cuda.so" ] || { echo "FAIL $code: no CUDA engine in $SWN_LINUX_CUDA_DIR" >&2; exit 1; }
+        GPU_ARGS=(--engine "linux-x86_64-cuda.so=$SWN_LINUX_CUDA_DIR/$code/linux-x86_64-cuda.so")
+        if [ -n "${SWN_GPU_MINE:-}" ]; then GPU_MINE=(--gpu); fi
+    elif [ -n "${SWN_CUDA_DIR:-}" ] && grep -q '^cuda = ' "$dir/engine/Cargo.toml"; then
         GPU_TARGET="${CARGO_TARGET_DIR_GPU:-/target/devnet-gpu}"
         if CARGO_TARGET_DIR="$GPU_TARGET" cargo build -q --release -p "$crate" --features cuda; then
             GPU_ARGS=(--engine "linux-x86_64-cuda.so=$GPU_TARGET/release/$lib")

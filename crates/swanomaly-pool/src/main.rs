@@ -59,6 +59,10 @@ enum Command {
         /// Calls per second one client IP may make.
         #[arg(long, default_value_t = 100)]
         rate_per_second: u32,
+        /// Reverse proxies (address or network, repeatable or comma-separated) whose `x-forwarded-for` the rate limit believes. Empty
+        /// (the default): the socket peer is the client and the header is ignored.
+        #[arg(long = "trusted-proxy", value_delimiter = ',')]
+        trusted_proxies: Vec<String>,
         /// Most work streams open at once.
         #[arg(long, default_value_t = 1000)]
         max_workers: usize,
@@ -82,6 +86,14 @@ enum Command {
         /// Show what would be paid, send nothing, write nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Removes from the books a payment the node refuses for good (it blocks the later payments); the worker is owed it again.
+    VoidPayment {
+        #[command(flatten)]
+        common: Common,
+        /// The transaction id (hex) shown when the node refused the payment.
+        #[arg(long)]
+        tx: String,
     },
     /// Prints what each worker has earned, what has matured and what has been paid.
     Owed {
@@ -179,6 +191,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Command::VoidPayment { common, tx } => {
+            let upstream = connect(&common.upstream).await?;
+            let ledger = Ledger::open(&common.data_dir)?;
+            payout::void(&upstream, &ledger, &common.pool_address, &tx).await?;
+            println!("payment {tx} voided: the worker is owed it again");
+            Ok(())
+        }
         Command::Payout { common, key_file, min_payout, dry_run } => {
             let upstream = connect(&common.upstream).await?;
             let key = PoolKey::read(&key_file)?;
@@ -207,6 +226,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             fee_bps,
             min_payout,
             rate_per_second,
+            trusted_proxies,
             max_workers,
             settle_interval_secs,
             start_height,
@@ -235,7 +255,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 min_payout,
                 rate_per_second,
                 max_workers,
+                max_streams_per_client: 32,
                 max_replays: std::thread::available_parallelism().map_or(2, std::num::NonZero::get),
+                proxies: swanomaly_rpc::TrustedProxies::parse(&trusted_proxies)?,
             };
             tracing::info!(
                 %listen, pool = %cfg.pool_text, ?network, tip, pool_share_bits, fee_bps, min_payout,
@@ -247,7 +269,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             let state =
                 PoolState::new(cfg, upstream.clone(), Arc::new(ReferenceReplay), Arc::clone(&shares), ledger.shares()?);
-            let settler = Settler { upstream, ledger, shares, pool, network, fee, start_height };
+            let settler = Settler { upstream, ledger, shares, pool, network, fee, start_height, final_heights: Mutex::default() };
             let tasks = [
                 tokio::spawn(Arc::clone(&state).follow_upstream()),
                 tokio::spawn(Arc::clone(&state).housekeeping()),

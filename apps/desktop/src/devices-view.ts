@@ -1,6 +1,7 @@
 // Health of each device card: one state, one tone, one sentence that says what is going on and what to do.
 // Pure and unit-tested; the cards only draw it.
 import type { CpuInfo, GpuInfo } from "./commands.ts";
+import type { EngineView } from "./engine-view.ts";
 
 export type DeviceState = "mining" | "idle" | "paused-heat" | "near-limit" | "turned-off" | "no-engine" | "missing";
 export type DeviceTone = "live" | "neutral" | "warning" | "info";
@@ -28,21 +29,34 @@ export function cpuHealth(i: { mining: boolean; pausedForHeat: boolean; temperat
   return { state: "idle", tone: "neutral", label: "Idle", detail: "Not mining. Press Start to use this processor." };
 }
 
-export function gpuHealth(g: Pick<GpuInfo, "engine" | "temperature_c">, i: { enabled: boolean; mining: boolean; limitC: number }): DeviceHealth {
+/**
+ * The state of a graphics card. What the miner does with it comes from the engine view (read from its log): a card whose table has no GPU
+ * engine for this computer is not a fault, so the badge says what the processor does instead, in a calm tone.
+ */
+export function gpuHealth(g: Pick<GpuInfo, "temperature_c">, i: { enabled: boolean; mining: boolean; limitC: number; engine?: EngineView | null }): DeviceHealth {
   if (!i.enabled) return { state: "turned-off", tone: "neutral", label: "Turned off", detail: "Mining does not use this graphics card. Turn it on to use it from the next start." };
-  if (!g.engine) return { state: "no-engine", tone: "info", label: "No engine yet", detail: "The card is detected, but mining on it is not available yet. The processor keeps mining." };
+  const e = i.engine ?? null;
+  if (e && i.mining) {
+    if (e.kind === "cpu-no-gpu-engine") return { state: "no-engine", tone: "info", label: "No GPU engine here", detail: "The signed package of the table being mined has no GPU engine that fits this computer, so the processor mines it. This is normal; nothing to fix." };
+    if (e.kind === "cpu-faster") return { state: "no-engine", tone: "info", label: "Processor is faster", detail: "On this table the cores are at least as fast as the card, so the miner uses them. The card takes the tables it is faster on." };
+    if (e.kind === "cpu-gpu-unusable") return { state: "no-engine", tone: "info", label: "Not used", detail: "The card's engine could not be trusted for this table, so the processor mines it. A recent NVIDIA driver is the one thing worth trying." };
+    if (e.kind === "none-card-only") return { state: "no-engine", tone: "warning", label: "Not mined here", detail: "Only the card is on and it has no engine for this table. Switch the processor back on so this table is mined." };
+  }
   if (g.temperature_c !== null && g.temperature_c >= i.limitC - HEAT_MARGIN_C) {
     return { state: "near-limit", tone: "warning", label: "Near the limit", detail: `Close to its ${i.limitC} °C limit. Check the airflow, or lower its power limit.` };
   }
-  return i.mining ? { state: "mining", tone: "live", label: "Mining", detail: "Running within its limits." } : { state: "idle", tone: "neutral", label: "Idle", detail: "Not mining." };
+  if (i.mining && e?.kind === "gpu") return { state: "mining", tone: "live", label: "Mining", detail: "Mining this table, within its limits." };
+  return i.mining
+    ? { state: "idle", tone: "neutral", label: "Ready", detail: "Detected. The miner picks the card or the processor for each table, whichever has the faster engine." }
+    : { state: "idle", tone: "neutral", label: "Idle", detail: "Not mining. Press Start: for each table the miner picks the card or the processor, whichever has the faster engine." };
 }
 
 /** The card shown when no graphics card was found: not an error, the processor mines on its own. */
 export const GPU_MISSING: DeviceHealth = {
   state: "missing",
   tone: "neutral",
-  label: "Not found",
-  detail: "No graphics card was found, so mining runs on the processor alone. NVIDIA cards are detected through their driver (nvidia-smi); installing the current driver is optional.",
+  label: "Processor only",
+  detail: "No graphics card was found, so mining runs on the processor alone: shares and blocks count the same. NVIDIA cards are detected through their driver (nvidia-smi).",
 };
 
 /** Threads that mine and the cores of the machine, as the card says it: "8 of 16 threads". */

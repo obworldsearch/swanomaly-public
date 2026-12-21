@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { hashrate, short, swnm } from "@swanomaly/ui";
 import { Badge, Button, Checkbox, Hash, Icon, Input, Segmented } from "@swanomaly/ui/components";
+import { Glyph } from "./glyphs.tsx";
 import { Logo } from "@swanomaly/ui/react";
 
 import { type PaymentCost, type Power, type State, commands, message } from "./commands.ts";
@@ -131,7 +132,7 @@ function StepFrame({ title, intro, children, vault }: { title: string; intro?: s
 
 function Welcome({ onNext }: { onNext: () => void }) {
   return (
-    <StepFrame title="Welcome to Swanomaly" intro="Mining here runs scientific simulations. Each attempt can win a block, and blocks and shares pay a wallet. Setup takes five short steps.">
+    <StepFrame title="Welcome to Swanomaly" intro="Mining here runs scientific simulations. Each attempt can win a block, blocks and shares pay a wallet, and every block also trains a small AI model. Setup takes five short steps.">
       <ul className="dk-points">
         <li>
           <Icon name="lock" size={20} />
@@ -152,6 +153,13 @@ function Welcome({ onNext }: { onNext: () => void }) {
           <div>
             <h2>Everything is checkable</h2>
             <p>Winning attempts and paid shares are replayed by independent nodes before they count.</p>
+          </div>
+        </li>
+        <li>
+          <Glyph name="ai" size={20} />
+          <div>
+            <h2>Your mining trains AI</h2>
+            <p>Each block you win is one training step for the small AI model of its table, scored on simulation runs it never saw. It is a measurement; it never changes what is paid.</p>
           </div>
         </li>
       </ul>
@@ -203,7 +211,7 @@ function Benchmark({ state, onState, result, onResult, onBack, onNext }: { state
   const pct = Math.min(100, Math.round((elapsed / 60) * 100));
   return (
     <StepFrame title="Benchmark">
-      <p className="dk-onb__intro">Sixty seconds of real attempts on the reference engine, to show what this computer ({state.cores} cores) does with the chosen power profile.</p>
+      <p className="dk-onb__intro">Sixty seconds of real attempts on the built-in reference engine, to show what this computer ({state.cores} cores) does with the chosen power profile. It measures the processor; the engine for each launch table is picked later, when mining starts.</p>
       <h2 className="dk-onb__sub">Power profile</h2>
       <PowerChoice value={state.config.power} cores={state.cores} onChange={(power) => void commands.saveConfig({ ...state.config, power }).then(onState)} />
       {busy ? (
@@ -216,7 +224,7 @@ function Benchmark({ state, onState, result, onResult, onBack, onNext }: { state
       ) : null}
       {result ? (
         <p className="dk-onb__result tabular" data-testid="benchmark" role="status">
-          {hashrate(result.attempts_per_second)} on {result.table} ({result.threads} threads)
+          {hashrate(result.attempts_per_second)} on the reference engine ({result.threads} threads)
         </p>
       ) : null}
       {error ? <ErrorNote error={error} /> : null}
@@ -554,13 +562,13 @@ function Summary({ state, bench, mode, onBack, onDone }: { state: State; bench: 
           { label: "Mining", value: mode === "pool" ? "For a pool" : "Solo" },
           { label: "Rewards go to", value: address ? short(address, 10) : "Not set", mono: true },
           { label: "Power profile", value: `${c.power}, ${threads} of ${state.cores} cores` },
-          { label: "Benchmark", value: bench ? `${hashrate(bench.attempts_per_second)} on ${bench.table}` : c.benchmark ? `${hashrate(c.benchmark)} (earlier run)` : "Not run" },
+          { label: "Benchmark", value: bench ? `${hashrate(bench.attempts_per_second)} on the reference engine` : c.benchmark ? `${hashrate(c.benchmark)} (earlier run)` : "Not run" },
         ]}
       />
       <div className="dk-notice">
         <h2>Terms and risk notice</h2>
         <p>
-          The terms of use, the miner licence and the testnet rules are published on the Swanomaly website, under Legal. Read them before you mine. Mining uses electricity and wears hardware; rewards are not guaranteed.
+          The terms of use and the miner licence{state.config.network === "testnet" ? ", and the testnet rules," : ""} are published on the Swanomaly website. Read them before you mine. Mining uses electricity and wears hardware; rewards are not guaranteed.
         </p>
       </div>
       <Checkbox label="I have read the notice" checked={read} onChange={(e) => setRead(e.target.checked)} />

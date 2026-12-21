@@ -240,6 +240,64 @@ async fn grpc_serves_the_same_methods() {
     assert_eq!((pending.pending, pending.depth), (true, 800));
 }
 
+/// A gRPC node behind a proxy list; the calls come from the loopback address.
+async fn grpc_behind(proxies: &[&str]) -> crate::grpc::pb::node_client::NodeClient<tonic::transport::Channel> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let proxies = crate::proxy::TrustedProxies::parse(proxies).unwrap();
+    let routes = crate::grpc::routes_behind(std::sync::Arc::new(Mock), None, proxies);
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_routes(routes)
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await
+            .unwrap();
+    });
+    crate::grpc::pb::node_client::NodeClient::connect(format!("http://{addr}")).await.unwrap()
+}
+
+/// One `get_network_info` call claiming to come from `client`; true when it was not rate limited.
+async fn grpc_call_as(
+    node: &mut crate::grpc::pb::node_client::NodeClient<tonic::transport::Channel>,
+    client: &str,
+) -> bool {
+    let mut req = tonic::Request::new(crate::grpc::pb::Empty {});
+    req.metadata_mut().insert("x-forwarded-for", client.parse().unwrap());
+    match node.get_network_info(req).await {
+        Ok(_) => true,
+        Err(e) => {
+            assert_eq!(e.code(), tonic::Code::ResourceExhausted, "{e}");
+            false
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_behind_a_trusted_proxy_limits_each_client_separately() {
+    let mut node = grpc_behind(&["127.0.0.1"]).await;
+    let mut refused = 0;
+    for _ in 0..230 {
+        refused += usize::from(!grpc_call_as(&mut node, "203.0.113.1").await);
+    }
+    assert!(refused > 0, "the burst of 200 is spent by one client");
+    assert!(grpc_call_as(&mut node, "203.0.113.2").await, "another client behind the proxy is not limited");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_ignores_the_header_of_a_peer_that_is_not_a_trusted_proxy() {
+    // The default (nobody trusted) and a list that does not hold the caller behave the same: one bucket per socket peer.
+    for list in [&[][..], &["10.0.0.0/8"][..]] {
+        let mut node = grpc_behind(list).await;
+        for i in 0..230 {
+            grpc_call_as(&mut node, &format!("203.0.113.{}", i % 200)).await;
+        }
+        assert!(
+            !grpc_call_as(&mut node, "198.51.100.7").await,
+            "a spoofed address did not buy a fresh bucket ({list:?})"
+        );
+    }
+}
+
 /// Posts `body` to the JSON-RPC server over a raw socket and returns the HTTP status code (0 if none was read).
 async fn post_status(addr: std::net::SocketAddr, body: &[u8]) -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -296,4 +354,83 @@ async fn body_limit_is_exact_and_fits_a_maximum_block() {
         200,
         "a maximum-size block request is not refused for size"
     );
+}
+
+/// Opens a WebSocket by hand (no client library in the dependencies), returns the stream after the 101 answer.
+async fn ws_open(addr: std::net::SocketAddr) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !response.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut buf).await.unwrap();
+        assert_ne!(n, 0, "the server closed during the handshake");
+        response.extend_from_slice(&buf[..n]);
+    }
+    assert!(String::from_utf8_lossy(&response).contains(" 101 "), "upgrade refused: {}", String::from_utf8_lossy(&response));
+    stream
+}
+
+/// One masked text frame (a client must mask; the key is zero so the payload is sent as it is).
+fn ws_text_frame(payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0x81u8];
+    if payload.len() < 126 {
+        frame.push(0x80 | u8::try_from(payload.len()).unwrap());
+    } else if payload.len() <= 65_535 {
+        frame.push(0x80 | 0x7e);
+        frame.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
+    } else {
+        frame.push(0x80 | 0x7f);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(&[0, 0, 0, 0]);
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// The WebSocket took messages of up to 64 MiB (the library default) while an HTTP body stops at `max_body`: a 64 MiB JSON array decodes to
+/// gigabytes of values (H5 of the 2026-12-19 node review). A message above `max_body` now closes the connection; one below is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_websocket_message_above_the_body_limit_closes_the_connection() {
+    use crate::server::{RpcConfig, router};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let config = RpcConfig::new("127.0.0.1:0".parse().unwrap());
+    let listener = tokio::net::TcpListener::bind(config.listen).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(std::sync::Arc::new(Mock), &config);
+    tokio::spawn(async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
+    });
+
+    // A small request is answered with a text frame.
+    let mut ok = ws_open(addr).await;
+    ok.write_all(&ws_text_frame(br#"{"jsonrpc":"2.0","id":1,"method":"get_network_info","params":{}}"#)).await.unwrap();
+    let mut first = [0u8; 1];
+    ok.read_exact(&mut first).await.unwrap();
+    assert_eq!(first[0], 0x81, "a small message is served");
+
+    // A JSON string of 6 MB (valid JSON, so the old code answered it with one small error frame).
+    let mut big = vec![b'"'];
+    big.extend(std::iter::repeat_n(b'a', config.max_body + 1_000_000));
+    big.push(b'"');
+    let mut bad = ws_open(addr).await;
+    let _ = bad.write_all(&ws_text_frame(&big)).await;
+    let mut first = [0u8; 1];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(10), bad.read(&mut first)).await.expect("the server did not react");
+    let answered = matches!(read, Ok(1) if first[0] == 0x81);
+    assert!(!answered, "a message above the limit must not be served");
+}
+
+/// Review 2026-12-19, H4 (c): a batch cost one rate token whatever its length, so one request of 5 MB held up to 25,000 calls (some of them a
+/// template build under the node lock). A batch is refused above `MAX_BATCH` calls.
+#[test]
+fn a_batch_is_limited_in_length() {
+    let one = json!({"jsonrpc":"2.0","id":1,"method":"get_network_info","params":{}});
+    let batch = |n: usize| Value::Array(vec![one.clone(); n]);
+    let ok = call(&batch(crate::MAX_BATCH)).unwrap();
+    assert_eq!(ok.as_array().map(Vec::len), Some(crate::MAX_BATCH), "a batch at the limit is served");
+    let refused = call(&batch(crate::MAX_BATCH + 1)).unwrap();
+    assert_eq!(refused["error"]["code"], json!(crate::codes::INVALID_REQUEST), "one call more is refused: {refused}");
 }

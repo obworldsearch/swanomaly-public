@@ -11,13 +11,12 @@ export const dynamic = "force-dynamic";
 
 type Ticket = { id: string; subject: string; status: string; messages: [string, number, string][] };
 
-export default async function SupportPage({ searchParams }: { searchParams: Promise<{ done?: string; error?: string }> }) {
-  const q = await searchParams;
+export default async function SupportPage() {
   const tickets = await get<Ticket[]>("/v1/support/tickets");
   return (
     <>
       <Title intro="Ask us anything about your studies, campaigns, reports or the API. Never put passwords, keys or unsealed model data in a ticket.">Support</Title>
-      <Notice done={q.done} error={q.error} />
+      <Notice />
       {tickets.ok ? (
         <Section title="Tickets">
           <Ledger

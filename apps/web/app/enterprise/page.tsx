@@ -36,7 +36,7 @@ export default function Enterprise() {
       <Section id="offer" eyebrow="What it offers" title="Studies, curves and private compute">
         <ul className="list-disc pl-24">
           <li>Exceedance curves and return levels with confidence intervals, for licensed tables.</li>
-          <li>Sponsored campaigns on public tables: a sponsor raises a table’s draw weight for a time.</li>
+          <li>Sponsored campaigns on public tables: a sponsor raises a table’s draw weight for a time. The weight a sponsor adds to one table is capped at 5 % of the draw, and all sponsorships together at 40 %; with the seven launch tables of equal weight, a sponsorship can raise one table from about 14 % to about 18.5 % of the draw at the most.</li>
           <li>Private compute for studies under review, inside the project’s private platform.</li>
         </ul>
         <Callout tone="note" title="Simulation-based insight. Not a real-world forecast.">

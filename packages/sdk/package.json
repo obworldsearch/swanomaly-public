@@ -7,7 +7,8 @@
   "description": "Typed client of the Swanomaly public API (§17.7, ADR 0040): types generated from crates/public-api/openapi.json, a fetch client and the WebSocket block stream.",
   "//": "TypeScript 5.9.3, the latest 5.x: openapi-typescript 7.13.0 needs the TypeScript 5 compiler API, which TypeScript 7 no longer exposes.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./ai-history": "./src/ai-history.ts"
   },
   "scripts": {
     "generate": "openapi-typescript ../../crates/public-api/openapi.json -o src/schema.ts",

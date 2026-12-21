@@ -26,7 +26,23 @@ type ThemeKey =
   | "proof-replayed"
   | "proof-pending"
   | "proof-rejected"
-  | "proof-stale";
+  | "proof-stale"
+  | "family-earth"
+  | "family-water"
+  | "family-space"
+  | "family-infra"
+  | "family-energy"
+  | "family-economy"
+  | "family-life"
+  | "family-science"
+  | "data-1"
+  | "data-2"
+  | "data-3"
+  | "seq-1"
+  | "seq-2"
+  | "seq-3"
+  | "seq-4"
+  | "seq-5";
 interface SwanomalyNativeTheme {
   tokens: { theme: Record<ThemeKey, string> };
 }

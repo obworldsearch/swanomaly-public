@@ -5,7 +5,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AppState, Pressable, ScrollView, type ScrollViewInstance, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
-import { type KeyPair, type Network, type WalletAccounts, accountKey, walletAccounts, wipeKeys } from "@swanomaly/wallet";
+import { type AccountKind, type KeyPair, type Network, type WalletAccounts, accountKey, walletAccounts, wipeKeys } from "@swanomaly/wallet";
 
 import { Activity, ActivityDetail } from "./Activity.tsx";
 import { ChainProvider } from "./chain.tsx";
@@ -22,8 +22,8 @@ import { Explore, Rigs } from "./Screens.tsx";
 import { Send } from "./Send.tsx";
 import { Settings } from "./Settings.tsx";
 import { DISPLAY, PALETTES, type ThemeName, ThemeContext, usePalette } from "./theme.ts";
-import { Banner, Body, Button, Card, Field, H1, Icon, type IconName, Skeleton } from "./ui.tsx";
-import { AddressChunks } from "./ui.tsx";
+import { AddressChunks, Banner, Body, Button, Card, Field, H1, Icon, type IconName, Skeleton } from "./ui.tsx";
+import { Backdrop, Mark } from "./wow.tsx";
 
 // The network is a build setting (EXPO_PUBLIC_SWANOMALY_NETWORK, devnet when not set); the mainnet stays closed until its API is set (launch.ts).
 const NETWORK: Network = buildNetwork(process.env.EXPO_PUBLIC_SWANOMALY_NETWORK);
@@ -38,6 +38,7 @@ export function App() {
   const [explorer, setExplorer] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [place, dispatch] = useReducer(move, START);
+  const [account, setAccount] = useState<AccountKind>("hybrid");
   const [rigs, setRigs] = useState<RigView[]>([]);
   const hub = useMemo(() => new RigHub(setRigs), []);
   const scroll = useRef<ScrollViewInstance>(null);
@@ -81,6 +82,7 @@ export function App() {
     const key = accountKey(phrase, NETWORK, 0);
     // The primary address is the hybrid one; the classical address of earlier wallets stays derivable (Settings, Advanced).
     setPhase({ kind: "open", key, accounts: walletAccounts(key, NETWORK) });
+    setAccount("hybrid");
     dispatch({ type: "tab", tab: "Home" });
   };
 
@@ -106,7 +108,7 @@ export function App() {
   } else if (phase.kind === "new") body = <Onboarding network={NETWORK} onDone={open} />;
   else if (phase.kind === "locked") body = <Unlock onOpen={open} onForget={() => void forgetPhrase(NETWORK).then(() => setPhase({ kind: "new" }))} />;
   else {
-    const ctx: Ctx = { network: NETWORK, apiBase, address: phase.accounts.hybrid.address, accounts: phase.accounts, key: phase.key, rigs, hub };
+    const ctx: Ctx = { network: NETWORK, apiBase, address: phase.accounts.hybrid.address, accounts: phase.accounts, account, setAccount, key: phase.key, rigs, hub };
     const back = () => dispatch({ type: "back" });
     const flow = place.flow;
     let view;
@@ -156,6 +158,7 @@ export function App() {
     <SafeAreaProvider>
       <ThemeContext.Provider value={palette}>
         <SafeAreaView style={{ flex: 1, backgroundColor: palette.bg }}>
+          <Backdrop />
           <StatusBar style={theme === "ink" ? "light" : "dark"} />
           <Header network={NETWORK} />
           <ScrollView ref={scroll} role="main" keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, gap: 16, maxWidth: 720, width: "100%", alignSelf: "center", paddingBottom: 32 }}>
@@ -168,15 +171,18 @@ export function App() {
   );
 }
 
-function Header({ network }: { network: string }) {
+function Header({ network }: { network: Network }) {
   const p = usePalette();
+  const test = network !== "mainnet";
   return (
     <View role="banner" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: p.hairline }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <Mark size={28} />
         <Text accessibilityRole="header" aria-level={2} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: 20, letterSpacing: -0.4 }}>swanomaly</Text>
         <Text style={{ color: p["text-secondary"], fontSize: 15 }}>Wallet</Text>
       </View>
-      <View style={{ borderWidth: 1, borderColor: p["control-border"], borderRadius: 4, paddingHorizontal: 8, paddingVertical: 3 }}>
+      <View accessible accessibilityLabel={`Network: ${network}`} style={{ flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: test ? p.warning : p["control-border"], borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }}>
+        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: test ? p.warning : p.live }} />
         <Text style={{ color: p.text, fontSize: 12, letterSpacing: 1.2, fontWeight: "600", textTransform: "uppercase" }}>{network}</Text>
       </View>
     </View>
@@ -234,7 +240,12 @@ function Unlock({ onOpen, onForget }: { onOpen: (phrase: string) => void; onForg
     <View style={{ gap: 16 }}>
       <H1 lead={isWeb ? "Your keys are encrypted on this device." : "Your keys are in this phone's secure storage."}>Unlock your wallet</H1>
       <Card>
-        {address ? <AddressChunks address={address} /> : null}
+        {address ? (
+          <View style={{ gap: 8 }}>
+            <Body muted small>Hybrid address of this wallet</Body>
+            <AddressChunks address={address} />
+          </View>
+        ) : null}
         {isWeb ? <Field label="Password" secureTextEntry value={password} onChangeText={setPassword} error={error} testID="unlock-password" /> : <Body muted>Use Face ID, Touch ID, the fingerprint sensor or your passcode.</Body>}
         {!isWeb && error ? <Banner tone="danger">{error}</Banner> : null}
         <Button label={busy ? "Unlocking…" : "Unlock"} disabled={busy} onPress={() => void go()} testID="unlock" />

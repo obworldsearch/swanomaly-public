@@ -38,6 +38,7 @@ export function Diagnostics() {
       health: L.health ? { node: L.health.node.ok ? "reachable" : "unreachable", api: L.health.api.ok ? "reachable" : "unreachable" } : null,
       miner: { running: L.miner.running, height: L.miner.height, rate: L.miner.running ? L.miner.attempts_per_second : null, shares: L.miner.shares, sharesAccepted: L.miner.shares_verified, blocks: L.miner.blocks, error: L.miner.error },
       online: L.online,
+      engine: `${L.engine.label}: ${L.engine.headline}`,
       logs: lines.slice(-REPORT_LINES),
       generated: new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC",
     });

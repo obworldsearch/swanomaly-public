@@ -11,6 +11,14 @@ publish.workspace = true
 name = "swanomaly-node"
 path = "src/main.rs"
 
+[[example]]
+name = "loadtest"
+required-features = ["devnet"]
+
+[[example]]
+name = "devnet_sponsor"
+required-features = ["devnet"]
+
 [[bin]]
 name = "spec-vectors"
 path = "src/bin/spec-vectors.rs"
@@ -40,6 +48,7 @@ table-atm-04-v1 = { path = "../../tables/atm-04/v1" }
 table-swx-01-v1 = { path = "../../tables/swx-01/v1" }
 table-swx-01-v2 = { path = "../../tables/swx-01/v2" }
 table-spa-06-v1 = { path = "../../tables/spa-06/v1" }
+table-swx-04-v1 = { path = "../../tables/swx-04/v1" }
 table-fin-01-v1 = { path = "../../tables/fin-01/v1" }
 table-fin-01-v2 = { path = "../../tables/fin-01/v2" }
 table-phy-12-v1 = { path = "../../tables/phy-12/v1" }

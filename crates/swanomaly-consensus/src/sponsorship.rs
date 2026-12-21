@@ -57,7 +57,8 @@ pub fn sponsor(amount: u64, duration_blocks: u32, snapshot: &WeightSnapshot) -> 
         return Err(ConsensusError::InvalidSponsorship);
     }
     let total_after = u128::from(snapshot.total) + u128::from(added_weight);
-    let table_after = u128::from(snapshot.table_base) + u128::from(snapshot.table_sponsored) + u128::from(added_weight);
+    // ADR 0171: the cap bounds what sponsors add to the table, not the weight it already has by its base (with seven equal tables each holds 14.3%).
+    let table_after = u128::from(snapshot.table_sponsored) + u128::from(added_weight);
     let all_after = u128::from(snapshot.all_sponsored) + u128::from(added_weight);
     let denom = u128::from(BPS_DENOMINATOR);
     if table_after * denom > total_after * u128::from(SPONSOR_CAP_TABLE_BPS) {
@@ -103,15 +104,27 @@ mod tests {
 
     #[test]
     fn caps_are_enforced() {
-        // Table cap: (100 + w) / (18,000 + w) ≤ 10% → w ≤ 1,888.
-        let ok = 1_888u64 * 720 * 40_000;
+        // Table cap (ADR 0171): w / (18,000 + w) ≤ 5% → w ≤ 947.
+        let ok = 947u64 * 720 * 40_000;
         assert!(sponsor(ok, 720, &snap(0, 0)).is_ok());
-        let too_much = 1_900u64 * 720 * 40_000;
+        let too_much = 948u64 * 720 * 40_000;
         assert_eq!(sponsor(too_much, 720, &snap(0, 0)), Err(ConsensusError::SponsorCapTable));
-        // Total cap: 9,900 already sponsored elsewhere out of 27,900. Adding 2,500 keeps this
-        // table at 8.6% but takes all sponsorships to 12,400 / 30,400 = 40.8%.
-        let s = WeightSnapshot { table_base: 100, table_sponsored: 0, all_sponsored: 9_900, total: 27_900 };
-        assert_eq!(sponsor(2_500 * 720 * 40_000, 720, &s), Err(ConsensusError::SponsorCapTotal));
-        assert!(sponsor(2_000 * 720 * 40_000, 720, &s).is_ok());
+        // Total cap: 11,000 already sponsored elsewhere out of 29,000. Adding 1,100 keeps this
+        // table at 3.7% but takes all sponsorships to 12,100 / 30,100 = 40.2%.
+        let s = WeightSnapshot { table_base: 100, table_sponsored: 0, all_sponsored: 11_000, total: 29_000 };
+        assert_eq!(sponsor(1_100 * 720 * 40_000, 720, &s), Err(ConsensusError::SponsorCapTotal));
+        assert!(sponsor(800 * 720 * 40_000, 720, &s).is_ok());
+    }
+
+    /// ADR 0171: with the seven equal launch tables a sponsorship is possible, and the cap is on what the sponsors add.
+    #[test]
+    fn seven_equal_tables_can_be_sponsored() {
+        let seven = WeightSnapshot { table_base: 100, table_sponsored: 0, all_sponsored: 0, total: 700 };
+        // w / (700 + w) <= 5% -> w <= 36.
+        assert_eq!(sponsor(36 * 720 * 40_000, 720, &seven).unwrap().added_weight, 36);
+        assert_eq!(sponsor(37 * 720 * 40_000, 720, &seven), Err(ConsensusError::SponsorCapTable));
+        // The table with 36 added is at 136 / 736 = 18.5% of the draw, the most one table can reach.
+        let after = WeightSnapshot { table_base: 100, table_sponsored: 36, all_sponsored: 36, total: 736 };
+        assert_eq!(sponsor(1_000_000_000, 720, &after), Err(ConsensusError::SponsorCapTable));
     }
 }

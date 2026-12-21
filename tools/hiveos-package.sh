@@ -15,7 +15,12 @@ STAGE="$(mktemp -d)/swanomaly"
 mkdir -p "$STAGE" "$OUT"
 cp tools/hiveos/h-*.sh tools/hiveos/h-manifest.conf tools/hiveos/README.txt "$STAGE/"
 cp "$BIN" "$STAGE/"
-sed -i "s|@VERSION@|$VERSION|g; s|@DEFAULT_NODE@|$NODE|g; s|@DEFAULT_PACKAGES@|$SOURCE|g; s|@DEFAULT_RELEASE_KEY@|$KEY|g" "$STAGE"/h-* "$STAGE/README.txt"
+# The values go into sed replacements: a "|", "&" or "\" in them would change the command, and a newline would end it (review 2026-12-19).
+for v in "$VERSION" "$NODE" "$SOURCE"; do
+  case "$v" in *$'\n'* | *$'\r'*) echo "a value has a line break: refused" >&2; exit 1 ;; esac
+done
+esc() { printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'; }
+sed -i "s|@VERSION@|$(esc "$VERSION")|g; s|@DEFAULT_NODE@|$(esc "$NODE")|g; s|@DEFAULT_PACKAGES@|$(esc "$SOURCE")|g; s|@DEFAULT_RELEASE_KEY@|$KEY|g" "$STAGE"/h-* "$STAGE/README.txt"
 chmod +x "$STAGE"/h-*.sh "$STAGE/swanomaly-miner"
 tar -C "$(dirname "$STAGE")" -czf "$OUT/swanomaly-miner-$VERSION-hiveos.tar.gz" swanomaly
 (cd "$OUT" && sha256sum "swanomaly-miner-$VERSION-hiveos.tar.gz" | tee "swanomaly-miner-$VERSION-hiveos.tar.gz.sha256")

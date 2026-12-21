@@ -31,9 +31,15 @@ DT_CLAMP_MAX = 720
 SHARE_HASH_OFFSET = 2 * BIT_UNIT
 # ADR 0139 (OPEN-2): every node replays each paid share, so the cap is the worst-case replay work of a block.
 MAX_PAID_SHARES = 128
+# ADR 0168: a paid share gets at most pool / SHARE_POOL_SLOTS; the unpaid part is carried into the next round pool.
+SHARE_POOL_SLOTS = 64
 BEACON_DEPTH = 6
 MTP_WINDOW = 11
-MAX_FUTURE_DRIFT = 900
+# ADR 0151: 300 s (it was 900 s).
+MAX_FUTURE_DRIFT = 300
+# ADR 0151, ADR 0165: the stall relief of the global ASERT. Grace and step in seconds; the scale is the network's.
+STALL_RELIEF_GRACE = 600
+STALL_RELIEF_STEP = 60
 
 MAX_SUPPLY = 20_000_000 * CYGNETS_PER_SWNM
 # ADR 0087 (tokenomics brief of 2026-11-26): testnet program, maturity, founder vesting.
@@ -74,7 +80,7 @@ SPONSOR_DURATION_MIN = 720
 SPONSOR_DURATION_MAX = 262_800
 SPONSOR_P0 = 40_000
 SPONSOR_PRICE_SLOPE = 10
-SPONSOR_CAP_TABLE_BPS = 1_000
+SPONSOR_CAP_TABLE_BPS = 500  # ADR 0171: sponsored weight of one table, 5% of total after
 SPONSOR_CAP_TOTAL_BPS = 4_000
 SPONSOR_BURN_BPS = 5_000
 REGISTRY_ACTIVATION_DELAY = 2_160

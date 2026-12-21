@@ -16,7 +16,8 @@ use crate::error::PrimitivesError;
 use crate::hash::tagged_hash;
 use crate::params::{
     ADDRESS_LEN, ADDRESS_PAYLOAD_LEN, ADDRESS_VERSION, ADDRESS_VERSION_HYBRID, ASERT_HALF_LIFE,
-    MAINNET_ASERT_HALF_LIFE, MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT, STALL_RELIEF_ACTIVATION_HEIGHT,
+    MAINNET_ASERT_HALF_LIFE, MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT, MAINNET_STALL_RELIEF_SCALE,
+    STALL_RELIEF_ACTIVATION_HEIGHT,
 };
 use crate::tags;
 use crate::transaction::AuthKey;
@@ -76,6 +77,16 @@ impl Network {
         match self {
             Network::Mainnet => MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT,
             Network::Testnet | Network::Devnet => STALL_RELIEF_ACTIVATION_HEIGHT,
+        }
+    }
+
+    /// Consensus (ADR 0165). The factor applied to the waiting time counted by the stall relief: 4 on the mainnet (one bit of relief per 300 s of waiting
+    /// after the grace), 1 on the testnet and the devnet.
+    #[must_use]
+    pub const fn stall_relief_scale(self) -> u64 {
+        match self {
+            Network::Mainnet => MAINNET_STALL_RELIEF_SCALE,
+            Network::Testnet | Network::Devnet => 1,
         }
     }
 
@@ -167,7 +178,10 @@ impl Address {
         bech32::encode_lower::<Bech32m>(hrp, &self.0).map_err(|_| PrimitivesError::InvalidBech32)
     }
 
-    /// Parses a Bech32m address and checks that it belongs to `network`.
+    /// Parses a Bech32m address and checks that it belongs to `network`. Only the canonical spelling is accepted: lower case, with the two
+    /// padding bits of the last symbol at zero, so that one address has exactly one string (review 2026-12-19, L-3). Without it the 21
+    /// bytes fill 34 symbols with two spare bits, and every value of those bits is a valid Bech32m string of the same address (four
+    /// strings, eight with the upper-case spelling): a tool that keys on the text could be bypassed or confused.
     pub fn decode(s: &str, network: Network) -> Result<Address, PrimitivesError> {
         let parsed = CheckedHrpstring::new::<Bech32m>(s).map_err(|_| PrimitivesError::InvalidBech32)?;
         if parsed.hrp().to_lowercase() != network.hrp() {
@@ -179,7 +193,11 @@ impl Address {
         if array[0] != ADDRESS_VERSION && array[0] != ADDRESS_VERSION_HYBRID {
             return Err(PrimitivesError::InvalidAddressPayload);
         }
-        Ok(Address(array))
+        let address = Address(array);
+        if address.encode(network)? != s {
+            return Err(PrimitivesError::InvalidBech32);
+        }
+        Ok(address)
     }
 
     /// Raw bytes.
@@ -258,6 +276,39 @@ mod tests {
         let hrp = Hrp::parse("swnm").unwrap();
         let legacy = bech32::encode_lower::<bech32::Bech32>(hrp, &addr.0).unwrap();
         assert!(Address::decode(&legacy, Network::Mainnet).is_err());
+    }
+
+    /// Review 2026-12-19, L-3: the 21 bytes are 34 symbols with two padding bits; only the zero padding is an address.
+    #[test]
+    fn non_zero_padding_bits_are_rejected() {
+        use bech32::primitives::iter::{ByteIterExt, Fe32IterExt};
+        use bech32::{Bech32m, Fe32};
+        let addr = Address::from_ed25519_public_key(&[7u8; 32]);
+        let canonical = addr.encode(Network::Mainnet).unwrap();
+        let hrp = Hrp::parse("swnm").unwrap();
+        let symbols: alloc::vec::Vec<Fe32> = addr.0.iter().copied().bytes_to_fes().collect();
+        let last = symbols.len() - 1;
+        for padding in 0u8..4 {
+            let mut v = symbols.clone();
+            v[last] = Fe32::try_from(v[last].to_u8() | padding).unwrap();
+            let text: alloc::string::String = v.into_iter().with_checksum::<Bech32m>(&hrp).chars().collect();
+            // A valid Bech32m string either way; only the zero padding is the canonical one.
+            assert!(CheckedHrpstring::new::<Bech32m>(&text).is_ok(), "pad {padding}");
+            assert_eq!(Address::decode(&text, Network::Mainnet).is_ok(), text == canonical, "pad {padding}: {text}");
+        }
+    }
+
+    #[test]
+    fn upper_and_mixed_case_spellings_are_rejected() {
+        let addr = Address::from_auth_key(&hybrid_key(7, 9));
+        for net in Network::ALL {
+            let s = addr.encode(net).unwrap();
+            assert!(Address::decode(&s.to_uppercase(), net).is_err(), "upper case");
+            let mut mixed = s.clone();
+            mixed.replace_range(..1, &s[..1].to_uppercase());
+            assert!(Address::decode(&mixed, net).is_err(), "mixed case");
+            assert_eq!(Address::decode(&s, net).unwrap(), addr);
+        }
     }
 
     #[test]
@@ -356,7 +407,7 @@ mod tests {
             let addr = Address::from_ed25519_public_key(&key);
             let s = addr.encode(Network::Devnet).unwrap();
             prop_assert_eq!(Address::decode(&s, Network::Devnet).unwrap(), addr);
-            prop_assert_eq!(Address::decode(&s.to_uppercase(), Network::Devnet).unwrap(), addr);
+            prop_assert!(Address::decode(&s.to_uppercase(), Network::Devnet).is_err());
         }
     }
 }

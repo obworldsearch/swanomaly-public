@@ -41,6 +41,14 @@ enum Cmd {
         /// Append notifications as JSON lines to this file (until APNs and FCM are wired).
         #[arg(long)]
         push_log: Option<std::path::PathBuf>,
+        /// Reverse proxies (address or network, repeatable or comma-separated) whose `X-Forwarded-For` is believed, so the connection
+        /// limits count the client and not the proxy. Empty (the default): the socket peer is the client and the header is ignored.
+        #[arg(long = "trusted-proxy", value_delimiter = ',')]
+        trusted_proxies: Vec<String>,
+        /// The name clients reach this relay by, `host` or `host:port` as in their `wss://` URL (for example `relay.swanomaly.example`). Devices
+        /// sign it into their authentication, so a relay cannot reuse the challenge of another relay.
+        #[arg(long)]
+        public_host: String,
     },
     /// Pair a simulated rig and phone through a running relay, exchange statistics and a command,
     /// rotate the phone's key, and register a watch for `--watch` (devnet check).
@@ -70,7 +78,9 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
     match Cli::parse().cmd {
-        Cmd::Serve { listen, valkey, api, push_log } => serve(listen, valkey, api, push_log).await,
+        Cmd::Serve { listen, valkey, api, push_log, trusted_proxies, public_host } => {
+            serve(listen, valkey, api, push_log, &trusted_proxies, &public_host).await
+        }
         Cmd::PairCheck { relay, watch } => pair_check(&relay, watch).await,
         Cmd::RigSim { relay, advertise } => {
             let advertise = advertise.unwrap_or_else(|| relay.clone());
@@ -84,12 +94,18 @@ async fn serve(
     valkey: Option<String>,
     api: Option<String>,
     push_log: Option<std::path::PathBuf>,
+    trusted_proxies: &[String],
+    public_host: &str,
 ) -> anyhow::Result<()> {
     let store = match &valkey {
         Some(url) => Store::valkey(url).await?,
         None => Store::memory(),
     };
-    let relay = Arc::new(Relay::new(store));
+    let mut relay = Relay::new(store);
+    relay.proxies = swanomaly_rpc::proxy::TrustedProxies::parse(trusted_proxies)?;
+    relay.public_host = swanomaly_device_relay::relay_id(&format!("wss://{public_host}"))
+        .ok_or_else(|| anyhow::anyhow!("--public-host must be a host or host:port, as in the relay's wss:// URL"))?;
+    let relay = Arc::new(relay);
     if let Some(api) = api {
         let out: Box<dyn std::io::Write + Send> = match push_log {
             Some(p) => Box::new(std::fs::OpenOptions::new().create(true).append(true).open(p)?),
@@ -130,7 +146,7 @@ async fn handshake(phone: &mut Side, rig: &mut Side) -> anyhow::Result<(Session,
     let (resp, reply) = Responder::answer(rig.client.mailbox, &rig.noise, &hello, &rig.peer.psk)?;
     rig.client.send(&hello.from, &reply).await?;
     let reply = Envelope::decode(&phone.client.recv_message(WAIT).await?)?;
-    let (phone_session, finish) = init.finish(&reply, &mut phone.peer)?;
+    let (phone_session, finish) = init.finish(&reply, &phone.peer)?;
     phone.client.send(&phone.peer.mailbox, &finish).await?;
     let finish = Envelope::decode(&rig.client.recv_message(WAIT).await?)?;
     let rig_session = resp.complete(&finish, &mut rig.peer)?;
@@ -174,6 +190,8 @@ async fn pair_check(relay: &str, watch: Option<String>) -> anyhow::Result<()> {
     };
     let got = exchange(&mut rig, &mut rs, &mut phone, &mut ps, &stats).await?;
     anyhow::ensure!(got == stats, "stats changed in transit");
+    phone.peer.admit_confirmed(&mut ps)?;
+    anyhow::ensure!(phone.peer.pinned == Some(rig.noise.public), "the rig's key was not pinned after its first message");
     println!("rig -> phone: {}", serde_json::to_string(&got)?);
     let cmd = RigMessage::Command { id: 1, action: Action::Stop };
     let got = exchange(&mut phone, &mut ps, &mut rig, &mut rs, &cmd).await?;

@@ -116,7 +116,7 @@ export function SettingsScreen({ state, onState }: Props) {
       </Card>
       {state.wallet.exists ? <Recovery state={state} onState={onState} /> : null}
       {error ? <ErrorNote error={error} /> : null}
-      <p className="dk-muted">Start at login, idle and scheduled mining and notifications come in later versions.</p>
+      <p className="dk-muted">Starting at login and scheduled mining are not part of this version.</p>
     </Page>
   );
 }

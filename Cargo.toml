@@ -17,6 +17,7 @@ members = [
     "tables/atm-11/v1",
     "tables/atm-03/v1",
     "tables/atm-03/v2",
+    "tables/swx-04/v1",
     "tables/swx-01/v1",
     "tables/swx-01/v2",
     "tables/fin-01/v1",
@@ -34,6 +35,7 @@ members = [
     "tables/fin-01/v2/engine",
     "tables/swx-01/v1/engine",
     "tables/swx-01/v2/engine",
+    "tables/swx-04/v1/engine",
     "tables/spa-06/v1/engine",
     "tables/atm-04/v1/engine",
     "tables/atm-03/v1/engine",
@@ -82,7 +84,7 @@ bech32 = { version = "=0.12.0", default-features = false, features = ["alloc"] }
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 libcrux-ml-dsa = { version = "=0.0.12", default-features = false }
 # A second, independent ML-DSA implementation, used only by a test of swanomaly-crypto (ADR 0134).
-fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
+fips204 = { version = "=0.5.1", default-features = false, features = ["ml-dsa-65"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false }
 sha2 = { version = "=0.11.1", default-features = false }
 rand_chacha = { version = "=0.10.0", default-features = false }
@@ -148,19 +150,10 @@ overflow-checks = true
 [profile.dev.package.table-atm-11-v1]
 opt-level = 3
 
-[profile.dev.package.table-cli-04-v1]
-opt-level = 3
 
-[profile.dev.package.table-phy-06-v1]
-opt-level = 3
 
-[profile.dev.package.table-phy-07-v1]
 
-[profile.dev.package.table-phy-02-v1]
-opt-level = 3
 
-[profile.dev.package.table-cli-05-v1]
-opt-level = 3
 
 [profile.dev.package.table-atm-03-v1]
 opt-level = 3
@@ -168,21 +161,11 @@ opt-level = 3
 [profile.dev.package.table-atm-03-v2]
 opt-level = 3
 
-[profile.dev.package.table-swx-03-v1]
-opt-level = 3
-
-[profile.dev.package.table-mth-01-v1]
-opt-level = 3
 
 
-[profile.dev.package.table-mth-04-v1]
-opt-level = 3
 
-[profile.dev.package.table-mth-05-v1]
-opt-level = 3
 
-[profile.dev.package.table-mth-08-v1]
-opt-level = 3
+
 
 [profile.dev.package.swanomaly-fixmath]
 opt-level = 3
@@ -190,8 +173,6 @@ opt-level = 3
 [profile.dev.package.swanomaly-prng]
 opt-level = 3
 
-[profile.dev.package.table-ind-02-v1]
-opt-level = 3
 
 [profile.dev.package.table-swx-04-v1]
 opt-level = 3
@@ -222,83 +203,33 @@ opt-level = 3
 [profile.dev.package.table-atm-04-v1]
 opt-level = 3
 
-[profile.dev.package.table-atm-06-v1]
-opt-level = 3
 
-[profile.dev.package.table-spa-05-v1]
-opt-level = 3
 
-[profile.dev.package.table-tel-01-v1]
-opt-level = 3
 
-[profile.dev.package.table-fin-04-v1]
-opt-level = 3
 
-[profile.dev.package.table-inf-08-v1]
-opt-level = 3
 
-[profile.dev.package.table-tel-06-v1]
-opt-level = 3
 
-[profile.dev.package.table-mat-03-v1]
-opt-level = 3
 
-[profile.dev.package.table-mat-09-v1]
-opt-level = 3
 
-[profile.dev.package.table-alf-03-v1]
-opt-level = 3
 
-[profile.dev.package.table-tel-04-v1]
-opt-level = 3
 
-[profile.dev.package.table-ais-06-v1]
-opt-level = 3
 
-[profile.dev.package.table-ais-03-v1]
-opt-level = 3
 
-[profile.dev.package.table-geo-10-v1]
-opt-level = 3
 
-[profile.dev.package.table-ind-01-v1]
-opt-level = 3
 
-[profile.dev.package.table-agr-03-v1]
-opt-level = 3
 
-[profile.dev.package.table-trn-06-v1]
-opt-level = 3
 
-[profile.dev.package.table-mth-07-v1]
-opt-level = 3
 
-[profile.dev.package.table-mth-10-v1]
-opt-level = 3
 
-[profile.dev.package.table-mth-06-v1]
-opt-level = 3
 
-[profile.dev.package.table-ins-01-v1]
-opt-level = 3
 
-[profile.dev.package.table-ins-02-v1]
-opt-level = 3
 
-[profile.dev.package.table-ais-04-v1]
-opt-level = 3
 
-[profile.dev.package.table-ind-03-v1]
-opt-level = 3
 
-[profile.dev.package.table-ind-06-v1]
-opt-level = 3
 
 [profile.dev.package.table-spa-06-v1]
 opt-level = 3
 
-[profile.dev.package.table-ais-01-v1]
-opt-level = 3
 
 [profile.dev.package.swanomaly-engines]
 opt-level = 3

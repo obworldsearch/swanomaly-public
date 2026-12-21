@@ -45,3 +45,6 @@ mod tests;
 
 #[cfg(test)]
 mod tests_e2e;
+
+#[cfg(test)]
+mod tests_fork_proof;

@@ -5,6 +5,7 @@
 pub mod chain;
 pub mod devices;
 pub mod link;
+pub mod update_guard;
 pub mod vault;
 pub mod wallet;
 
@@ -993,6 +994,17 @@ impl App {
         .await
     }
 
+    /// The AI models the blocks train (the API's `/v1/ai`) and, when the API has it, the history of their closed windows. The screens show
+    /// the measurement as served and never compute one.
+    async fn ai(&self) -> Result<Value, String> {
+        let api = Api::new(&self.config().api);
+        blocking(move || {
+            let ai = api.ai().map_err(err)?;
+            Ok(json!({ "ai": ai, "history": api.ai_history() }))
+        })
+        .await
+    }
+
     fn export(&self, f: &ExportFile) -> Result<Value, String> {
         use base64::Engine as _;
         let name = export_name(&f.name)?;
@@ -1104,6 +1116,7 @@ impl App {
                 Ok(self.devices())
             }
             "earnings" => self.earnings().await,
+            "ai" => self.ai().await,
             "export_save" => self.export(&arg(args)?),
             "update_check" | "update_install" => Err("updates are checked by the installed app".into()),
             "logs" => Ok(json!({ "lines": self.logs.lines() })),

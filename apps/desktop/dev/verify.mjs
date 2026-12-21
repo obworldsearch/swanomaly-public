@@ -1,5 +1,6 @@
 // Screenshots and checks of every desktop screen in Chromium, against the mock bridge: axe on each screen, horizontal overflow,
-// a keyboard walk, and reduced motion. Run inside the dev image by apps/desktop/dev/run.sh. Screenshots go to .shots/desktop/.
+// a keyboard walk, and reduced motion. Run inside the dev image by apps/desktop/dev/run.sh. Screenshots go to .work/shots/desktop/<area>/
+// (git-ignored): look at them, the figures in them are the mock bridge's demo numbers, not measurements.
 import { mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -12,8 +13,9 @@ const { chromium } = req("playwright-core");
 const AXE = readFileSync(req.resolve("axe-core/axe.min.js"), "utf8");
 const BASE = "http://127.0.0.1:5173";
 const MOCK = "http://127.0.0.1:5174/__mock/";
-const OUT = join(ROOT, ".shots", "desktop");
-mkdirSync(OUT, { recursive: true });
+const OUT_ROOT = join(ROOT, ".work", "shots", "desktop");
+const AREAS = [[/^onb|^boot/, "onboarding"], [/^dash|^reduced|^keyboard/, "dashboard"], [/^ai/, "ai"], [/^devices|^engine/, "devices"], [/^block/, "celebration"], [/^wallet/, "wallet"]];
+const outFor = (file) => { const base = file.replace(/^[0-9]+x[0-9]+-(ink|paper)-/, ""); const area = AREAS.find(([re]) => re.test(base))?.[1] ?? "screens"; const dir = join(OUT_ROOT, area); mkdirSync(dir, { recursive: true }); return join(dir, file); };
 const only = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VIEWS = process.argv.includes("--small") ? [[1024, 720]] : [[1280, 800], [1024, 720]];
 const THEMES = process.argv.includes("--ink") ? ["ink"] : ["ink", "paper"];
@@ -50,7 +52,7 @@ async function check(page, label) {
 
 async function shot(page, label, name, { settle = 350, full = false } = {}) {
   await page.waitForTimeout(settle);
-  await page.screenshot({ path: join(OUT, `${label}-${name}.png`), animations: "disabled", fullPage: full });
+  await page.screenshot({ path: outFor(`${label}-${name}.png`), animations: "disabled", fullPage: full });
   shotsTaken++;
   await check(page, `${label} ${name}`);
 }
@@ -104,7 +106,7 @@ await run("onboarding", async ({ ctx, label, theme, errors }) => {
   await page.getByRole("button", { name: "Continue" }).click();
   await shot(page, label, "onb-4-mode-solo");
   await page.getByRole("radio", { name: /^Pool/ }).click();
-  await page.getByLabel("Pool address").fill("dswnm1qrtxmdy6kquvpzhssh0alzatcq4yynvweyeqldjn");
+  await page.getByLabel("Pool address").fill("swnm1qrtxmdy6kquvpzhssh0alzatcq4yynvweyeqldjn");
   await page.getByLabel("Pool endpoint").fill("http://127.0.0.1:28556");
   await shot(page, label, "onb-4b-mode-pool");
   await page.getByRole("button", { name: "Continue" }).click();
@@ -148,7 +150,9 @@ const dash = (scenario, name, extra) => run(`dashboard-${name}`, async ({ ctx, l
   const page = await openPage(ctx, scenario, theme, errors);
   await page.getByRole("heading", { name: "Dashboard" }).waitFor();
   if (extra) await extra(page);
-  await shot(page, label, `dash-${name}`, { settle: scenario === "running" || scenario === "pool" ? 9000 : 1500 });
+  const scrollShot = async () => { await page.evaluate(() => { const m = document.querySelector("main#main"); m.scrollTo({ top: m.clientHeight * 0.9 }); }); await shot(page, label, `dash-${name}-p2`, { settle: 600 }); };
+  await shot(page, label, `dash-${name}`, { settle: ["running", "pool", "no-gpu-engine", "gpu-engine", "card-only"].includes(scenario) ? 7000 : 2500 });
+  await scrollShot();
 });
 await dash("running", "running");
 await dash("stopped", "stopped");
@@ -159,6 +163,12 @@ await dash("no-gpu", "no-gpu");
 await dash("no-payout", "no-payout");
 await dash("empty", "empty");
 await dash("pool", "pool");
+await dash("no-gpu-engine", "no-gpu-engine");
+await dash("gpu-engine", "gpu-engine");
+await dash("card-only", "card-only");
+await dash("ai-waiting", "ai-waiting");
+await dash("ai-down", "ai-down");
+await dash("testnet", "testnet");
 await run("dashboard-offline", async ({ ctx, label, theme, errors }) => {
   const page = await openPage(ctx, "running", theme, errors);
   await page.getByRole("heading", { name: "Dashboard" }).waitFor();
@@ -186,7 +196,7 @@ await run("block-found", async ({ ctx, label, theme, errors }) => {
   await page.waitForTimeout(1100);
   const fx = await page.evaluate(() => { const sw = document.querySelector(".dk-celebrate__sweep"); const cs = getComputedStyle(sw); const r = sw.getBoundingClientRect(); return { display: cs.display, anim: cs.animationName, left: Math.round(r.left), width: Math.round(r.width) }; });
   if (fx.display !== "block" || fx.anim !== "dk-sweep") fail(`block found: the light sweep is not running: ${JSON.stringify(fx)}`); else ok(`block found: light sweep running ${JSON.stringify(fx)}`);
-  await page.screenshot({ path: join(OUT, `${label}-block-found-sweep.png`) });
+  await page.screenshot({ path: outFor(`${label}-block-found-sweep.png`) });
   shotsTaken++;
   await shot(page, label, "block-found", { settle: 2200 });
   const focused = await page.evaluate(() => document.activeElement?.textContent);
@@ -196,15 +206,29 @@ await run("block-found", async ({ ctx, label, theme, errors }) => {
 });
 
 // ---- Other screens ----------------------------------------------------------------------------------------------------------------------
-const screen = (name, label2, scenario = "running", extra, settle = 1500, heading = label2.split(" ")[0]) => run(`screen-${name}`, async ({ ctx, label, theme, errors }) => {
+const screen = (name, label2, scenario = "running", extra, settle = 1500, heading = label2.split(" ")[0], pages = 1) => run(`screen-${name}`, async ({ ctx, label, theme, errors }) => {
   const page = await openPage(ctx, scenario, theme, errors);
   await page.getByRole("heading", { name: "Dashboard" }).waitFor();
   await nav(page, label2);
   await page.getByRole("heading", { level: 1, name: new RegExp(heading) }).waitFor();
   if (extra) await extra(page);
   await shot(page, label, name, { settle, full: false });
+  for (let i = 1; i < pages; i++) {
+    await page.evaluate((k) => { const m = document.querySelector("main#main"); m.scrollTo({ top: k * m.clientHeight * 0.88 }); }, i);
+    await shot(page, label, `${name}-p${i + 1}`, { settle: 600 });
+  }
 });
+await screen("ai", "AI trained by you", "running", undefined, 2500, "AI trained", 3);
+await screen("ai-fin-negative", "AI trained by you", "running", async (page) => { await page.getByRole("button", { name: /FIN-01/ }).click(); }, 2000, "AI trained", 1);
+await screen("ai-sw4-reserve", "AI trained by you", "running", async (page) => { await page.getByRole("button", { name: /SWX-04/ }).click(); await page.getByTestId("ai-model").scrollIntoViewIfNeeded(); }, 2000, "AI trained", 2);
+await screen("ai-waiting", "AI trained by you", "ai-waiting", undefined, 2000, "AI trained", 2);
+await screen("ai-before", "AI trained by you", "ai-before", undefined, 2000, "AI trained");
+await screen("ai-one-window", "AI trained by you", "ai-one-window", undefined, 2000, "AI trained");
+await screen("ai-down", "AI trained by you", "ai-down", undefined, 2000, "AI trained");
+await screen("ai-testnet", "AI trained by you", "testnet", undefined, 2000, "AI trained", 2);
 await screen("devices", "Devices");
+await screen("devices-no-gpu-engine", "Devices", "no-gpu-engine", undefined, 6000);
+await screen("devices-card-only", "Devices", "card-only", undefined, 6000);
 await screen("devices-no-gpu", "Devices", "no-gpu");
 await screen("earnings", "Earnings");
 await screen("earnings-empty", "Earnings", "empty");
@@ -233,7 +257,7 @@ await run("wallet-send", async ({ ctx, label, theme, errors }) => {
   await page.getByRole("button", { name: "Unlock" }).click();
   await page.getByLabel("Recipient address").waitFor();
   await shot(page, label, "wallet-send-1-details");
-  await page.getByLabel("Recipient address").fill("dswnm1qrtxmdy6kquvpzhssh0alzatcq4yynvweyeqldjn");
+  await page.getByLabel("Recipient address").fill("swnm1qrtxmdy6kquvpzhssh0alzatcq4yynvweyeqldjn");
   await page.getByLabel(/Amount/).fill("1.5");
   await page.getByLabel(/Memo/).fill("thanks");
   await page.getByRole("button", { name: "Review payment" }).click();
@@ -244,7 +268,7 @@ await run("wallet-send", async ({ ctx, label, theme, errors }) => {
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.waitForTimeout(500);
-  await page.screenshot({ path: join(OUT, `${label}-wallet-send-2b-holding.png`) }); shotsTaken++;
+  await page.screenshot({ path: outFor(`${label}-wallet-send-2b-holding.png`) }); shotsTaken++;
   await page.waitForTimeout(1000);
   await page.mouse.up();
   await page.getByText("Sealed and sent").waitFor();
@@ -273,7 +297,7 @@ if (!only.length || only.includes("keyboard")) {
   const small = seen.filter((s) => (s.w < 24 || s.h < 24) && !/skip/i.test(s.name)); const noFocus = seen.filter((s) => !s.outline && !s.shadow);
   if (small.length) fail(`keyboard: targets under 24 px: ${JSON.stringify(small)}`); else ok(`keyboard: ${seen.length} stops, all targets >= 24 px`);
   if (noFocus.length) fail(`keyboard: no visible focus on ${JSON.stringify(noFocus.map((s) => s.name))}`); else ok("keyboard: visible focus indicator on every stop");
-  await page.screenshot({ path: join(OUT, "keyboard-focus.png") }); shotsTaken++;
+  await page.screenshot({ path: outFor("keyboard-focus.png") }); shotsTaken++;
   // Navigation by keyboard: focus lands on the page title.
   await page.locator('nav[aria-label="Main"]').getByRole("button", { name: "Devices" }).focus();
   await page.keyboard.press("Enter");
@@ -288,13 +312,13 @@ if (!only.length || only.includes("reduced")) {
   const page = await openPage(ctx, "running", "ink", errors);
   await page.getByRole("heading", { name: "Dashboard" }).waitFor();
   await page.waitForTimeout(4000);
-  await page.screenshot({ path: join(OUT, "reduced-motion-dashboard.png") }); shotsTaken++;
+  await page.screenshot({ path: outFor("reduced-motion-dashboard.png") }); shotsTaken++;
   await control("block");
   await page.getByRole("dialog").waitFor();
   const st = await page.evaluate(() => { const sw = document.querySelector(".dk-celebrate__sweep"); const card = document.querySelector(".dk-celebrate__card"); return { sweep: sw ? getComputedStyle(sw).display : "absent", dataSweep: document.querySelector(".dk-celebrate")?.hasAttribute("data-sweep"), cardAnim: getComputedStyle(card).animationName }; });
   if (st.sweep !== "none" && st.sweep !== "absent") fail(`reduced motion: sweep is ${st.sweep}`); else ok("reduced motion: no light sweep, no rise animation on the celebration");
   if (st.cardAnim !== "none") fail(`reduced motion: card animation ${st.cardAnim}`);
-  await page.screenshot({ path: join(OUT, "reduced-motion-block-found.png") }); shotsTaken++;
+  await page.screenshot({ path: outFor("reduced-motion-block-found.png") }); shotsTaken++;
   await check(page, "reduced-motion block found");
   await ctx.close();
 }

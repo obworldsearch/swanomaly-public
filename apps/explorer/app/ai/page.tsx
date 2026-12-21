@@ -1,19 +1,30 @@
-// AI (ADR 0142): every block trains the model of its table and every node recomputes it. Every 720 blocks each model is scored on
-// simulation runs it never trained on, against a constant baseline guess. A measurement only: it changes nothing that is accepted or paid.
+// The AIs trained by the miners (ADR 0142): every block trains the model of its table and every node recomputes it. Every 720 blocks each
+// model is graded on runs it never trained on, against a constant guess. A measurement only: it changes nothing that is accepted or paid.
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { EmptyState, ErrorState, StatTile } from "@swanomaly/ui/components";
+import { EmptyState } from "@swanomaly/ui/components";
+import { fetchAiHistory } from "@swanomaly/sdk/ai-history";
 import type { AiModel } from "@swanomaly/sdk";
 
+import { AiCards } from "@/components/ai-cards";
+import { AiHero } from "@/components/ai-hero";
+import { AiHow, AiRealData, AiReserves, exampleOf } from "@/components/ai-explain";
+import { AiLiveProvider } from "@/components/ai-live";
+import { AiCompare, AiFeed, AiTimeline } from "@/components/ai-sections";
 import { Crumbs } from "@/components/Crumbs";
 import { DataTable, type Col } from "@/components/DataTable";
-import { api } from "@/lib/api";
 import { famClass } from "@/lib/activity";
-import { brierText, hasScore, skillText } from "@/lib/ai";
+import { api, publicApiBase } from "@/lib/api";
+import { brierText, networkKind, skillText } from "@/lib/ai";
 import { figure } from "@/lib/format";
 
-export const metadata: Metadata = { title: "AI" };
+import "@/components/ai.css";
+
+export const metadata: Metadata = {
+  title: "AI trained by the miners",
+  description: "Every block trains the model of its table; every 720 blocks each model is graded on runs it never trained on.",
+};
 export const dynamic = "force-dynamic";
 
 const COLUMNS: Col<AiModel>[] = [
@@ -29,66 +40,69 @@ const COLUMNS: Col<AiModel>[] = [
   { id: "steps", header: "Training steps", numeric: true, cell: (m) => figure(m.version) },
   { id: "frozen", header: "Last closed window", numeric: true, cell: (m) => skillText(m.last_frozen) },
   { id: "model", header: "Model error", numeric: true, cell: (m) => brierText(m.last_frozen?.brier) },
-  { id: "base", header: "Baseline error", numeric: true, cell: (m) => brierText(m.last_frozen?.baseline_brier) },
-  { id: "open", header: "Current window", numeric: true, cell: (m) => skillText(m.open_window) },
-  { id: "runs", header: "Runs scored (current)", numeric: true, cell: (m) => figure(m.open_window?.scored_runs ?? 0) },
+  { id: "base", header: "Constant guess error", numeric: true, cell: (m) => brierText(m.last_frozen?.baseline_brier) },
+  { id: "open", header: "Open window", numeric: true, cell: (m) => skillText(m.open_window) },
+  { id: "runs", header: "Runs graded (open)", numeric: true, cell: (m) => (m.open_window ? figure(m.open_window.scored_runs) : "None yet") },
 ];
 
 export default async function AiPage() {
-  const ai = await api().ai().catch(() => null);
-  const scored = ai ? ai.models.filter(hasScore).length : 0;
-  // The window that holds block `first_scored_height` closes on the last block of its 720.
-  const firstClose = ai ? (Math.floor(ai.first_scored_height / ai.window_blocks) + 1) * ai.window_blocks - 1 : 0;
+  const client = api();
+  const base = publicApiBase();
+  const [ai, tables, chainId, history] = await Promise.all([
+    client.ai().catch(() => null),
+    client.tables().catch(() => []),
+    client
+      .network()
+      .then((n) => n.node?.chain_id ?? null)
+      .catch(() => null),
+    fetchAiHistory(process.env.SWANOMALY_API ?? base),
+  ]);
+  const net = networkKind(chainId === null ? null : { node: { chain_id: chainId } });
+  const sorted = ai ? [...ai.models].sort((a, b) => a.code.localeCompare(b.code, "en", { numeric: true })) : [];
   return (
-    <div className="ex-main ex-stack">
-      <div>
-        <Crumbs items={[{ label: "Overview", href: "/" }, { label: "AI" }]} />
-        <header className="ex-pagehead">
-          <div>
-            <h1 className="t-headline">AI</h1>
-            <p className="t-lead">
-              Every block trains the AI model of the table it was won on, and every node recomputes that training. The models are scored on runs
-              they never trained on, in windows of {ai ? figure(ai.window_blocks) : "720"} blocks.
-            </p>
-          </div>
-        </header>
-      </div>
-      {ai === null ? (
-        <ErrorState title="The AI figures did not load" headingLevel={2}>
-          The explorer could not reach the public API. Nothing is shown rather than a guess. Reload the page to try again.
-        </ErrorState>
-      ) : (
-        <>
-          <section className="ex-figures ex-figures--page" aria-label="AI at a glance">
-            <StatTile size="lg" label="Tables with a model" value={figure(ai.models.length)} />
-            <StatTile size="lg" label="Training steps in total" value={figure(ai.models.reduce((n, m) => n + m.version, 0))} />
-            <StatTile size="lg" label="Models scored so far" value={figure(scored)} />
-            <StatTile size="lg" label="Chain height" value={figure(ai.height)} />
-          </section>
-          <section aria-labelledby="how-h" className="ex-stack-sm">
-            <h2 id="how-h" className="t-h2">
-              How to read the score
-            </h2>
-            <p className="t-body">
-              The model error is the mean squared error of the model&apos;s predictions on the held-out runs; the baseline error is the same
-              measure for a constant guess. A lower model error than baseline error (a positive percentage) means the model learned something
-              the constant guess does not know. The score is a measurement: it never changes which blocks are accepted or what is paid, and
-              it confirms nothing.
-            </p>
-            {scored === 0 ? (
-              <p className="t-body">
-                No window is scored yet: scoring starts at block {figure(ai.first_scored_height)}, and the first scored window closes at block{" "}
-                {figure(firstClose)}.
-              </p>
-            ) : null}
-          </section>
-          {ai.models.length === 0 ? (
-            <EmptyState title="No model yet">This chain has no AI model.</EmptyState>
+    <div className="ex-main ai-main">
+      <Crumbs items={[{ label: "Overview", href: "/" }, { label: "AI" }]} />
+      <AiLiveProvider apiBase={base} ai={ai} history={history} tables={tables} netChainId={chainId}>
+        <AiHero />
+        {ai ? (
+          ai.models.length === 0 ? (
+            <EmptyState title="No model yet" headingLevel={2}>
+              This chain has no AI model, so its blocks train nothing.
+            </EmptyState>
           ) : (
-            <DataTable caption="AI models by table" hideCaption={false} columns={COLUMNS} rows={ai.models} getKey={(m) => String(m.table_id)} density="compact" />
-          )}
-        </>
-      )}
+            <>
+              <section className="ai-section" aria-labelledby="ai-models-h">
+                <div className="ai-section__head">
+                  <h2 id="ai-models-h" className="t-h2">
+                    One model per table
+                  </h2>
+                  <p className="ai-section__lede">
+                    Each card is a model of its own, graded only against its own constant guess. They are listed by table code, not by score: no table is ranked above another.
+                  </p>
+                </div>
+                <AiCards />
+              </section>
+              <div className="ai-split">
+                <AiTimeline />
+                <AiFeed />
+              </div>
+              <AiCompare />
+              <AiHow size={ai.window_blocks} example={exampleOf(ai.models)} net={net} />
+              <AiRealData net={net} />
+              <AiReserves />
+              <section className="ai-section" aria-labelledby="ai-raw-h">
+                <div className="ai-section__head">
+                  <h2 id="ai-raw-h" className="t-h2">
+                    The raw figures
+                  </h2>
+                  <p className="ai-section__lede">Exactly what the public API says at block {figure(ai.height)}, for anyone who wants to check the pictures above.</p>
+                </div>
+                <DataTable caption="AI models by table" columns={COLUMNS} rows={sorted} getKey={(m) => String(m.table_id)} density="compact" />
+              </section>
+            </>
+          )
+        ) : null}
+      </AiLiveProvider>
     </div>
   );
 }

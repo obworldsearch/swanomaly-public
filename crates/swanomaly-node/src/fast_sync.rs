@@ -99,6 +99,16 @@ enum Phase {
     Chunks { offer: SnapshotOffer },
 }
 
+/// The largest snapshot a peer may offer (2 GiB): a state far above what the chain holds is not downloaded.
+const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Different peers whose header chain disagrees with the checkpoint before the checkpoint itself is taken for wrong.
+const MISMATCH_PEERS: usize = 3;
+
+/// Whether an offer is consistent: a bounded size and exactly the chunks of that size (review 2026-12-19, M1).
+fn offer_is_sane(o: &SnapshotOffer) -> bool {
+    o.size > 0 && o.size <= MAX_SNAPSHOT_BYTES && o.chunk_hashes.len() as u64 == o.size.div_ceil(SNAPSHOT_CHUNK as u64)
+}
+
 /// Offers grouped by content (size and chunk hashes), with how many peers sent each.
 type Votes = BTreeMap<(u64, Vec<[u8; 32]>), (usize, SnapshotOffer)>;
 
@@ -116,9 +126,45 @@ struct Boot {
     queue: VecDeque<u32>,
     in_flight: BTreeMap<u32, (PeerId, Instant)>,
     bad_chunk_peers: BTreeSet<PeerId>,
+    /// Peers whose header chain ended at the checkpoint height with another hash.
+    mismatch_peers: BTreeSet<PeerId>,
 }
 
 impl Boot {
+    fn new(genesis: Hash, checkpoint: Checkpoint) -> Boot {
+        Boot {
+            genesis,
+            checkpoint,
+            peers: BTreeSet::new(),
+            headers: Vec::new(),
+            header_request: None,
+            bad_header_peers: BTreeSet::new(),
+            offers: BTreeMap::new(),
+            rejected_offers: Vec::new(),
+            phase: Phase::Headers,
+            chunks: Vec::new(),
+            queue: VecDeque::new(),
+            in_flight: BTreeMap::new(),
+            bad_chunk_peers: BTreeSet::new(),
+            mismatch_peers: BTreeSet::new(),
+        }
+    }
+
+    /// A peer's headers reached the checkpoint height with a hash that is not the checkpoint: its chain is dropped with everything it sent, the
+    /// peer is not asked again, and the headers start over with the others. Only when `MISMATCH_PEERS` different peers disagree is the checkpoint
+    /// taken for wrong (review 2026-12-19, M1: one peer used to end the node, with headers that carry no proof of work).
+    fn on_wrong_checkpoint(&mut self, peer: PeerId, hash: Hash) -> Result<(), FastSyncError> {
+        self.mismatch_peers.insert(peer);
+        self.bad_header_peers.insert(peer);
+        self.headers.clear();
+        self.header_request = None;
+        if self.mismatch_peers.len() >= MISMATCH_PEERS {
+            return Err(FastSyncError::CheckpointMismatch(hex::encode(hash)));
+        }
+        tracing::warn!(%peer, "a peer's headers do not reach the checkpoint; asking the others");
+        Ok(())
+    }
+
     fn tip(&self) -> (Hash, u64) {
         self.headers.last().map_or((self.genesis, 0), |(h, hd)| (*h, hd.height))
     }
@@ -222,7 +268,7 @@ impl Boot {
 /// Answers inbound requests while the node has no chain to serve.
 fn empty_answer(genesis: Hash, request: &SyncRequest) -> SyncResponse {
     match request {
-        SyncRequest::Status => SyncResponse::Status { genesis, height: 0, tip: genesis },
+        SyncRequest::Status => SyncResponse::Status { genesis, height: 0, tip: genesis, tip_work: [0; 32] },
         SyncRequest::Headers { .. } => SyncResponse::Headers(Vec::new()),
         SyncRequest::Blocks { .. } | SyncRequest::BlocksByHash { .. } => SyncResponse::Blocks(Vec::new()),
         SyncRequest::SnapshotList => SyncResponse::Snapshots(Vec::new()),
@@ -243,21 +289,7 @@ pub async fn bootstrap(
     p2p: &mut P2pHandle,
 ) -> Result<Vec<PeerId>, FastSyncError> {
     let commands = p2p.commands.clone();
-    let mut boot = Boot {
-        genesis,
-        checkpoint,
-        peers: BTreeSet::new(),
-        headers: Vec::new(),
-        header_request: None,
-        bad_header_peers: BTreeSet::new(),
-        offers: BTreeMap::new(),
-        rejected_offers: Vec::new(),
-        phase: Phase::Headers,
-        chunks: Vec::new(),
-        queue: VecDeque::new(),
-        in_flight: BTreeMap::new(),
-        bad_chunk_peers: BTreeSet::new(),
-    };
+    let mut boot = Boot::new(genesis, checkpoint);
     tracing::info!(height = checkpoint.height, hash = %hex::encode(checkpoint.hash), "fast sync to checkpoint");
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
@@ -291,10 +323,11 @@ pub async fn bootstrap(
                                     boot.headers.extend(batch);
                                     let (hash, height) = boot.tip();
                                     if height == checkpoint.height {
-                                        if hash != checkpoint.hash {
-                                            return Err(FastSyncError::CheckpointMismatch(hex::encode(hash)));
+                                        if hash == checkpoint.hash {
+                                            boot.ask_offers(&commands).await;
+                                        } else {
+                                            boot.on_wrong_checkpoint(peer, hash)?;
                                         }
-                                        boot.ask_offers(&commands).await;
                                     } else if height % 20_000 < u64::from(SYNC_MAX_HEADERS) {
                                         tracing::info!(height, target = checkpoint.height, "headers");
                                     }
@@ -308,7 +341,10 @@ pub async fn bootstrap(
                         SyncResponse::Snapshots(offers) => {
                             let wanted = boot.checkpoint_header().map(|h| h.state_root);
                             if let Some(o) = offers.into_iter().find(|o| {
-                                o.height == checkpoint.height && o.block_hash == checkpoint.hash && Some(o.state_root) == wanted
+                                o.height == checkpoint.height
+                                    && o.block_hash == checkpoint.hash
+                                    && Some(o.state_root) == wanted
+                                    && offer_is_sane(o)
                             }) {
                                 boot.offers.insert(peer, o);
                             }
@@ -382,6 +418,38 @@ mod tests {
         assert!("200".parse::<Checkpoint>().is_err());
         assert!(format!("0:{hash}").parse::<Checkpoint>().is_err());
         assert!("5:abcd".parse::<Checkpoint>().is_err());
+    }
+
+    fn boot() -> Boot {
+        Boot::new([1; 32], Checkpoint { height: 200, hash: [0xab; 32] })
+    }
+
+    /// Review 2026-12-19, M1: a header chain that ended at the checkpoint height with another hash ended the node ("checkpoint mismatch"), and the
+    /// headers carry no proof of work, so any peer could do it for free. The peer is dropped and the headers are asked again from the others;
+    /// only when several different peers disagree with the checkpoint is it taken as wrong.
+    #[test]
+    fn one_peer_that_disagrees_with_the_checkpoint_does_not_end_the_fast_sync() {
+        let mut b = boot();
+        let peers: Vec<PeerId> = (0..4).map(|_| PeerId::random()).collect();
+        assert!(b.on_wrong_checkpoint(peers[0], [7; 32]).is_ok(), "one peer is not enough to give up");
+        assert!(b.bad_header_peers.contains(&peers[0]) && b.headers.is_empty() && b.header_request.is_none());
+        assert!(b.on_wrong_checkpoint(peers[0], [7; 32]).is_ok(), "the same peer twice is still one peer");
+        assert!(b.on_wrong_checkpoint(peers[1], [7; 32]).is_ok());
+        assert!(matches!(b.on_wrong_checkpoint(peers[2], [7; 32]), Err(FastSyncError::CheckpointMismatch(_))), "three different peers: the checkpoint is wrong");
+    }
+
+    /// M1: the chunk list of an offer is not tied to its size and its length is not bounded: a peer could name millions of chunks (kept in memory
+    /// until the snapshot fails to verify). An offer is sane when its chunks are the chunks of its size and the size is bounded.
+    #[test]
+    fn an_offer_whose_chunks_do_not_match_its_size_is_refused() {
+        let chunks = |n: usize| vec![[0u8; 32]; n];
+        let offer = |size: u64, n: usize| SnapshotOffer { height: 200, block_hash: [0xab; 32], state_root: [0; 32], size, chunk_hashes: chunks(n) };
+        assert!(offer_is_sane(&offer(2_500_000, 3)));
+        assert!(offer_is_sane(&offer(1_000_000, 1)));
+        assert!(!offer_is_sane(&offer(2_500_000, 4)), "too many chunks for the size");
+        assert!(!offer_is_sane(&offer(2_500_000, 2)), "too few");
+        assert!(!offer_is_sane(&offer(0, 1)), "no bytes, one chunk");
+        assert!(!offer_is_sane(&offer(MAX_SNAPSHOT_BYTES + 1, usize::try_from((MAX_SNAPSHOT_BYTES + 1).div_ceil(SNAPSHOT_CHUNK as u64)).unwrap())), "above the bound");
     }
 
     #[test]

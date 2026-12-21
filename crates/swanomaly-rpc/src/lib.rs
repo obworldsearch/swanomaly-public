@@ -18,17 +18,20 @@
 
 #![forbid(unsafe_code)]
 
+pub mod connections;
 pub mod grpc;
+pub mod proxy;
 pub mod server;
 
 use serde_json::{Value, json};
 
 use swanomaly_primitives::block::{Block, BlockHeader, ShareLeaf, Template};
 use swanomaly_primitives::hash::{Hash, encode};
-use swanomaly_primitives::state::{Account, TableState};
+use swanomaly_primitives::state::{Account, Sponsorship, TableState};
 use swanomaly_primitives::transaction::{SignedTransaction, TxKind};
 use swanomaly_primitives::{Address, Network};
 
+pub use proxy::TrustedProxies;
 pub use server::{RpcConfig, serve};
 
 /// JSON-RPC error codes.
@@ -203,6 +206,10 @@ pub trait Backend: Send + Sync + 'static {
     fn submit_block(&self, block: Block) -> Result<(Hash, String), RpcError>;
     /// Every registry entry with its state.
     fn registry(&self) -> Result<Vec<TableState>, RpcError>;
+    /// The sponsorship campaigns that are running, sorted by id (a campaign's record is removed when it ends). Empty by default.
+    fn sponsorships(&self) -> Result<Vec<Sponsorship>, RpcError> {
+        Ok(Vec::new())
+    }
     /// Difficulty of the next block.
     fn difficulty(&self) -> Result<DifficultyInfo, RpcError>;
     /// Draw of the next block.
@@ -353,6 +360,17 @@ pub fn tx_json(stx: &SignedTransaction) -> Result<Value, RpcError> {
     Ok(v)
 }
 
+fn sponsorship_json(s: &Sponsorship) -> Value {
+    json!({
+        "id": hx(&s.id),
+        "table_id": s.table_id,
+        "weight": s.weight,
+        "start_height": s.start_height,
+        "end_height": s.end_height,
+        "pool_remaining": s.pool_remaining,
+    })
+}
+
 fn table_json(t: &TableState) -> Value {
     let e = &t.entry;
     let status =
@@ -474,7 +492,11 @@ pub fn dispatch(backend: &dyn Backend, method: &str, params: &Value, admin: bool
         }
         "get_table_registry" => {
             let tables = backend.registry()?;
-            Ok(json!({ "tables": tables.iter().map(table_json).collect::<Vec<_>>() }))
+            let sponsorships = backend.sponsorships()?;
+            Ok(json!({
+                "tables": tables.iter().map(table_json).collect::<Vec<_>>(),
+                "sponsorships": sponsorships.iter().map(sponsorship_json).collect::<Vec<_>>(),
+            }))
         }
         "get_difficulty" => {
             let d = backend.difficulty()?;
@@ -602,6 +624,9 @@ pub fn handle_request(backend: &dyn Backend, request: &Value, admin: bool) -> Op
     })
 }
 
+/// The most calls of one batch. A batch takes one rate token, so its length is what bounds the work one request can ask for (review 2026-12-19, H4).
+pub const MAX_BATCH: usize = 100;
+
 /// Handles a request body: one request or a batch.
 pub fn handle_body(backend: &dyn Backend, body: &[u8], admin: bool) -> Option<Value> {
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
@@ -612,6 +637,9 @@ pub fn handle_body(backend: &dyn Backend, body: &[u8], admin: bool) -> Option<Va
     match value {
         Value::Array(items) if items.is_empty() => Some(
             json!({ "jsonrpc": "2.0", "id": null, "error": { "code": codes::INVALID_REQUEST, "message": "empty batch" } }),
+        ),
+        Value::Array(items) if items.len() > MAX_BATCH => Some(
+            json!({ "jsonrpc": "2.0", "id": null, "error": { "code": codes::INVALID_REQUEST, "message": "batch too long" } }),
         ),
         Value::Array(items) => {
             let out: Vec<Value> = items.iter().filter_map(|r| handle_request(backend, r, admin)).collect();

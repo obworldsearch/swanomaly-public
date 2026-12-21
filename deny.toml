@@ -14,12 +14,7 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
 # Each ignored advisory names its reason and the ADR that accepts it.
 ignore = [
-    # rsa 0.9 (Marvin timing attack on private-key operations) and crypto-bigint 0.5 (non
-    # constant-time arithmetic) reach us only through `sev` 9.0.0 in swanomaly-attestation, which
-    # verifies AMD certificate chains and SNP report signatures with public keys: no secret
-    # integer is processed. Remove when `sev` moves to rsa 0.10 and p384 0.14 (ADR 0058).
-    { id = "RUSTSEC-2023-0071", reason = "rsa used for public-key verification only, via sev 9.0.0 (ADR 0058)" },
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 used for public-key verification only, via sev 9.0.0 (ADR 0058)" },
+    # (No advisory is ignored: the two that covered `sev` 9.0.0 (RUSTSEC-2023-0071, RUSTSEC-2026-0387) were removed on 2026-12-20, the crates are no longer in the graph.)
 ]
 
 [licenses]

@@ -220,7 +220,7 @@ fn run_time_of(rate: f64) -> f64 {
 /// Row 17: the time-unit calibration that freezes `RUN_TIME`:
 /// `cargo test --release -p table-spa-06-v1 -- --ignored --nocapture time_unit`.
 #[test]
-#[ignore = "calibration campaign: about 4 x 10^8 candidates"]
+#[ignore = "measurement campaign: a very long run"]
 fn time_unit_calibration() {
     let (rate, count, _) = large_flare_rate(3, 4_096, 100_000);
     let run = run_time_of(rate);

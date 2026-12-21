@@ -67,10 +67,31 @@ pub fn link_message(testnet: &str, mainnet: &str) -> [u8; 32] {
     tagged_hash(LINK_TAG, format!("{testnet}\n{mainnet}").as_bytes())
 }
 
+/// Decodes an address that must be spelled exactly as the wallets write it: lower case, no space or other character around it, zero
+/// padding bits. The strings are what the signature covers and what the collection and the allocation list key on, so a claim that
+/// spells an address differently, however validly it decodes, is refused instead of being cleaned up after the fact (review
+/// 2026-12-19, L-4). `Address::decode` already refuses every other spelling; the comparison with the re-encoded text states it here.
+fn canonical_address(text: &str, network: Network, what: &str) -> Result<Address, LinkError> {
+    let address = Address::decode(text, network).map_err(|e| LinkError::Address(format!("{what}: {e}")))?;
+    let canonical = address.encode(network).map_err(|e| LinkError::Address(format!("{what}: {e}")))?;
+    if canonical != text {
+        return Err(LinkError::Address(format!(
+            "{what}: not in its canonical spelling (lower case, nothing around it)"
+        )));
+    }
+    Ok(address)
+}
+
+/// What a person typed or pasted, made into the canonical spelling before it is signed: surrounding white space is dropped, and an
+/// address written all in capitals (as a QR code carries it) is put in lower case. Mixed case is left alone, so it fails the checks.
+fn tidy_input(text: &str) -> String {
+    let text = text.trim();
+    if text.chars().any(char::is_lowercase) { text.to_owned() } else { text.to_lowercase() }
+}
+
 fn check_addresses(testnet: &str, mainnet: &str) -> Result<Address, LinkError> {
-    let t =
-        Address::decode(testnet, Network::Testnet).map_err(|e| LinkError::Address(format!("testnet address: {e}")))?;
-    Address::decode(mainnet, Network::Mainnet).map_err(|e| LinkError::Address(format!("mainnet address: {e}")))?;
+    let t = canonical_address(testnet, Network::Testnet, "testnet address")?;
+    canonical_address(mainnet, Network::Mainnet, "mainnet address")?;
     if testnet == mainnet {
         return Err(LinkError::Same);
     }
@@ -86,6 +107,17 @@ pub fn sign_claim(phrase: &str, index: u32, classic: bool, mainnet: &str) -> Res
     sign_with_secret(&secret, classic, mainnet)
 }
 
+/// The mainnet address of the same 24 words and the same account number, always the hybrid address (the one the mainnet wallets make).
+/// The mainnet path differs from the testnet one (ADR 0159, coin type 1,000,000), so the testnet and mainnet keys of one phrase are
+/// different keys; opening the same phrase in a mainnet wallet shows this address. Lets a miner link before any mainnet wallet exists.
+///
+/// # Errors
+/// A bad phrase, or an encoding failure.
+pub fn same_words_mainnet_address(phrase: &str, index: u32) -> Result<String, LinkError> {
+    let secret = account_secret(phrase, Network::Mainnet, index).map_err(|e| LinkError::Wallet(e.to_string()))?;
+    hybrid_of(&secret).address().encode(Network::Mainnet).map_err(|e| LinkError::Address(e.to_string()))
+}
+
 /// Signs the link of the account whose testnet address is `wallet_address` (the address mining pays to): the hybrid account when it
 /// is the hybrid address, the Ed25519 account when it is the classical one (also after its conversion on chain: the Ed25519 key
 /// still proves the address).
@@ -97,7 +129,8 @@ pub fn claim_for_address(secret: &[u8; 32], wallet_address: &str, mainnet: &str)
     let hybrid = enc(hybrid_of(secret).address())?;
     let classical =
         enc(Address::from_ed25519_public_key(&swanomaly_crypto::ed25519::KeyPair::from_secret(secret).public_key()))?;
-    let wallet_address = wallet_address.trim();
+    let wallet_address = tidy_input(wallet_address);
+    let wallet_address = wallet_address.as_str();
     if wallet_address == hybrid {
         sign_with_secret(secret, false, mainnet)
     } else if wallet_address == classical {
@@ -108,23 +141,25 @@ pub fn claim_for_address(secret: &[u8; 32], wallet_address: &str, mainnet: &str)
 }
 
 fn sign_with_secret(secret: &[u8; 32], classic: bool, mainnet: &str) -> Result<Claim, LinkError> {
+    let mainnet = tidy_input(mainnet);
+    let mainnet = mainnet.as_str();
     let (address, key, sig) = if classic {
         let pair = swanomaly_crypto::ed25519::KeyPair::from_secret(secret);
         let address = Address::from_ed25519_public_key(&pair.public_key());
         let encoded = address.encode(Network::Testnet).map_err(|e| LinkError::Address(e.to_string()))?;
-        let msg = link_message(&encoded, mainnet.trim());
+        let msg = link_message(&encoded, mainnet);
         (encoded, AuthKey::Ed25519(pair.public_key()), AuthSig::Ed25519(pair.sign(&msg)))
     } else {
         let pair = hybrid_of(secret);
         let encoded = pair.address().encode(Network::Testnet).map_err(|e| LinkError::Address(e.to_string()))?;
-        let msg = link_message(&encoded, mainnet.trim());
+        let msg = link_message(&encoded, mainnet);
         let sig = pair.sign(&msg, &mut rand::rng()).map_err(|e| LinkError::Wallet(e.to_string()))?;
         (encoded, pair.public_key(), sig)
     };
-    check_addresses(&address, mainnet.trim())?;
+    check_addresses(&address, mainnet)?;
     let claim = Claim {
         testnet_address: address,
-        mainnet_address: mainnet.trim().to_string(),
+        mainnet_address: mainnet.to_string(),
         public_key: key_hex(&key),
         signature: sig_hex(&sig),
     };
@@ -176,14 +211,14 @@ fn parse_sig(h: &str) -> Result<AuthSig, LinkError> {
     }
 }
 
-/// Checks a claim with no secret: both addresses are valid on their network, the key hashes to the testnet address, and the
-/// signature over the link message verifies.
+/// Checks a claim with no secret: both addresses are valid on their network and spelled canonically (nothing is trimmed or lower-cased
+/// here: the strings are what was signed), the key hashes to the testnet address, and the signature over the link message verifies.
 ///
 /// # Errors
 /// The first reason the claim is refused.
 pub fn verify_claim(claim: &Claim) -> Result<(), LinkError> {
-    let testnet = claim.testnet_address.trim();
-    let mainnet = claim.mainnet_address.trim();
+    let testnet = claim.testnet_address.as_str();
+    let mainnet = claim.mainnet_address.as_str();
     let address = check_addresses(testnet, mainnet)?;
     let key = parse_key(&claim.public_key)?;
     let sig = parse_sig(&claim.signature)?;
@@ -269,6 +304,49 @@ mod tests {
         }
         let other = account_secret(PHRASE, Network::Testnet, 1).unwrap();
         assert_eq!(claim_for_address(&other, &hybrid, &mainnet(3)), Err(LinkError::KeyMismatch));
+    }
+
+    /// Review 2026-12-19, L-4: a genuine claim with white space around an address used to pass, then abort the allocation build.
+    #[test]
+    fn a_claim_with_anything_around_an_address_is_refused() {
+        let c = sign_claim(PHRASE, 0, false, &mainnet(1)).unwrap();
+        for pad in [" ", "\t", "\n", "\r\n", "\u{a0}", "\u{200b}"] {
+            for (before, after) in [(pad, ""), ("", pad)] {
+                let mut t = c.clone();
+                t.testnet_address = format!("{before}{}{after}", c.testnet_address);
+                assert!(matches!(verify_claim(&t), Err(LinkError::Address(_))), "testnet address, {pad:?}");
+                let mut m = c.clone();
+                m.mainnet_address = format!("{before}{}{after}", c.mainnet_address);
+                assert!(matches!(verify_claim(&m), Err(LinkError::Address(_))), "mainnet address, {pad:?}");
+            }
+        }
+        verify_claim(&c).unwrap();
+    }
+
+    #[test]
+    fn a_claim_that_spells_an_address_in_capitals_is_refused() {
+        let c = sign_claim(PHRASE, 0, false, &mainnet(1)).unwrap();
+        let mut upper = c.clone();
+        upper.mainnet_address = c.mainnet_address.to_uppercase();
+        assert!(matches!(verify_claim(&upper), Err(LinkError::Address(_))));
+        let mut upper = c;
+        upper.testnet_address = upper.testnet_address.to_uppercase();
+        assert!(matches!(verify_claim(&upper), Err(LinkError::Address(_))));
+    }
+
+    /// What is typed or pasted is tidied before it is signed, so the claim that comes out is always canonical.
+    #[test]
+    fn signing_tidies_what_was_typed() {
+        let plain = mainnet(1);
+        for typed in [format!("  {plain}\n"), plain.to_uppercase(), format!(" {} ", plain.to_uppercase())] {
+            let c = sign_claim(PHRASE, 0, false, &typed).unwrap();
+            assert_eq!(c.mainnet_address, plain, "{typed:?}");
+            verify_claim(&c).unwrap();
+        }
+        // Mixed case is not guessed at.
+        let mut mixed = plain.clone();
+        mixed.replace_range(..1, &plain[..1].to_uppercase());
+        assert!(matches!(sign_claim(PHRASE, 0, false, &mixed), Err(LinkError::Address(_))));
     }
 
     #[test]

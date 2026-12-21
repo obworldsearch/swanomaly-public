@@ -1,8 +1,5 @@
 # SPA-06 v1 — Superflare (reference simulator)
 
-Do not publish or share outside the private repository
-(§0).
-
 This crate implements `docs/tdd/SPA-06-v1.md`, signed by delegation (ADR 0055): a stellar free
 energy that grows steadily and drops by random flares (Wheatland 2008, 2009, δ = 0), run for 1,000
 years. S is log₁₀ of the largest flare energy in erg. Adopted proposals stay proposals; devnet only

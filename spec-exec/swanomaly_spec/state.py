@@ -15,6 +15,7 @@ from .borsh import Schema
 
 Key = tuple[int, bytes]
 
+DEV_FUND = h.protocol_account("DEV_FUND")
 DEV_FUND_VESTING = h.protocol_account("DEV_FUND_VESTING")
 
 
@@ -98,6 +99,16 @@ class State:
     def tokenomics(self) -> dict[str, Any]:
         t: dict[str, Any] = self.get(s.KIND_TOKENOMICS, b"", s.TOKENOMICS)
         return dict(t)
+
+    def founder_payout(self) -> bytes | None:
+        """ADR 0164: the founder's payout address, when the genesis carries one."""
+        v = self.get(s.KIND_FOUNDER_PAYOUT, b"", s.FOUNDER_PAYOUT_RECORD)
+        return None if v is None else bytes(v["address"])
+
+    def fund_account(self) -> bytes:
+        """ADR 0164: the account that receives the Development Fund credits of a block."""
+        payout = self.founder_payout()
+        return DEV_FUND if payout is None else payout
 
     def founder_vesting(self) -> dict[str, Any]:
         v = self.get(s.KIND_FOUNDER_VESTING, b"", s.FOUNDER_VESTING)

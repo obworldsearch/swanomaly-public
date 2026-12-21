@@ -5,6 +5,7 @@
     { "table_id": 4001, "hidden": 4, "k": 32, "lr_q16": 16384 },
     { "table_id": 8006, "hidden": 0, "k": 32, "lr_q16": 32768 },
     { "table_id": 9001, "hidden": 0, "k": 32, "lr_q16": 32768 },
+    { "table_id": 9004, "hidden": 8, "k": 32, "lr_q16": 32768 },
     { "table_id": 15001, "hidden": 4, "k": 32, "lr_q16": 32768 },
     { "table_id": 23012, "hidden": 8, "k": 32, "lr_q16": 32768 }
   ]
