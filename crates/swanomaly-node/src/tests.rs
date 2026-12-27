@@ -136,6 +136,29 @@ fn a_late_block_is_mined_at_a_lower_difficulty_once_the_rule_is_active() {
     assert!(matches!(with_rule.submit(late, CLOCK).unwrap(), Accepted::Extended { .. }));
 }
 
+/// Open lottery: from its height a block states no rarity, the node checks it on the ticket and a score above zero, and a node
+/// without the rule refuses it.
+#[test]
+fn the_open_lottery_drops_the_rarity_condition_from_its_height() {
+    let (keys, g) = devnet();
+    let mut rng = StdRng::seed_from_u64(9);
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut with_rule = open(dir_a.path(), Some(&g));
+    let mut without_rule = open(dir_b.path(), Some(&g));
+    with_rule.set_open_lottery_from(2);
+    let first = mine(&with_rule, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 1, &mut rng);
+    assert!(first.header.rarity_bits > 0, "below the height nothing changes");
+    with_rule.submit(first.clone(), CLOCK).unwrap();
+    without_rule.submit(first, CLOCK).unwrap();
+    let open_block = mine(&with_rule, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 2, &mut rng);
+    assert_eq!(open_block.header.rarity_bits, 0);
+    assert!(matches!(
+        without_rule.submit(open_block.clone(), CLOCK),
+        Err(ChainError::Invalid(BlockError::Header("rarity_bits")))
+    ));
+    assert!(matches!(with_rule.submit(open_block, CLOCK).unwrap(), Accepted::Extended { .. }));
+}
+
 /// Operator recovery: rewinding disconnects the last blocks, and a different block can then take their place.
 #[test]
 fn rewind_disconnects_the_last_blocks_and_a_replacement_is_accepted() {

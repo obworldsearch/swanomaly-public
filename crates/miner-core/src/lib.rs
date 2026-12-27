@@ -173,6 +173,18 @@ pub fn self_test_with(
     Ok((matching, vectors.len()))
 }
 
+/// The rarity to give an engine for a template: an engine needs a level of its curve, also in the open lottery (`rarity_bits` = 0),
+/// where its answer on the score is not read.
+#[must_use]
+pub fn engine_rarity(rarity_bits: i64) -> i64 {
+    if rarity_bits == 0 { engine_rarity_floor(0, 0) } else { rarity_bits }
+}
+
+/// A run the node scores zero, which the open lottery refuses: only ATM-04 rejects a seed at its start.
+fn rejected_at_start(table_id: u32, seed: &[u8; 32]) -> bool {
+    table_id == 1_004 && table_atm_04_v1::State::new(seed, None).rejected()
+}
+
 /// A rarity the built-in calibration covers, for runs where only D matters.
 fn engine_rarity_floor(_table_id: u32, _version: u32) -> i64 {
     table_atm_11_v1::calibration::CURVE_MIN.saturating_add(swanomaly_primitives::params::SHARE_RARITY_OFFSET)
@@ -275,23 +287,28 @@ fn search_inner(
         // Nonces straight from the operating system's CSPRNG (§12.3 step 2): distinct from other miners' on this template.
         rand::rngs::SysRng.try_fill_bytes(nonces.as_flattened_mut()).map_err(|_| MinerError::Entropy)?;
         let seeds: Vec<[u8; 32]> = nonces.iter().map(|n| attempt_seed(&work.template_hash, n)).collect();
-        engine.run_batch(&seeds, t.rarity_bits, &mut results)?;
+        engine.run_batch(&seeds, engine_rarity(t.rarity_bits), &mut results)?;
+        let open = t.rarity_bits == 0;
         stats.attempts.fetch_add(batch as u64, Ordering::Relaxed);
         let mut found = None;
         for (i, r) in results.iter().enumerate() {
             let tk = ticket(&r.trace_digest, &work.template_hash);
-            if found.is_none() && r.meets_block_rarity && ticket_wins_block(&tk, t.difficulty_bits, t.rarity_bits) {
+            let counts = |meets: bool| if open { !rejected_at_start(t.table_id, &seeds[i]) } else { meets };
+            if found.is_none()
+                && ticket_wins_block(&tk, t.difficulty_bits, t.rarity_bits)
+                && counts(r.meets_block_rarity)
+            {
                 stats.blocks.fetch_add(1, Ordering::Relaxed);
                 found = Some(Winning { trace_digest: r.trace_digest, nonce: nonces[i] });
                 continue;
             }
-            if !r.meets_share_rarity {
+            if !open && !r.meets_share_rarity {
                 continue;
             }
             let network = ticket_wins_share(&tk, t.difficulty_bits, t.rarity_bits);
             let wanted = network
                 || pool_bits.is_some_and(|bits| ticket_wins_pool_share(&tk, t.difficulty_bits, t.rarity_bits, bits));
-            if wanted {
+            if wanted && counts(r.meets_share_rarity) {
                 stats.shares.fetch_add(1, Ordering::Relaxed);
                 on_share(ShareHit { winning: Winning { trace_digest: r.trace_digest, nonce: nonces[i] }, network });
             }

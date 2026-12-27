@@ -16,8 +16,8 @@ use crate::error::PrimitivesError;
 use crate::hash::tagged_hash;
 use crate::params::{
     ADDRESS_LEN, ADDRESS_PAYLOAD_LEN, ADDRESS_VERSION, ADDRESS_VERSION_HYBRID, ASERT_HALF_LIFE,
-    MAINNET_ASERT_HALF_LIFE, MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT, MAINNET_STALL_RELIEF_SCALE,
-    STALL_RELIEF_ACTIVATION_HEIGHT,
+    MAINNET_ASERT_HALF_LIFE, MAINNET_OPEN_LOTTERY_HEIGHT, MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT,
+    MAINNET_STALL_RELIEF_SCALE, STALL_RELIEF_ACTIVATION_HEIGHT,
 };
 use crate::tags;
 use crate::transaction::AuthKey;
@@ -87,6 +87,15 @@ impl Network {
         match self {
             Network::Mainnet => MAINNET_STALL_RELIEF_SCALE,
             Network::Testnet | Network::Devnet => 1,
+        }
+    }
+
+    /// Consensus. First height of the open lottery (`MAINNET_OPEN_LOTTERY_HEIGHT`); never on the testnet and the devnet.
+    #[must_use]
+    pub const fn open_lottery_from(self) -> u64 {
+        match self {
+            Network::Mainnet => MAINNET_OPEN_LOTTERY_HEIGHT,
+            Network::Testnet | Network::Devnet => u64::MAX,
         }
     }
 

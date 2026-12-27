@@ -44,7 +44,8 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Most shares kept per round: well above the 128 that are paid, so a flood cannot grow the pool without bound.
+/// Most shares kept per round: well above the 128 that are paid, so a flood cannot grow the pool without bound. Once full, the
+/// lowest tickets stay, so that a miner who comes late in a long round keeps the same chance as the first ones.
 const SHARE_POOL_ROUND_CAP: usize = 1_024;
 
 /// How long a share handed over by RPC waits for a replay place before it is turned away.
@@ -100,8 +101,8 @@ pub enum ShareStatus {
     Duplicate,
     /// The round it belongs to is no longer (or not yet) near the tip.
     Stale,
-    /// The round is the right one but its pool already holds [`SHARE_POOL_ROUND_CAP`] shares: this one is not kept (W7). Not an
-    /// error of the miner: the pool simply cannot hold more for this round.
+    /// The round is the right one but its pool holds [`SHARE_POOL_ROUND_CAP`] shares that all rank before this one: it is not kept
+    /// (W7). Not an error of the miner: this share could not have been paid by this node.
     RoundFull,
 }
 
@@ -589,8 +590,11 @@ impl Node {
         if leaf.commitment().is_ok_and(|c| self.shares.seen.contains(&c)) {
             return Some(ShareStatus::Duplicate);
         }
-        let held = self.shares.rounds.get(&(round.height, round.prev_hash)).map_or(0, Vec::len);
-        (held >= SHARE_POOL_ROUND_CAP).then_some(ShareStatus::RoundFull)
+        // The ticket is only claimed here; a share that ranks low enough to be kept is replayed before it is believed.
+        let full_and_worse = self.shares.rounds.get(&(round.height, round.prev_hash)).is_some_and(|pool| {
+            pool.len() >= SHARE_POOL_ROUND_CAP && pool.iter().all(|kept| kept.sort_key() <= leaf.sort_key())
+        });
+        full_and_worse.then_some(ShareStatus::RoundFull)
     }
 
     /// Keeps a share that was replayed against `round`, unless the tip moved on meanwhile.
@@ -604,12 +608,19 @@ impl Node {
             return ShareStatus::Duplicate;
         }
         let pool = self.shares.rounds.entry((round.height, round.prev_hash)).or_default();
-        if pool.len() >= SHARE_POOL_ROUND_CAP {
-            self.shares.seen.remove(&commitment);
-            return ShareStatus::RoundFull;
-        }
         let miner = leaf.template.miner;
-        pool.push(leaf);
+        if pool.len() >= SHARE_POOL_ROUND_CAP {
+            // Full: the highest ticket leaves if this one is lower. The one that leaves stays in `seen`, so it is not replayed again.
+            match pool.iter_mut().max_by_key(|kept| kept.sort_key()) {
+                Some(worst) if leaf.sort_key() < worst.sort_key() => *worst = leaf,
+                _ => {
+                    self.shares.seen.remove(&commitment);
+                    return ShareStatus::RoundFull;
+                }
+            }
+        } else {
+            pool.push(leaf);
+        }
         if self.shares.sharers.len() < SHARERS_CAP || self.shares.sharers.contains_key(&miner) {
             self.shares.sharers.insert(miner, round.height);
         }
@@ -3479,5 +3490,40 @@ mod share_list_tests {
         stale.template.difficulty_bits += 65_536;
         node.shares.rounds.insert((template.height, template.prev_hash), vec![good.clone(), stale]);
         assert_eq!(node.current_shares(template.timestamp).unwrap(), vec![good]);
+    }
+
+    #[test]
+    fn a_full_round_keeps_the_lowest_tickets_whenever_they_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = DevnetKeys::derive().unwrap();
+        let g = swanomaly_state::genesis::build(&keys.genesis_config().unwrap()).unwrap();
+        let mut node = Node::open(dir.path(), Some(&g)).unwrap();
+        let template = node.template(keys.miner_address(), now()).unwrap().template;
+        // Keeping a share reads the leaf and the round alone: the replay happens before.
+        let leaf = |i: u32, high: u8| {
+            let mut ticket = [high; 32];
+            ticket[28..].copy_from_slice(&i.to_be_bytes());
+            let mut nonce = [0; 32];
+            nonce[..4].copy_from_slice(&i.to_be_bytes());
+            ShareLeaf { template: template.clone(), nonce, trace_digest: [2; 32], ticket }
+        };
+        let round = node.round_of_share(&leaf(0, 9)).unwrap();
+        let cap = u32::try_from(SHARE_POOL_ROUND_CAP).unwrap();
+        for i in 0..cap {
+            assert!(matches!(node.keep_share(&round, leaf(i, 9)), ShareStatus::Kept { .. }));
+        }
+        let worse = leaf(cap, 10);
+        assert_eq!(node.share_settled(&round, &worse), Some(ShareStatus::RoundFull));
+        assert_eq!(node.keep_share(&round, worse), ShareStatus::RoundFull);
+        let better = leaf(cap + 1, 1);
+        assert_eq!(node.share_settled(&round, &better), None);
+        assert!(matches!(node.keep_share(&round, better.clone()), ShareStatus::Kept { .. }));
+        assert_eq!(node.open_round_pool(), SHARE_POOL_ROUND_CAP);
+        assert!(node.current_shares(template.timestamp).unwrap().contains(&better));
+        assert_eq!(
+            node.share_settled(&round, &leaf(cap - 1, 9)),
+            Some(ShareStatus::Duplicate),
+            "the one that left stays known"
+        );
     }
 }

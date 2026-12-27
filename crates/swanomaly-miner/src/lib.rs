@@ -1455,7 +1455,10 @@ impl Engines {
         let key = Self::table_of(&work);
         // In the automatic mode the rates depend on the rarity (a rarer target means fewer hits to re-compute): measure again when it moved.
         let automatic = !self.settings.gpus.is_empty() && !self.settings.simultaneous && !self.settings.gpu_only;
-        let moved = self.measured.get(&key).is_some_and(|m| (work.template.rarity_bits - m).abs() >= REMEASURE_BITS);
+        let moved = self
+            .measured
+            .get(&key)
+            .is_some_and(|m| (miner_core::engine_rarity(work.template.rarity_bits) - m).abs() >= REMEASURE_BITS);
         let has_lost = self.chosen.get(&key).and_then(Option::as_ref).is_some_and(|plan| {
             plan.iter().any(|c| matches!(c.device(), Device::Gpu(card) if self.lost.contains(&card)))
         });
@@ -1473,7 +1476,7 @@ impl Engines {
             st.loading_engine = true;
         });
         if self.choosing.is_none() {
-            self.start(key, work.template.rarity_bits, node, packages);
+            self.start(key, miner_core::engine_rarity(work.template.rarity_bits), node, packages);
         }
         self.waiting = Some(work);
         None
@@ -1504,7 +1507,7 @@ impl Engines {
         if self.chosen.contains_key(&wanted) {
             return Ok(Some(work));
         }
-        self.start(wanted, work.template.rarity_bits, node, packages);
+        self.start(wanted, miner_core::engine_rarity(work.template.rarity_bits), node, packages);
         self.waiting = Some(work);
         Ok(None)
     }

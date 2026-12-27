@@ -174,7 +174,9 @@ pub fn block_target(l: i64, rarity_bits: i64) -> U256 {
 /// Share hash target `T_hash(L − b − 2 bits)` (§6.7).
 #[must_use]
 pub fn share_target(l: i64, rarity_bits: i64) -> U256 {
-    hash_target(l.saturating_sub(rarity_bits).saturating_sub(SHARE_HASH_OFFSET))
+    // Open lottery (`rarity_bits` = 0): no rarity to relax, so the whole share advantage is on the hash and a share stays 64 times easier.
+    let offset = if rarity_bits == 0 { SHARE_HASH_OFFSET + SHARE_RARITY_OFFSET } else { SHARE_HASH_OFFSET };
+    hash_target(l.saturating_sub(rarity_bits).saturating_sub(offset))
 }
 
 /// Rarity level of the share condition: `Cal_t(b − 4 bits)` (§6.7).

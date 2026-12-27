@@ -44,6 +44,7 @@ swanomaly-state.workspace = true
 swanomaly-mempool.workspace = true
 swanomaly-rpc.workspace = true
 swanomaly-p2p.workspace = true
+swanomaly-fixmath.workspace = true
 swanomaly-tsf = { path = "../swanomaly-tsf" }
 swanomaly-mined-train = { path = "../swanomaly-mined-train" }
 table-atm-11-v1 = { path = "../../tables/atm-11/v1" }

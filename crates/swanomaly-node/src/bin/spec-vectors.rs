@@ -265,6 +265,7 @@ impl Sim {
                 .and_then(|lag| self.hashes.get(usize::try_from(lag).unwrap_or(usize::MAX)).copied()),
             stall_relief_from: self.stall_relief_from,
             stall_relief_scale: self.stall_relief_scale,
+            open_lottery_from: u64::MAX,
             asert_half_life: self.asert_half_life,
             founder_release_from: self.founder_release_from,
         })

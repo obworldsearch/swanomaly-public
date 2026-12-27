@@ -60,6 +60,8 @@ pub struct ChainView<'a> {
     pub stall_relief_from: u64,
     /// Factor applied to the waiting time the stall relief counts (ADR 0165): `Network::stall_relief_scale`.
     pub stall_relief_scale: u64,
+    /// First height of the open lottery (`Network::open_lottery_from`); `u64::MAX` when it is not active.
+    pub open_lottery_from: u64,
     /// ASERT half-life of the network, in seconds (ADR 0153): `Network::asert_half_life`.
     pub asert_half_life: i64,
     /// First height at which the unlocked coins of `DEV_FUND_VESTING` move to `DEV_FUND` (ADR 0158); `u64::MAX` when it is not active.
@@ -118,8 +120,8 @@ pub fn expected_fields_over(view: &Overlay<'_>, chain: &ChainView<'_>, timestamp
         table_id,
         table_version: table.entry.version,
         difficulty_bits: l,
-        rarity_bits: s.rarity_bits,
-        calibration_extension_alert: s.calibration_extension_alert,
+        rarity_bits: if h >= chain.open_lottery_from { 0 } else { s.rarity_bits },
+        calibration_extension_alert: h < chain.open_lottery_from && s.calibration_extension_alert,
     })
 }
 

@@ -21,14 +21,17 @@ macro_rules! reference_tables {
                         let curve = CalibrationCurve { cal_min: c::CURVE_MIN, cal_max: c::CURVE_MAX, thresholds: c::CURVE.to_vec() };
                         // A rarity outside the curve cannot be judged: the block is refused, and before the simulator runs, which costs tens of
                         // milliseconds that a forged block would make the node spend for nothing (review 2026-12-19, H1). The answer is the same.
-                        let Some(block) = curve.threshold(rarity_bits) else {
+                        // Open lottery (`rarity_bits` = 0): any score above zero counts. Zero is a run rejected at its start, which costs next to
+                        // nothing and must not be a free ticket.
+                        let block = if rarity_bits == 0 { Some(swanomaly_fixmath::Fx64::from_raw(1)) } else { curve.threshold(rarity_bits) };
+                        let Some(block) = block else {
                             return Some(Err(ReplayError::Engine));
                         };
                         let mut outcome = Outcome::<CHECKPOINTS>::default();
                         if <$sim as Simulator<CHECKPOINTS>>::run(seed, &mut outcome).is_err() {
                             return Some(Err(ReplayError::Engine));
                         }
-                        let share = curve.threshold(rarity_bits - SHARE_RARITY_OFFSET);
+                        let share = if rarity_bits == 0 { Some(swanomaly_fixmath::Fx64::from_raw(1)) } else { curve.threshold(rarity_bits - SHARE_RARITY_OFFSET) };
                         let replayed = Replayed {
                             trace_digest: outcome.trace_digest(),
                             wins_block: outcome.extreme_s >= block,

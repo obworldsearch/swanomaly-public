@@ -191,6 +191,8 @@ pub struct Chain<S: ChainStore = ChainDb> {
     stall_relief_from: u64,
     /// Factor applied to the waiting time the stall relief counts (ADR 0165).
     stall_relief_scale: u64,
+    /// First height of the open lottery; `Network::open_lottery_from` unless a test changes it.
+    open_lottery_from: u64,
     /// ASERT half-life of the network, in seconds (ADR 0153).
     asert_half_life: i64,
     /// First height at which the unlocked vesting founder coins move to `DEV_FUND` (ADR 0158).
@@ -354,6 +356,8 @@ impl<S: ChainStore> Chain<S> {
             trainer: default_trainer(),
             stall_relief_from,
             stall_relief_scale,
+            open_lottery_from: swanomaly_primitives::address::Network::from_chain_id(chain_id)
+                .map_or(u64::MAX, swanomaly_primitives::address::Network::open_lottery_from),
             asert_half_life,
             founder_release_from,
         })
@@ -578,6 +582,7 @@ impl<S: ChainStore> Chain<S> {
             heldout_anchor: self.heldout_anchor(parent, header.height),
             stall_relief_from: self.stall_relief_from,
             stall_relief_scale: self.stall_relief_scale,
+            open_lottery_from: self.open_lottery_from,
             asert_half_life: self.asert_half_life,
             founder_release_from: self.founder_release_from,
         };
@@ -605,6 +610,11 @@ impl<S: ChainStore> Chain<S> {
     /// Sets the first height of the stall relief (tests and tools only; a node uses the compiled activation height, ADR 0151).
     pub fn set_stall_relief_from(&mut self, height: u64) {
         self.stall_relief_from = height;
+    }
+
+    /// Sets the first height of the open lottery (tests and tools only).
+    pub fn set_open_lottery_from(&mut self, height: u64) {
+        self.open_lottery_from = height;
     }
 
     /// Replaces the engines that replay attempts (tests and tools only; the node uses the reference simulators).

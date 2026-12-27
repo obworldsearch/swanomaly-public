@@ -183,6 +183,7 @@ impl Devnet {
                 .and_then(|lag| self.hashes.get(usize::try_from(lag).unwrap()).copied()),
             stall_relief_from: u64::MAX,
             stall_relief_scale: 1,
+            open_lottery_from: u64::MAX,
             asert_half_life: swanomaly_primitives::params::ASERT_HALF_LIFE,
             founder_release_from: self.founder_release_from,
         };

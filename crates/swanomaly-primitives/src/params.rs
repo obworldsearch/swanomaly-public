@@ -105,6 +105,9 @@ pub const MAINNET_STALL_RELIEF_ACTIVATION_HEIGHT: u64 = 1;
 /// half-life of 1,200 s, the difficulty asked of the next block then falls by one bit for every 300 s of waiting after the grace. The testnet and the devnet keep 1
 /// (their chains would fork).
 pub const MAINNET_STALL_RELIEF_SCALE: u64 = 4;
+/// Consensus. First MAINNET height of the open lottery: from this height a block states `rarity_bits = 0`, every attempt whose score
+/// is above zero counts, and the whole difficulty is on the ticket.
+pub const MAINNET_OPEN_LOTTERY_HEIGHT: u64 = 300;
 /// Consensus (ADR 0151). Seconds after the parent's timestamp before the stall relief starts. Rounds shorter than this behave
 /// exactly as before, so the shares of a normal round all carry the same difficulty.
 pub const STALL_RELIEF_GRACE: u64 = 600;

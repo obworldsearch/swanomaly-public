@@ -4517,6 +4517,7 @@ dependencies = [
  "swanomaly-consensus",
  "swanomaly-primitives",
  "swanomaly-tsf",
+ "table-atm-04-v1",
  "table-atm-11-v1",
  "thiserror 2.0.21",
 ]
@@ -7473,6 +7474,7 @@ dependencies = [
  "serde_json",
  "swanomaly-consensus",
  "swanomaly-crypto",
+ "swanomaly-fixmath",
  "swanomaly-mempool",
  "swanomaly-metrics",
  "swanomaly-mined-train",
