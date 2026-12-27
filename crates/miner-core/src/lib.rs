@@ -57,7 +57,7 @@ pub struct Winning {
 /// Largest `pool_share_bits` a pool may use: 2^16 = 65,536 times more frequent than a network share is already far beyond any useful rate.
 pub const MAX_POOL_SHARE_BITS: u32 = 16;
 
-/// The ticket half of the pool-share condition (an internal working paper): `ticket < T_hash(L - b - 2 bits - extra_bits)`, that is the
+/// The ticket half of the pool-share condition (docs/POOL-OPERATORS.md): `ticket < T_hash(L - b - 2 bits - extra_bits)`, that is the
 /// network share target made `extra_bits` bits easier. With `extra_bits = 0` it is exactly [`ticket_wins_share`]. The rarity half
 /// (S >= Cal(b - 4 bits)) is the one of a network share, so every network share is also a pool share and a pool share is `2^extra_bits`
 /// times more frequent. Off-chain only: no consensus rule uses it.

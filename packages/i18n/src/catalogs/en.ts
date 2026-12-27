@@ -108,7 +108,7 @@ export const en = {
   "desktop.earnings.title": "Earnings",
   "desktop.earnings.intro": "Rebuilt from public chain data for {address}: the blocks you won, the shares you were paid for.",
   "desktop.earnings.model":
-    "Miners receive 90% of every block subsidy: 30% of it goes to the winner of the block, 70% is shared among the shares paid in the next block. The other 10% goes to the Development Fund.",
+    "Miners receive 90% of every block subsidy: 30% of it goes to the winner of the block, 70% goes to a share pool that pays the shares each block lists, half to the miner of the share and half to the builder of the block. The other 10% goes to the Development Fund.",
   "desktop.earnings.noAddress": "Set up a wallet or a payout address to see your earnings.",
   "desktop.earnings.empty": "Nothing earned yet. Your blocks and paid shares appear here as soon as the chain records them.",
   "desktop.earnings.today": "Today",
@@ -142,7 +142,7 @@ export const en = {
 
   // Desktop: updates (ADR 0070)
   "desktop.updates.title": "Updates",
-  "desktop.updates.intro": "Updates come from our website and install only when their signature matches the key built into this app.",
+  "desktop.updates.intro": "Updates come from our website, signed with our published key. If this version cannot install them itself, download the new one there and check its signature.",
   "desktop.updates.check": "Check for updates",
   "desktop.updates.checking": "Checking…",
   "desktop.updates.none": "You have the latest version ({version}).",
@@ -151,6 +151,8 @@ export const en = {
   "desktop.updates.installing": "Installing…",
   "desktop.updates.auto": "Check automatically once a day",
   "desktop.updates.devOnly": "Updates are checked by the installed app, not in this development preview.",
+  "desktop.updates.manualIntro": "This app does not update itself. New versions come from our website.",
+  "desktop.updates.manual": "Download a new version from swanomaly.org/download or the project's official GitHub repository. Before you install it, compare its SHA-256 with the published value and check its minisign signature with the key on the download page. Windows may then warn of an unknown publisher (SmartScreen), and Smart App Control, when it is on, blocks the installer with no option to run it anyway. We never ask you to turn off your antivirus or a Windows protection.",
 
   // Mobile: QR scanner (§17.4)
   "mobile.scan.open": "Scan a QR code",
@@ -179,7 +181,7 @@ export const en = {
   "web.download.intro":
     "Every file comes from this website only, with its SHA-256 checksum and a minisign signature. Check a file before you open it: it takes a minute and proves the file is the one we published.",
   "web.download.none":
-    "No version is published yet. The desktop app for Windows, macOS and Linux and the Android app appear here with their checksums and signatures once the first release ships.",
+    "No version is published yet. The desktop app and miner for Windows and Linux appear here with their checksums and signatures once the first release ships. A macOS app, an Android app and a HiveOS archive are not available yet.",
   "web.download.version": "Version {version}, published {date}",
   "web.download.recommended": "Recommended for your system",
   "web.download.allFiles": "All files",
@@ -193,22 +195,22 @@ export const en = {
   "web.download.mb": "{size} MB",
   "web.download.keyTitle": "Our signing key",
   "web.download.keyBody":
-    "Every file and the checksum list are signed with this minisign public key (key id {keyId}). It is also built into the desktop app, which installs an update only when its signature matches.",
+    "Every file and the checksum list are signed with this minisign public key (key id {keyId}). New versions of the desktop app are signed with it too: check them before you install them.",
   "web.download.verifyTitle": "Check a file",
   "web.download.verifyIntro":
-    "First compare the file's SHA-256 checksum with the one listed above, then check the signature with the free minisign tool (minisign on Windows, macOS and Linux, or rsign2).",
+    "Download only from swanomaly.org or the project's official GitHub repository. Before you open a file: compare its SHA-256 checksum with the one listed above, then check its .minisig signature with the free minisign tool (minisign on Windows, macOS and Linux, or rsign2). If either check fails, delete the file and do not run it.",
   "web.download.verifyWindows": "Windows (PowerShell)",
   "web.download.verifyMac": "macOS (Terminal; minisign from Homebrew)",
   "web.download.verifyLinux": "Linux",
   "web.download.verifyOk": "minisign answers \"Signature and comment signature verified\". Any other answer means the file is not ours: delete it.",
   "web.download.warningsTitle": "First-launch warnings",
   "web.download.warningsIntro":
-    "We do not buy code-signing certificates or store accounts yet, so your system does not know our name. That is why it warns you the first time. The signature check above is what proves the file is ours.",
+    "We use no commercial code-signing certificate and no app store, so your system does not know our name and may warn you or block the file. Every file is signed with our own key: the checks above are what show it is ours. We never ask you to turn off your antivirus or a Windows protection.",
   "web.download.warnWindows":
-    "Windows shows \"Windows protected your PC\" (SmartScreen). Select More info, check that the file name matches, then Run anyway.",
+    "Check the SHA-256 and the signature before running the file. Windows SmartScreen may then show \"Windows protected your PC\" and an unknown publisher, because the file has no commercial Windows certificate: select More info, check that the file name matches, then Run anyway. Windows 11 Smart App Control, when it is on, is stricter: it blocks such programs and offers no Run anyway. We do not ask you to turn it off; on such a PC, use the web wallet, or a PC where Smart App Control is off.",
   "web.download.warnMac":
     "macOS says the app cannot be opened because the developer cannot be verified. Control-click the app, choose Open, then Open again. On macOS 15, open System Settings, Privacy & Security, and choose Open Anyway.",
-  "web.download.warnLinux": "On Debian or Ubuntu install the .deb with your software centre or apt; on Fedora or openSUSE install the .rpm with dnf or zypper.",
+  "web.download.warnLinux": "On Debian or Ubuntu install the .deb with your software centre or apt; on Fedora or openSUSE install the .rpm with dnf or zypper. The app with its own node needs Ubuntu 24.04, Debian 13 or another Linux with glibc 2.38 or later: Ubuntu 22.04 and Debian 12 are too old.",
   "web.download.warnAndroid":
     "Android asks you to allow installing unknown apps for your browser or file manager. Allow it for this install only, then turn it off again.",
   "web.download.iphoneTitle": "iPhone and iPad",

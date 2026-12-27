@@ -327,3 +327,5 @@
 .card-note .swn-amount__unit { white-space: normal; }
 .ex-figures--amounts .swn-amount { flex-wrap: wrap; max-width: 100%; white-space: normal; }
 @media (max-width: 389.98px) { .ex-figures--amounts .swn-amount[data-size="lg"] { font-size: clamp(1.125rem, 6vw, 1.5rem); } }
+/* Safari on iPhone enlarges the page for a field under 16px. */
+@supports (-webkit-touch-callout: none) { .ex-term__input { font-size: 16px; } }

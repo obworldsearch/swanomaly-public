@@ -11,7 +11,7 @@ import { AiModelPanel } from "@/components/ai-detail";
 import { AiTableLearns } from "@/components/ai-explain";
 import { AiLiveProvider } from "@/components/ai-live";
 import { Crumbs } from "@/components/Crumbs";
-import { api, publicApiBase } from "@/lib/api";
+import { api, publicApiBase, serverFetch } from "@/lib/api";
 import { famClass } from "@/lib/activity";
 import { drawShare, networkKind } from "@/lib/ai";
 import { figure, short, utc } from "@/lib/format";
@@ -36,7 +36,7 @@ export default async function TablePage({ params }: { params: Promise<{ id: stri
       .network()
       .then((n) => n.node?.chain_id ?? null)
       .catch(() => null),
-    fetchAiHistory(process.env.SWANOMALY_API ?? base),
+    fetchAiHistory(process.env.SWANOMALY_API ?? base, serverFetch),
   ]);
   const t = tables.find((x) => String(x.table_id) === id || x.code === id.toUpperCase());
   if (!t) notFound();

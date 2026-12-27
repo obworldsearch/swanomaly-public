@@ -18,7 +18,7 @@ export default function NotFound() {
           </form>
         }
       >
-        No block, transaction, address or table matches this page. Search for a height, a hash, an address or a table code.
+        No block, transaction, address or table matches this page. A payment appears here only once a block includes it. Search for a height, a hash, an address or a table code.
       </EmptyState>
     </div>
   );

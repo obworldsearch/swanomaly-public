@@ -30,5 +30,6 @@ pub enum ReplayError {
 /// Runs the reference engine of a table (supplied by the node).
 pub trait AttemptReplay: Send + Sync {
     /// Replays the attempt with `seed` on `(table_id, table_version)` against the round's rarity bits `b`.
-    fn replay(&self, table_id: u32, table_version: u32, seed: &Hash, rarity_bits: i64) -> Result<Replayed, ReplayError>;
+    fn replay(&self, table_id: u32, table_version: u32, seed: &Hash, rarity_bits: i64)
+    -> Result<Replayed, ReplayError>;
 }

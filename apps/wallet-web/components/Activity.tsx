@@ -2,6 +2,7 @@
 // Activity: every payment of the wallet's two addresses, pending ones first, and the detail of one payment.
 import { useEffect, useMemo, useState } from "react";
 
+import { memoText, utc } from "@swanomaly/ui";
 import { Amount, Banner, Button, EmptyState, ErrorState, Hash, Icon, ProofStatus, Segmented, Skeleton, SkeletonGroup } from "@swanomaly/ui/components";
 import { type Direction, SLOW_AFTER_MS, confirmationsOf, describeTx, stillPending } from "@swanomaly/wallet";
 
@@ -46,7 +47,7 @@ export function useRows(session: Session): Row[] | null {
     });
     const confirmed: Row[] = chain.txs.map((t) => {
       const v = describeTx(t, own);
-      return { id: t.id, direction: v.direction, title: v.title, counterparty: v.counterparty, amount: t.amount, delta: v.delta, fee: t.fee, sender: t.sender, recipient: t.recipient, memo: t.memo ?? null, height: t.height, confirmations: confirmationsOf(chain.tip, t.height), pending: false, sentAt: null };
+      return { id: t.id, direction: v.direction, title: v.title, counterparty: v.counterparty, amount: t.amount, delta: v.delta, fee: t.fee, sender: t.sender, recipient: t.recipient, memo: memoText(t.memo), height: t.height, confirmations: confirmationsOf(chain.tip, t.height), pending: false, sentAt: null };
     });
     return [...pending, ...confirmed];
   }, [chain.txs, chain.tip, sent, session.accounts]);
@@ -192,7 +193,42 @@ export function Activity({ session }: { session: Session }) {
           </>
         )}
       </Card>
+      <MiningRewards />
     </>
+  );
+}
+
+/** Rewards the two addresses mined. They are not payments, so the list above does not have them. */
+function MiningRewards() {
+  const { earnings } = useChain();
+  if (!earnings || earnings.length === 0) return null;
+  return (
+    <Card title="Mining rewards">
+      <p className="w-muted">Blocks you won and shares paid to you, newest first. A reward becomes spendable 720 blocks after its block, about a day.</p>
+      <ul className="w-rows" aria-label="Mining rewards">
+        {earnings.slice(0, 20).map((e) => (
+          <li key={`${e.kind}-${e.height}-${e.reference}`}>
+            <div className="w-row" data-testid="reward-row">
+              <span className="w-row__icon" data-dir="received" aria-hidden="true">
+                <Icon name="arrow-down" size={20} />
+              </span>
+              <span className="w-row__main">
+                <span className="w-row__title">{e.kind === "block" ? "Block won" : "Shares paid"}</span>
+                <span className="w-row__sub">
+                  Block {e.height.toLocaleString("en-US")}
+                  {e.kind === "share" ? ` · ${e.reference}` : ""}
+                </span>
+              </span>
+              <span className="w-row__end">
+                <Amount value={Number(e.amount)} delta signDisplay="always" />
+                <span className="w-row__meta">{utc(e.timestamp)}</span>
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {earnings.length > 20 ? <p className="w-muted">The 20 latest of {earnings.length.toLocaleString("en-US")} read. The explorer lists your address too.</p> : null}
+    </Card>
   );
 }
 
@@ -306,7 +342,7 @@ export function ActivityDetail({ session, id }: { session: Session; id: string }
           </div>
         ) : null}
       </Card>
-      {row.pending ? <Banner tone="info" title="Waiting for a block">Payments are final once a block includes them. This page updates by itself.</Banner> : null}
+      {row.pending ? <Banner tone="info" title="Waiting for a block">A block comes about every two minutes. A payment counts once a block includes it, and each later block makes it harder to undo. This page updates by itself.</Banner> : null}
     </>
   );
 }

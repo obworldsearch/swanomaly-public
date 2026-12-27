@@ -6,7 +6,10 @@ use swanomaly_primitives::hash::tagged_hash;
 
 use crate::chain::{Step, TASK_VERSION_REAL, initial_model, step_for_table, task_dim};
 use crate::intnet::{Model, ONE, Shape};
-use crate::real::{Dataset, HASH_TAG, MAGIC, PINNED, RealDataError, install, install_dir, installed, step_with};
+use crate::real::{
+    Dataset, HASH_TAG, MAGIC, PINNED, PLACEHOLDER_TESS_HASH, RealDataError, TESS_HASH, TESS_TABLE, install,
+    install_dir, install_tables, installed, step_with,
+};
 
 /// A file of `dim` = 2 features whose label is "first feature above zero"; training records first, held-out records after.
 fn synthetic(n_train: u32, n_held: u32) -> Vec<u8> {
@@ -147,8 +150,41 @@ fn a_file_with_another_hash_is_refused_and_a_missing_file_fails_the_step() {
     }
     assert_eq!(task_dim(9_001, TASK_VERSION_REAL), Some(5));
     assert_eq!(task_dim(14_001, TASK_VERSION_REAL), None);
-    // ADR 0166: nine pinned files (SWX-04 carries the Kepler task).
-    assert_eq!(PINNED.len(), 9);
+    // ADR 0166: nine pinned files (SWX-04 carries the Kepler task); ADR 0172 adds the row of SPA-10.
+    assert_eq!(PINNED.len(), 10);
+}
+
+/// ADR 0172: the committed synthetic placeholder (64 features) is no longer the file the row of SPA-10 pins, so it is refused; the integer
+/// model still learns the placeholder rule from it. A score on synthetic data says nothing about any star.
+#[test]
+fn the_placeholder_file_of_the_training_only_table_is_refused_and_is_learnable() {
+    let bytes: &[u8] = include_bytes!("../testdata/PLACEHOLDER-synthetic-tess-8010.rds");
+    let ds = Dataset::parse(bytes).unwrap();
+    assert_eq!((ds.table_id(), ds.dim(), ds.train_len(), ds.held_len()), (TESS_TABLE, 64, 800, 300));
+    assert_eq!(ds.hash(), PLACEHOLDER_TESS_HASH);
+    // The pinned file is the real one: the placeholder is refused.
+    assert_eq!(install(ds.clone()), Err(RealDataError::WrongHash));
+    assert_ne!(ds.hash(), TESS_HASH);
+    assert_eq!(task_dim(TESS_TABLE, TASK_VERSION_REAL), Some(64));
+    // Logistic: a hidden layer overfits this small set within a few hundred steps (ADR 0172, the long-run study).
+    let mut model = initial_model(TESS_TABLE, 64, 0);
+    let brier = |m: &Model| -> u128 {
+        (0..ds.held_len())
+            .map(|i| {
+                let (f, y) = ds.held_example_at(i);
+                u128::from((m.predict(&f) - if y { ONE } else { 0 }).unsigned_abs()).pow(2)
+            })
+            .sum()
+    };
+    let before = brier(&model);
+    for round in 0..2_000u32 {
+        let t: Vec<[u8; 32]> = (0..32u32)
+            .map(|i| tagged_hash("test/tess", &[&round.to_le_bytes()[..], &i.to_le_bytes()[..]].concat()))
+            .collect();
+        let step = Step { model: &model, train: &t, heldout: &[], lr: 32_768, clip: 262_144, baseline_q16: 0 };
+        model = step_with(&ds, &step).unwrap().0;
+    }
+    assert!(brier(&model) * 4 < before * 3, "{} {before}", brier(&model));
 }
 
 /// With the real files (`SWANOMALY_REAL_DATA_DIR`, files named `<table id>.rds`): the hashes match the pins, and a logistic model trained
@@ -159,6 +195,10 @@ fn real_files_install_and_train() {
     let dir = std::env::var("SWANOMALY_REAL_DATA_DIR").expect("SWANOMALY_REAL_DATA_DIR");
     install_dir(std::path::Path::new(&dir)).expect("the pinned files");
     for p in &PINNED {
+        // ADR 0172: the file of SPA-10 is optional (a genesis without that table has no use for it).
+        if p.table_id == TESS_TABLE && installed(p.table_id).is_none() {
+            continue;
+        }
         let ds = installed(p.table_id).unwrap();
         let mut model = Model::init(Shape { dim: p.dim, hidden: 0 }, &[0; 32]);
         let rounds = 4_000u32;
@@ -208,6 +248,10 @@ fn golden_lines(hidden: usize) -> String {
     use swanomaly_primitives::hash::tagged_hash_parts;
     let mut out = String::new();
     for p in &PINNED {
+        // ADR 0172: the file of SPA-10 has no golden vector yet (it is never mined, so no miner engine computes it).
+        if p.table_id == TESS_TABLE {
+            continue;
+        }
         let ds = installed(p.table_id).expect("installed");
         let mut acc: Vec<u8> = Vec::new();
         for i in 0..256u32 {
@@ -301,4 +345,39 @@ fn real_golden_vectors_of_a_network_match() {
         std::fs::write(&path, &got).unwrap();
     }
     assert_eq!(got, std::fs::read_to_string(&path).unwrap(), "the real-data network vectors changed");
+}
+
+#[test]
+fn only_the_files_of_the_tables_asked_for_are_required() {
+    let dir = std::env::temp_dir().join(format!("real-tables-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // No table: nothing is required, whatever the directory holds.
+    std::fs::write(dir.join("4001.rds"), b"not read").unwrap();
+    assert_eq!(install_tables(&dir, &[]), Ok(()));
+    // A table asked for without its file, with another table's file, or with a file that is not the pinned one, is refused.
+    assert!(install_tables(&dir, &[9_001]).unwrap_err().contains("9001.rds"));
+    std::fs::write(dir.join("9001.rds"), synthetic(10, 5)).unwrap();
+    assert!(install_tables(&dir, &[9_001]).unwrap_err().contains("WrongTable"));
+    let mut same_table = synthetic(10, 5);
+    same_table[4..8].copy_from_slice(&9_001u32.to_le_bytes());
+    std::fs::write(dir.join("9001.rds"), same_table).unwrap();
+    assert!(install_tables(&dir, &[9_001]).unwrap_err().contains("WrongTable"), "two features, the table has five");
+    assert!(install_tables(&dir, &[1]).unwrap_err().contains("NoTask"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With the real files: a directory holding the launch tables only is enough.
+#[test]
+#[ignore = "needs the real files: SWANOMALY_REAL_DATA_DIR=<dir> cargo test -p swanomaly-mined-train -- --ignored"]
+fn the_launch_files_alone_install() {
+    let source = std::path::PathBuf::from(std::env::var("SWANOMALY_REAL_DATA_DIR").expect("SWANOMALY_REAL_DATA_DIR"));
+    let dir = std::env::temp_dir().join(format!("real-launch-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let launch = [1_003, 1_004, 8_006, 9_001, 9_004, 15_001, 23_012];
+    for t in launch {
+        std::fs::copy(source.join(format!("{t}.rds")), dir.join(format!("{t}.rds"))).unwrap();
+    }
+    assert_eq!(install_tables(&dir, &launch), Ok(()));
+    assert!(launch.iter().all(|t| installed(*t).is_some()));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

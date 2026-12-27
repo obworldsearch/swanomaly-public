@@ -9,7 +9,7 @@ service Node {
   rpc GetBlock(BlockRequest) returns (BlockReply);
   rpc GetHeader(BlockRequest) returns (HeaderReply);
   rpc GetAccount(AccountRequest) returns (AccountReply);
-  // Balance after a past block (Discovery Pool inflow for the bonus cap, §13.6); NOT_FOUND once
+  // Balance after a past block; NOT_FOUND once
   // the node no longer keeps the undo records needed.
   rpc GetBalanceAt(BalanceAtRequest) returns (BalanceAtReply);
   rpc SendTransaction(RawRequest) returns (TransactionReply);
@@ -29,6 +29,8 @@ service Node {
   rpc GetSupply(Empty) returns (SupplyReply);
   // The AI model of every table that has one, with its held-out window (ADR 0142); the same figures as JSON-RPC get_model, without the weights.
   rpc GetModels(Empty) returns (ModelsReply);
+  // One model with its weights, at the tip or at a recent height (ADR 0172), so that an off-chain user can fetch and check them.
+  rpc GetModelWeights(ModelWeightsRequest) returns (ModelWeightsReply);
 }
 
 // Pool-only service (docs/POOL-OPERATORS.md): served by swanomaly-pool next to the miner-facing subset of `Node`, never by a node.
@@ -122,7 +124,11 @@ message RawRequest { bytes raw = 1; }
 
 message TransactionReply { bytes id = 1; }
 
-message TemplateRequest { string miner = 1; }
+message TemplateRequest {
+  string miner = 1;
+  // SubscribeWork only: the miner keeps the last body of this stream, so send it only what changed (see TemplateReply.delta).
+  bool short_body = 2;
+}
 
 message TemplateReply {
   uint64 height = 1;
@@ -135,6 +141,11 @@ message TemplateReply {
   bytes template = 9;                // borsh(Template)
   bytes transactions = 10;           // borsh(Vec<SignedTransaction>)
   bytes share_payouts = 12;          // borsh(Vec<ShareLeaf>)
+  // The fields below are only used on a stream whose request set short_body, and never on its first reply.
+  bool delta = 13;                   // the body is described against the previous reply of this stream
+  bool same_transactions = 14;       // the list is the previous one: transactions and transaction_ids are empty
+  bytes transaction_ids = 15;        // otherwise the first 8 bytes of every id, in order; transactions holds those not sent before
+  bool same_share_payouts = 16;      // the list is the previous one: share_payouts is empty
 }
 
 message SubmitReply {
@@ -222,7 +233,7 @@ message SupplyReply {
   uint64 testnet_vesting_locked = 10;
   uint64 loyalty_locked = 11;
   uint64 sponsorship_pool = 13;
-  // Fields 12 (discovery_pool) and 14 (bounty_escrow) were removed by ADR 0143: reserved, do not reuse.
+  // Fields 12 and 14 were removed by ADR 0143: reserved, do not reuse.
   reserved 12, 14;
   uint64 round_pool = 15;
   uint64 operations_balance = 16;
@@ -260,6 +271,22 @@ message ModelInfo {
   string model_hash = 6;   // hex
   HeldoutWindow open_window = 7;   // absent when no run was scored yet
   HeldoutWindow last_frozen = 8;   // absent before the first window closes
+  bool training_only = 9;          // base weight 0: trained on every block, never mined (ADR 0172)
+}
+
+message ModelWeightsRequest {
+  uint32 table_id = 1;
+  optional uint64 height = 2; // the tip when absent
+}
+
+// The model of a table after the block at `height`, with its weights (Q16; layout and hash in intnet.rs).
+message ModelWeightsReply {
+  uint64 height = 1;
+  bytes block_hash = 2;
+  uint32 dim = 3;
+  uint32 hidden = 4;
+  repeated sint32 weights = 5;
+  ModelInfo model = 6;
 }
 
 message ModelsReply {

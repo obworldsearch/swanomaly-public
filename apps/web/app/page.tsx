@@ -19,7 +19,7 @@ import { api, publicApiBase } from "@/lib/api";
 import { type BlockLite, lite } from "@/lib/blocks";
 import { RECORDED_TIP, REPLAY_LABEL } from "@/lib/recorded";
 import { groupOfTable, type GroupKey } from "@/lib/scene";
-import { LAUNCH_TABLES, MAINNET, companion } from "@/lib/site";
+import { LAUNCH_TABLES, MAINNET, MAINNET_LIVE, companion, linkingOpen } from "@/lib/site";
 
 import "./home.css";
 import "./wow.css";
@@ -109,15 +109,15 @@ function Hero() {
             <p className="hero-tagline">Every block is a simulation, and a lesson for an AI.</p>
             {/* The intro paragraph is the largest paint: it appears at once, so LCP does not wait for an animation (§17.8). */}
             <p className="t-lead">
-              Swanomaly miners run scientific simulations of rare events: storms, solar blackouts, superflares, market crashes. Each block also trains a small
-              AI model on real public data. Every node recomputes both, so nobody has to be trusted.
+              Swanomaly miners run scientific simulations of rare events: storms, solar blackouts, superflares, market crashes. Each block also advances small
+              AI models on real public data, computed by every full node. Full nodes check both for themselves: no referee decides which block is valid.
             </p>
             <div className="hero-actions enter enter-3">
               <LinkButton href="/mine" variant="primary" magnetic arrow>
                 Start mining
               </LinkButton>
               <LinkButton href="/ai" variant="secondary">
-                See the AI trained by miners
+                See the AI trained block by block
               </LinkButton>
             </div>
           </div>
@@ -205,7 +205,7 @@ async function TablesNow() {
   );
 }
 
-// ---- The AI trained by the miners --------------------------------------------------------------------
+// ---- The AI trained block by block --------------------------------------------------------------------
 
 async function AiNow() {
   const f = await facts();
@@ -213,13 +213,13 @@ async function AiNow() {
     <section className="band section ai-band" aria-labelledby="ai-title" id="ai">
       <div className="wrap">
         <header className="section-head reveal">
-          <p className="t-eyebrow">The AI trained by the miners</p>
+          <p className="t-eyebrow">The AI trained block by block</p>
           <h2 id="ai-title" className="t-headline">
             An AI that every block teaches, and every node checks
           </h2>
           <p className="t-lead">
-            The block you mine trains the small model of its table, in whole numbers that every node recomputes. Every {MAINNET.windowBlocks} blocks the models sit an exam on records they never
-            studied, against a constant guess. The result is published whatever it is.
+            Seven mined tables, eight training tasks. Each block advances the model of its table and one more that no miner works on, in whole numbers that every full node computes; your miner does not. Every {MAINNET.windowBlocks} blocks the models sit an exam on records
+            they never trained on, against a constant guess. The result is published whatever it is.
           </p>
         </header>
         <AiPulse ai={f.ai} />
@@ -318,8 +318,8 @@ function Verify({ facts }: { facts: Facts }) {
 
 const APPS = [
   { name: "Web wallet", tag: "Any browser", text: "Keys made and kept in your browser, encrypted with your password. Nothing is sent to us." },
-  { name: "Desktop app", tag: "Windows, macOS, Linux", text: "Wallet and miner in one app, with updates that install only when their signature matches our published key." },
-  { name: "Android app", tag: "Phone", text: "Watch your mining computer and get a note when an address you follow is paid." },
+  { name: "Desktop app", tag: "Windows, Linux", text: "Wallet and miner in one app. New versions come from the download page, signed with our published key." },
+  { name: "Android app", tag: "Not available yet", text: "A wallet for an Android phone. It cannot be downloaded yet." },
 ] as const;
 
 function Wallets() {
@@ -332,7 +332,7 @@ function Wallets() {
             One address, two signatures
           </h2>
           <p className="t-lead">
-            Every mainnet address is hybrid: it needs a classical signature (Ed25519) and a post-quantum one (ML-DSA-65) together. It starts with{" "}
+            A new wallet’s mainnet address is hybrid: it needs a classical signature (Ed25519) and a post-quantum one (ML-DSA-65) together. It starts with{" "}
             <code>{MAINNET.addressPrefix}</code>, and your keys never leave your device.
           </p>
         </header>
@@ -376,8 +376,8 @@ function Wallets() {
 const SYSTEMS = [
   {
     name: "Windows",
-    status: "Native miner in test",
-    text: "The native Windows miner is not on the download page yet. Until it is published, a Windows PC can mine through WSL2 with the Linux miner and the same signed packages.",
+    status: "Built and tested, not yet published",
+    text: "The native Windows miner is built and tested on one machine; it appears on the download page with its checksum and signature when the signed release is published. Until then, a Windows PC can mine through WSL2 with the Linux miner and the same signed packages.",
     href: "/mine#windows",
     label: "Windows guide",
   },
@@ -390,8 +390,8 @@ const SYSTEMS = [
   },
   {
     name: "HiveOS",
-    status: "Custom-miner archive",
-    text: "The miner comes as a HiveOS custom-miner archive for Flight Sheets. The HiveOS package is in test and appears on the download page once a signed release is published.",
+    status: "Not available yet",
+    text: "A HiveOS custom-miner archive for Flight Sheets cannot be downloaded yet, and is not yet tested on a real rig.",
     href: "/mine#hiveos",
     label: "HiveOS guide",
   },
@@ -406,7 +406,7 @@ function Mine() {
           <h2 id="mine-title" className="t-headline">
             Mine with the machine you have
           </h2>
-          <p className="t-lead">A processor is enough to take part. An NVIDIA card is much faster on every launch table once the packages carry the NVIDIA engines, which they do not yet, so mining will then favour machines with one.</p>
+          <p className="t-lead">A processor is enough to take part. An NVIDIA card is much faster on every launch table, and the seven mainnet launch packages are built with an NVIDIA engine next to the processor one, so mining favours machines with a card.</p>
         </header>
         <ul className="systems" role="list">
           {SYSTEMS.map((s) => (
@@ -491,7 +491,7 @@ function Discoveries() {
           </svg>
           <div>
             <p className="empty-t">No discovery is confirmed yet</p>
-            <p>The list below stays empty until the founder confirms one. A candidate is not a discovery, and a model score is never one.</p>
+            <p>No list is shown until the founder confirms one. A candidate is not a discovery, and a model score is never one.</p>
           </div>
         </div>
         <p className="section-foot reveal">
@@ -516,14 +516,14 @@ function Pools() {
             With a pool or without
           </h2>
           <p className="t-lead">
-            Near-winning attempts (shares) are replayed by every node and paid in the next block, so small miners are paid steadily, with or without a pool.
+            Near-winning attempts (shares) are replayed by every node and paid by the block of their round, so a reward does not depend only on finding a block, with or without a pool.
           </p>
         </div>
         <ul className="facts-list reveal" role="list">
           <li>Pools are allowed, and you do not need to ask us.</li>
           <li>A pool hands out block templates paying its own address; the miner accepts only templates that pay exactly the pool address you give it.</li>
           <li>That check protects the work, not the payouts: read how a pool counts shares and what fee it keeps.</li>
-          <li>The reference pool, which is being written together with an operator guide, caps its fee at 10 %.</li>
+          <li>The reference pool is in the source repository and caps its fee at 10 %. The operator and node guides are written and will be published.</li>
           <li>
             <Link href="/mine#pools" className="text-link">
               Mining in a pool
@@ -540,8 +540,8 @@ function Pools() {
 const QUESTIONS: ReadonlyArray<readonly [string, string]> = [
   ["Is this a forecast of real events?", "No. Results are simulation-based insight, not real-world forecasts."],
   ["Can I check a block myself?", "Yes. Run the table's engine on the block's nonce and compare the result with the header. A replay costs one simulator run."],
-  ["Do I need a pool?", "No. Shares are paid in the next block, up to 128 per block. Pools are allowed all the same."],
-  ["Does mining train an AI?", "Yes, every block trains the small model of its table, and every node recomputes the step. Every 720 blocks each model is graded on held-out records against a constant guess, and the result is published whatever it is. We promise no result from it."],
+  ["Do I need a pool?", "No. A block pays up to 128 shares of its own round. Pools are allowed all the same."],
+  ["Does mining train an AI?", "Not with mining hardware. Every block advances the small model of its table by one step, and an eighth model that belongs to no mined table, computed by every full node, and more miners do not train them faster. Every 720 blocks each model is graded on held-out records against a constant guess, and the result is published whatever it is. We promise no result from it."],
   ["Can the AI make a discovery?", "No. A model score is a measurement. Only the founder can confirm a discovery, on four proofs, and none is confirmed today."],
 ];
 
@@ -577,6 +577,7 @@ function Questions() {
 // ---- Closing call to action -------------------------------------------------------------------------
 
 function Closing() {
+  const linking = linkingOpen();
   return (
     <section className="closing grain vignette" aria-label="Get started">
       <div className="wrap closing-inner">
@@ -591,17 +592,23 @@ function Closing() {
         <h2 id="closing-title" className="t-display">
           Find the anomaly<span className="dot">.</span>
         </h2>
-        <p className="t-lead">Mine the public testnet, or check a block yourself.</p>
+        <p className="t-lead">
+          {MAINNET_LIVE
+            ? "Run the miner on the mainnet, or check a block yourself in the explorer."
+            : linking
+              ? "Link your testnet address, or check a block yourself in the explorer."
+              : "Read how mining works, or check a block yourself in the explorer."}
+        </p>
         <div className="actions">
-          <LinkButton href="/mine" variant="primary" magnetic arrow>
-            Start mining
+          <LinkButton href={linking ? "/testnet#link" : "/mine"} variant="primary" magnetic arrow>
+            {MAINNET_LIVE ? "Start mining" : linking ? "How to link" : "How to mine"}
           </LinkButton>
           <LinkButton href={companion("explorer")} variant="secondary" external>
             Open the explorer
           </LinkButton>
         </div>
         <p className="fine">
-          For organisations that manage risk: studies, return-period curves, event sets and private compute.{" "}
+          For organisations that manage risk: studies, return-period curves, event sets and private compute are planned, not available yet.{" "}
           <Link href="/enterprise" className="text-link">
             Swanomaly Enterprise
           </Link>

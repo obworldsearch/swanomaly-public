@@ -10,8 +10,10 @@ export interface MinerRow {
   latest: number;
 }
 
-/** The winners of `blocks` (any order), most blocks first; ties go to the more recent winner, then to the address. */
-export function tally(blocks: readonly { height: number; miner: string }[]): MinerRow[] {
+/** The winners of `blocks` (any order), most blocks first; ties go to the more recent winner, then to the address.
+ * The genesis block (height 0) was won by nobody and is left out. */
+export function tally(all: readonly { height: number; miner: string }[]): MinerRow[] {
+  const blocks = all.filter((b) => b.height > 0);
   const byAddress = new Map<string, { blocks: number; latest: number }>();
   for (const b of blocks) {
     const row = byAddress.get(b.miner) ?? { blocks: 0, latest: 0 };

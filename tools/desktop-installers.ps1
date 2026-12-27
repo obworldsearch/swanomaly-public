@@ -23,8 +23,17 @@ pnpm --filter @swanomaly/design-tokens build
 Assert-Done "design tokens build"
 pnpm --filter @swanomaly/desktop build
 Assert-Done "desktop interface build"
+# The licence and the third-party notices, generated from the locked dependencies, installed beside the program. The standard licence
+# texts come with the Rust documentation: if the script says one is missing, run "rustup component add rust-docs" once.
+$notices = Join-Path $root "target\notices\desktop"
+node tools\third-party-notices.mjs $notices --target x86_64-pc-windows-msvc --cargo swanomaly-desktop --npm apps/desktop
+Assert-Done "third-party notices"
+$config = Join-Path $notices "tauri.notices.json"
+$resources = @{}
+foreach ($file in @("LICENSE", "THIRD-PARTY-NOTICES.txt")) { $resources[(Join-Path $notices $file)] = $file }
+[IO.File]::WriteAllText($config, (@{ bundle = @{ resources = $resources } } | ConvertTo-Json -Depth 4))
 Push-Location apps\desktop
-pnpm exec tauri build --bundles nsis --ci
+pnpm exec tauri build --bundles nsis --ci --config $config
 Pop-Location
 Assert-Done "tauri build"
 Assert-NoProfilePath (Join-Path $root "target\release\swanomaly-desktop.exe")

@@ -1,0 +1,3 @@
+# test list: documentation addresses (RFC 5737), made-up node ids
+/ip4/192.0.2.1/tcp/18600/p2p/12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN
+/ip4/198.51.100.2/tcp/18600/p2p/12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo

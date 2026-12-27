@@ -435,7 +435,10 @@ mod tests {
         assert!(b.bad_header_peers.contains(&peers[0]) && b.headers.is_empty() && b.header_request.is_none());
         assert!(b.on_wrong_checkpoint(peers[0], [7; 32]).is_ok(), "the same peer twice is still one peer");
         assert!(b.on_wrong_checkpoint(peers[1], [7; 32]).is_ok());
-        assert!(matches!(b.on_wrong_checkpoint(peers[2], [7; 32]), Err(FastSyncError::CheckpointMismatch(_))), "three different peers: the checkpoint is wrong");
+        assert!(
+            matches!(b.on_wrong_checkpoint(peers[2], [7; 32]), Err(FastSyncError::CheckpointMismatch(_))),
+            "three different peers: the checkpoint is wrong"
+        );
     }
 
     /// M1: the chunk list of an offer is not tied to its size and its length is not bounded: a peer could name millions of chunks (kept in memory
@@ -443,13 +446,25 @@ mod tests {
     #[test]
     fn an_offer_whose_chunks_do_not_match_its_size_is_refused() {
         let chunks = |n: usize| vec![[0u8; 32]; n];
-        let offer = |size: u64, n: usize| SnapshotOffer { height: 200, block_hash: [0xab; 32], state_root: [0; 32], size, chunk_hashes: chunks(n) };
+        let offer = |size: u64, n: usize| SnapshotOffer {
+            height: 200,
+            block_hash: [0xab; 32],
+            state_root: [0; 32],
+            size,
+            chunk_hashes: chunks(n),
+        };
         assert!(offer_is_sane(&offer(2_500_000, 3)));
         assert!(offer_is_sane(&offer(1_000_000, 1)));
         assert!(!offer_is_sane(&offer(2_500_000, 4)), "too many chunks for the size");
         assert!(!offer_is_sane(&offer(2_500_000, 2)), "too few");
         assert!(!offer_is_sane(&offer(0, 1)), "no bytes, one chunk");
-        assert!(!offer_is_sane(&offer(MAX_SNAPSHOT_BYTES + 1, usize::try_from((MAX_SNAPSHOT_BYTES + 1).div_ceil(SNAPSHOT_CHUNK as u64)).unwrap())), "above the bound");
+        assert!(
+            !offer_is_sane(&offer(
+                MAX_SNAPSHOT_BYTES + 1,
+                usize::try_from((MAX_SNAPSHOT_BYTES + 1).div_ceil(SNAPSHOT_CHUNK as u64)).unwrap()
+            )),
+            "above the bound"
+        );
     }
 
     #[test]

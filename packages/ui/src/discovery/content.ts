@@ -102,7 +102,7 @@ export const RUNGS: readonly Rung[] = [
     key: "score",
     name: "A model score",
     tagline: "A measurement of a small AI model",
-    body: "Every 720 blocks, each table's model is scored on simulation runs it never trained on, against a constant baseline guess. The score says how much the model learned. It changes nothing that is accepted or paid.",
+    body: "Every 720 blocks, each table's model is scored on records it never trained on, against a constant baseline guess. The score says how much the model learned. It changes nothing that is accepted or paid.",
     never: "It says nothing about the world and is never a discovery.",
     where: "Shown as a measurement, per table, on the AI page of the explorer.",
   },

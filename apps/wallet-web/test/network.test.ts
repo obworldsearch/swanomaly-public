@@ -17,7 +17,7 @@ test("the mainnet note speaks of the seven launch tables and the cap; the testne
   const main = networkNote("mainnet");
   assert.match(main.body, /Seven launch tables/);
   assert.match(main.body, /20,000,000 SWNM/);
-  assert.match(main.body, /trains a small AI model/);
+  assert.match(main.body, /advances a small AI model that every full node computes/);
   assert.doesNotMatch(main.body, /testnet/i);
   const test = networkNote("testnet");
   assert.match(test.title, /testnet/i);

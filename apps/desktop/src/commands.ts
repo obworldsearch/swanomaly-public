@@ -18,6 +18,17 @@ export interface Config {
   /** The classical (version 0x00) address of the same account. */
   classical_address: string | null;
   payout_address: string | null;
+  /** Run a full node on this computer and mine on it instead of on `node` (solo only). */
+  local_node: boolean;
+  /** "Help the network": other nodes may connect to the node on this computer. Off unless the user turned it on. */
+  help_network: boolean;
+  /** The port is forwarded on the router by hand; otherwise the app asks the router (UPnP). */
+  help_manual: boolean;
+  help_port: number;
+  help_max_peers: number;
+  help_upload_mb: number;
+  /** When Windows starts the app, resume mining if it was on. Off unless the user ticked it. */
+  mine_at_sign_in: boolean;
   power: Power;
   theme: "ink" | "paper";
   onboarded: boolean;
@@ -32,6 +43,8 @@ export interface MinerStatus {
   table: [number, number] | null;
   difficulty_bits: number | null;
   mining_table: boolean;
+  /** The engine of the current table is being fetched and checked. */
+  loading_engine: boolean;
   attempts_per_second: number;
   attempts: number;
   shares: number;
@@ -44,13 +57,32 @@ export interface MinerStatus {
   error: string | null;
 }
 
+/** The local node's figures; absent (`null`) when mining does not run on one. */
+export interface LocalNode {
+  state: "starting" | "no_peers" | "syncing" | "synced" | "stopped";
+  height: number;
+  best_height: number;
+  peers: number;
+  /** Mining goes through the remote node meanwhile: the own node is catching up, out of step or not running. */
+  fallback?: boolean;
+  /** With "Help the network": where the request to be reachable stands; empty otherwise. */
+  reach?: string;
+}
+
 export interface State {
+  /** The app starts when the user signs in to Windows; `null` or absent where this is not offered. */
+  start_with_windows?: boolean | null;
+  local_node?: LocalNode | null;
+  /** The download carries a node and its network. */
+  own_node_available?: boolean;
   config: Config;
   wallet: { exists: boolean; unlocked: boolean; address: string | null; classical_address: string | null; payout_only: string | null };
   miner: MinerStatus;
   cores: number;
   /** Whether this build can join the mainnet: open only when every launch value is set; `missing` says what is not, in plain words. */
   mainnet: MainnetInfo;
+  /** This download carries a test network: its coins have no value and it is not the public chain. */
+  test_network?: boolean;
 }
 
 export interface MainnetInfo {
@@ -138,6 +170,18 @@ export interface DeviceSettings {
   gpu_enabled: boolean;
   gpu_power_limit_w: number | null;
   gpu_temp_limit_c: number;
+  /** The processor and the cards mine at the same time; otherwise, with both on, each table goes to what measures fastest. */
+  simultaneous?: boolean;
+  /** Cards turned off: bit i for the NVIDIA card of index i. */
+  gpus_off?: number;
+  /** Processor threads; 0 follows the power profile. */
+  cpu_threads?: number;
+}
+
+/** The rate of one device that mines the current table: `cpu`, or `gpu<index>`. */
+export interface DeviceRate {
+  device: string;
+  attempts_per_second: number;
 }
 
 export interface CpuInfo {
@@ -166,6 +210,9 @@ export interface Devices {
   gpus: GpuInfo[];
   settings: DeviceSettings;
   paused_for_heat: boolean;
+  /** Each device that mines now, and all of them together. */
+  device_rates?: DeviceRate[];
+  attempts_per_second?: number;
   mining: boolean;
 }
 
@@ -192,6 +239,61 @@ export type Health = {
   api: { ok: true; height: number } | { ok: false; error: string };
   node: { ok: true; network: string; height: number } | { ok: false; error: string };
 };
+
+/** The user's choices for the optional scientific computing (all off until turned on). */
+export interface ScienceSettings {
+  enabled: boolean;
+  /** Version of the consent text accepted; 0 for none. */
+  consent: number;
+  /** Empty: the official science server. */
+  hub_url: string;
+  /** Empty: no link to a Discovery Explorer. */
+  explorer_url: string;
+  cpu_threads: number;
+  cpu_percent: number;
+  gpu: boolean;
+  gpu_percent: number;
+  memory_mb: number;
+  network_mb_per_day: number;
+}
+
+export type ScienceState = "off" | "connecting" | "computing" | "waiting" | "paused" | "unreachable" | "stopped";
+
+export interface ScienceView {
+  settings: ScienceSettings;
+  hub: string;
+  official_hub: string;
+  consent_text: string;
+  consent_version: number;
+  status: {
+    state: ScienceState;
+    detail: string;
+    task: string | null;
+    domain: string | null;
+    purpose: string | null;
+    device: string | null;
+    done: number;
+    count: number;
+  };
+  history: {
+    accepted: number;
+    refused: number;
+    candidates: number;
+    tasks: Record<string, { domain: string; purpose: string; accepted: number; refused: number }>;
+    entries: Array<{ unix: number; task: string; domain: string; device: string; candidates: number; verdict: string; seconds: number }>;
+    day: number;
+    day_bytes: number;
+    total_bytes: number;
+    /** What the server measured, per device, since it last started. */
+    /** The server's figures for all volunteers, as last read: identities are pseudonyms, not people. */
+    collective: { since: number | null; identities: number; active: number; returned: number; validated: number } | null;
+    measured: Record<string, { units: number; accepted: number; refused: number; champions: number; tasks: Record<string, { units: number; accepted: number; champions: number; gain_ppm: number }> }>;
+  };
+  identifiers: Array<{ device: string; public_id: string }>;
+  statistics_link: string | null;
+  cores: number;
+  gpu_available: boolean;
+}
 
 declare global {
   interface Window {
@@ -242,15 +344,20 @@ export const commands = {
   /** Quote and send of everything the classical account can spend, to the hybrid address. */
   sweepQuote: () => call<Quote>("wallet_sweep_quote"),
   sweep: () => call<{ id: string; fee: string; amount: string }>("wallet_sweep"),
+  setStartWithWindows: (on: boolean) => call<State>("autostart_set", { on }),
   startMiner: () => call<State>("miner_start"),
   stopMiner: () => call<State>("miner_stop"),
   minerStatus: () => call<MinerStatus>("miner_status"),
+  localNode: () => call<LocalNode | null>("local_node_status"),
   benchmark: (seconds: number) => call<{ attempts_per_second: number; threads: number; table: string }>("benchmark", { seconds }),
   health: () => call<Health>("connection_health"),
   logs: () => call<{ lines: string[] }>("logs"),
   devices: () => call<Devices>("devices"),
   saveDevices: (s: DeviceSettings) => call<Devices>("devices_save", s),
   earnings: () => call<EarningsData>("earnings"),
+  science: () => call<ScienceView>("science_state"),
+  saveScience: (s: ScienceSettings) => call<ScienceView>("science_save", s),
+  forgetScience: () => call<ScienceView>("science_forget"),
   /** The AI models trained by the blocks (GET /v1/ai, and the history of closed windows when the API has it); null when the answer is not the expected shape. */
   ai: () => call<unknown>("ai").then(parseAiData),
   /** Saves a file to the Downloads folder; resolves to its path. */

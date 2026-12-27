@@ -215,7 +215,7 @@ const everyString = (v: unknown): string[] => (typeof v === "string" ? [v] : Arr
 
 test("the public wording: no banned word, no date, no promise, and a score or a candidate is never called a discovery", () => {
   const all = everyString([CRITERIA, SIGNATURE_STEP, RUNGS, STAGES, BIAS, NEVER, CAVEAT]).join("\n");
-  for (const re of [new RegExp(BANNED + "|reflet|calibrat|provisional|10\\^8|\\bneb\\b|\\bau" + "rb\\b", "i"), /\d{4}-\d{2}-\d{2}|\b(19|20)\d{2}\b/, /coming soon|will be found|price|yield|profit|\bengine\b/i]) {
+  for (const re of [new RegExp(BANNED + "|reflet|calibrat|provisional|10\\^8|\\bn" + "eb\\b|\\bau" + "rb\\b", "i"), /\d{4}-\d{2}-\d{2}|\b(19|20)\d{2}\b/, /coming soon|will be found|price|yield|profit|\bengine\b/i]) {
     assert.equal(re.exec(all)?.[0], undefined, `${re} matched`);
   }
   for (const r of RUNGS.filter((x) => x.key !== "discovery")) {
@@ -227,6 +227,6 @@ test("the source files hold no banned word either", () => {
   const dir = new URL("../src/discovery/", import.meta.url);
   for (const f of readdirSync(dir)) {
     const text = readFileSync(new URL(f, dir), "utf8");
-    assert.doesNotMatch(text, new RegExp(BANNED + "|calibrat|provisional curves|10\\^8|\\bneb\\b", "i"), f);
+    assert.doesNotMatch(text, new RegExp(BANNED + "|calibrat|provisional curves|10\\^8|\\bn" + "eb\\b", "i"), f);
   }
 });

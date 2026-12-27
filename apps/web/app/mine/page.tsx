@@ -12,11 +12,11 @@ import { RewardDiagram } from "@/components/Diagrams";
 import { OsTabs, type OsId } from "@/components/OsTabs";
 import { BENCH, speedup } from "@/lib/bench";
 import { loadRelease, platformOf } from "@/lib/release";
-import { LAUNCH_TABLES, NETWORK, minerCommand } from "@/lib/site";
+import { LAUNCH_TABLES, LINK_DEADLINE, MAINNET_LIVE, NETWORK, linkingOpen, minerCommand } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Mine",
-  description: "Mine Swanomaly on Windows, Linux or HiveOS with your processor or an NVIDIA graphics card: how it works, measured speeds, pools, and the steps to start.",
+  description: "Mine Swanomaly on Windows or Linux with your processor or an NVIDIA graphics card: how it works, measured speeds, pools, and the steps to start.",
 };
 export const dynamic = "force-dynamic";
 
@@ -43,10 +43,10 @@ export default async function Mine() {
 
   const windows = (
     <div className="os-panel">
-      <Callout tone="info" title="Status of the Windows build: in test">
+      <Callout tone="info" title="Status of the Windows build: built and tested, not yet published">
         <p>
-          The native Windows miner is in test and is not on the download page yet. The first build uses the processor only; NVIDIA engines for Windows
-          are being finished, and the Linux packages do not carry an NVIDIA engine yet either. Until the Windows build is published, use the WSL2 route below.
+          The native Windows miner is built and tested on one machine; it appears here with its checksum and signature when the signed release is published. Until then,
+          use the WSL2 route below.
         </p>
       </Callout>
       <p>
@@ -59,8 +59,9 @@ export default async function Mine() {
             "Download and check",
             <p key="w1">
               Get the Windows miner (<code>swanomaly-miner.exe</code>, in a zip) from the <Link href="/download">download page</Link>. Compare its SHA-256 and check its
-              signature before you run it. If Windows SmartScreen warns about a build that is not signed with a Windows code-signing certificate, check the file
-              first; we do not ask you to turn a Windows protection off.
+              signature before you run it. The programs have no commercial Windows certificate: once the checks
+              pass, SmartScreen may still warn of an unknown publisher (More info, then Run anyway), and Smart App Control, when it is on, blocks them with no such
+              button. We never ask you to turn off your antivirus or a Windows protection. <Link href="/download#warnings">What the warnings mean</Link>.
             </p>,
           ],
           [
@@ -74,8 +75,7 @@ export default async function Mine() {
             "Run it",
             <>
               <p>
-                Give the miner the entry points of the network and your payout address. Press Ctrl+C to stop. Leave out <code>--gpu</code> to mine on the processor
-                (the first Windows build does).
+                Give the miner the entry points of the network and your payout address. Press Ctrl+C to stop. Leave out <code>--gpu</code> to mine on the processor.
               </p>
               <Code label="PowerShell" copyLabel="the miner command">{windowsCommand}</Code>
             </>,
@@ -125,16 +125,24 @@ export default async function Mine() {
     </div>
   );
 
+  // The archive is named by the release; until a release lists it, it cannot be downloaded.
+  const hiveRelease = release?.files.some((f) => /hiveos/i.test(f.name)) ?? false;
   const hive = (
     <div className="os-panel">
+      <Callout tone="note" title={hiveRelease ? "Not yet tested on a real rig" : "Not available yet, and not yet tested on a real rig"}>
+        <p>
+          {hiveRelease ? null : "No HiveOS archive can be downloaded today. "}It has only been tried on an Ubuntu 22.04 emulation of HiveOS. It needs a HiveOS image based on Ubuntu
+          22.04 or later. For a graphics card it needs a recent NVIDIA driver and a Turing card (GTX 16, RTX 20) or newer: GTX 10xx and older cards have no engine.
+        </p>
+      </Callout>
       <p>
-        The miner comes as a HiveOS custom-miner archive (<code>swanomaly-miner-&lt;version&gt;-hiveos.tar.gz</code>) on the <Link href="/download">download page</Link>. Check its SHA-256 first. In
+        The miner comes as a HiveOS custom-miner archive (<code>swanomaly-miner-hiveos-&lt;version&gt;.tar.gz</code>). {hiveRelease ? <>It is on the <Link href="/download">download page</Link>; check its SHA-256 first. </> : "Once it is on the download page, check its SHA-256 first. "}In
         the Hive web console, open Flight Sheets, choose Miner: Custom, then Setup Miner Config.
       </p>
       <Facts
         items={[
           ["Installation URL", <>The link of the <code>.tar.gz</code></>],
-          ["Miner name", <code key="m">swanomaly</code>],
+          ["Miner name", <code key="m">swanomaly-miner-hiveos</code>],
           ["Hash algorithm", "Leave it empty"],
           ["Wallet", `Your Swanomaly payout address (starts with ${NETWORK.addressPrefix})`],
           ["Pool URL", "Your node’s gRPC endpoint. Left empty, the miner uses the default public node of its release."],
@@ -142,35 +150,49 @@ export default async function Mine() {
         ]}
       />
       <p>
-        The miner uses the processor, and with <code>--gpu</code> the card’s engine where the table package carries one. Hive shows attempts per second as kH/s. The HiveOS
-        package is in test and appears on the download page once a signed release is published.
+        The miner uses the processor, and with <code>--gpu</code> the card’s engine where the table package carries one. <code>--mode</code> chooses <code>cpu</code>, <code>gpu</code>, <code>cpu+gpu</code> or <code>auto</code>. Mining on several graphics cards is experimental: it has not yet been validated on several physical cards. Hive shows attempts per second as kH/s.
       </p>
     </div>
   );
+
+  const linking = linkingOpen();
 
   return (
     <Page>
       <PageHero
         eyebrow="Mine"
         title="Mine with the machine you have"
-        lead="Every attempt runs a scientific simulation, and every node can run it again to check it. A processor is enough to take part. An NVIDIA card is much faster on every launch table once the packages carry the NVIDIA engines, which they do not yet, so mining will then favour machines with one."
+        lead="Every attempt runs a scientific simulation, and every node can run it again to check it. A processor is enough to take part. An NVIDIA card is much faster on every launch table, and the seven mainnet launch packages are built with an NVIDIA engine next to the processor one, so mining favours machines with a card."
         seed={5}
       >
         <ButtonLink href="/download" arrow>
           Download
         </ButtonLink>
-        <ButtonLink href="/testnet" variant="secondary">
-          Testnet details
+        <ButtonLink href={linking ? "/testnet#link" : "/testnet"} variant="secondary">
+          {linking ? "Link your testnet address" : "Testnet program"}
         </ButtonLink>
       </PageHero>
 
       <Section id="steps" eyebrow="Start" title="Pick your system, then follow the steps">
+        {MAINNET_LIVE ? null : (
+          <Callout tone="info" title="The mainnet has not started">
+            <p>
+              The public testnet is closed and the mainnet has not started, so there is nothing to mine yet. The commands below carry the mainnet values: they work when the
+              mainnet starts.
+              {linking ? (
+                <>
+                  {" "}If you mined on the testnet, link your address before {LINK_DEADLINE}: <Link href="/testnet#link">how to link</Link>.
+                </>
+              ) : null}
+            </p>
+          </Callout>
+        )}
         <div className="mine-status">
           <p className="detect">
             <Icon name={detected ? "check-circle" : "info"} size={20} />
             {detected === "windows" || detected === "linux"
               ? `Your browser says you are on ${detected === "windows" ? "Windows" : "Linux"}. The first tab is the one for it; the others are one click away.`
-              : "The mining guide covers Windows, Linux and HiveOS. Pick yours."}
+              : "The mining guide covers Windows and Linux, and HiveOS, which is not yet tested on a real rig. Pick yours."}
           </p>
           <p className="mine-state">
             <StatusChip status="now" />
@@ -179,7 +201,7 @@ export default async function Mine() {
                 A signed release is published: version {release.version}, {release.date.slice(0, 10)}.
               </span>
             ) : (
-              <span>In test. No signed release is published yet; the miner appears on the download page with its checksums and signatures once one is.</span>
+              <span>No signed mainnet release is published yet; the miner appears on the download page with its checksums and signatures once one is.</span>
             )}
           </p>
         </div>
@@ -207,13 +229,13 @@ export default async function Mine() {
               steady work: expect your processor to run hot, and mind your electricity bill and your machine’s cooling.
             </p>
           </Card>
-          <Card title="NVIDIA GPU" tag="Engines written, not in the packages yet">
+          <Card title="NVIDIA GPU" tag="In the launch packages">
             <p>
-              Each of the seven mainnet launch tables has a CUDA engine in its sources, and the speeds below were measured with them. The signed packages published so far carry the processor engine only: with <code>--gpu</code>, the miner then
-              warns that the package has no CUDA engine for this host and mines on the processor. NVIDIA engines are being added to the packages. Once a package carries one, on the computer measured below the card is about 4 times faster than the
-              processor on ATM-03 and about 57 times faster on SWX-04, so a machine with a card would do several times the work of a processor-only machine: mining then favours machines with a GPU. On the public testnet, which draws from its own twelve tables, ATM-11 and ATM-03 have no CUDA engine at all.
+              Each of the seven mainnet launch tables has a CUDA engine, and the speeds below were measured with them. The mainnet launch packages are built with it next to the processor engine. If a package has no CUDA engine for your host, the miner
+              warns you and mines on the processor. On the computer measured below the card is about 4 times faster than the
+              processor on ATM-03 and about 57 times faster on SWX-04, so a machine with a card does several times the work of a processor-only machine: mining favours machines with a GPU.
             </p>
-            <p>An NVIDIA card with a current driver is needed. Other graphics cards are not supported yet.</p>
+            <p>An NVIDIA card of the Turing generation (GTX 16, RTX 20) or newer, with a current driver, is needed: GTX 10xx and older cards have no engine. Other graphics cards, AMD included, are not used: such a computer mines on the processor. macOS is not supported: a Mac cannot mine the seven launch tables today.</p>
           </Card>
         </Cards>
         <h3>Measured speeds</h3>
@@ -308,7 +330,7 @@ export default async function Mine() {
             That check protects the work, not the payouts. Once the pool is paid, whether and how much it pays you depends on its operator. Pick one you have reason to trust, and read
             how it counts shares and what fee it keeps.
           </li>
-          <li>The reference pool, which is being written together with an operator guide, caps its fee at 10 %. Another pool may set its own terms.</li>
+          <li>The reference pool is in the source repository and caps its fee at 10 %. The pool operator guide is written and will be published with the code; the node guide is on the <Link href="/run-a-node">run your own node</Link> page. Another pool may set its own terms.</li>
         </ul>
       </Section>
 
@@ -316,25 +338,24 @@ export default async function Mine() {
         <div className="split">
           <div className="pg-body">
             <p>
-              Every subsidy is split: 10 % to the Development Fund and 90 % to miners. Of the miners’ 90 %, the block winner earns 30 % plus half of the fees, and 70 % goes to a share pool
-              that is paid in the next block, equally per share, to the paid shares of the round: the lowest tickets, at most 128 per block. In era 0, a block of 10 SWNM pays 1.00 to the fund,
-              2.70 to the winner and 6.30 to the shares. About 64 shares are expected per block, so small miners are paid often, with or without a pool. A share pool that is not paid is
-              carried into the next block’s pool.
+              Every subsidy is split: 10 % to the Development Fund and 90 % to miners. Of the miners’ 90 %, the block winner earns 30 % plus half of the fees, and 70 % goes to a share pool.
+              A block pays the shares of its own round that it lists, at most 128: each is worth 1/1,024 of the pool, half for the miner of the share and half for
+              the builder of the block. Once the pool has filled, about 65 % of the miners’ part goes to block builders and 35 % to share miners (measured on a development chain over 400 blocks: 65.1 % and 34.9 %). In era 0, once the 30-day launch ramp is over, a block of 10 SWNM pays 1.00 to the fund,
+              2.70 to the winner and 6.30 to the share pool. About 64 shares are expected per block, with or without a pool; no amount or frequency is promised. What is not paid
+              stays in the pool.
             </p>
             <p>
-              Nobody can promise you a result: what you earn depends on your share of the network’s attempts, which keeps changing. Electricity and hardware wear are yours. On the testnet,
-              the coins have no value.
+              Nobody can promise you a result: what you earn depends on your share of the network’s attempts, which keeps changing. Electricity and hardware wear are yours. Nothing here is a promise of any value or of a market.
             </p>
           </div>
           <div className="dg-frame">
             <RewardDiagram />
           </div>
         </div>
-        <h3>The AI trained by mining</h3>
+        <h3>The AI trained block by block</h3>
         <p>
-          In the protocol, not yet scored. Each AI table has a small model that every node trains the same way, in integer arithmetic, on the simulator runs it has already replayed; its accuracy is published from block 720 on. Earlier tests of mined
-          training measured a very small benefit: on some tables a model beats a one-line rule by a small margin, and on others it learns nothing useful. We promise no result, and the AI only proposes: it never
-          decides or confirms anything. <Link href="/how-it-works#c4">How the AI works</Link>.
+          In the protocol, not yet scored. Each launch table has a small model that every full node advances by one step per block, in integer arithmetic, on records of a real public data file. Mining computes none of it (a full node on your computer would compute it), and more miners do not train it
+          faster. Scoring starts at block 720 and the first score appears when the first window closes, at block 1,439. We promise no result: a model decides and confirms nothing. <Link href="/how-it-works#c4">How the AI works</Link>.
         </p>
         <h3>What is public</h3>
         <p>

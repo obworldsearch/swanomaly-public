@@ -8,7 +8,7 @@ import { PageArt } from "@/components/PageArt";
 const PLACES: ReadonlyArray<readonly [href: string, label: string]> = [
   ["/", "Home"],
   ["/how-it-works", "How it works"],
-  ["/testnet", "The public testnet"],
+  ["/testnet", "Testnet program"],
   ["/mine", "Mine"],
   ["/docs", "Documentation"],
   ["/contact", "Contact"],

@@ -1,3 +1,4 @@
+// Pairing is offered on test builds only: no released program on the mining computer can show a pairing code yet.
 // Paired rigs (§17.4, ADR 0042): one relay connection for the phone, one Noise session per rig.
 // The phone's relay key, its Noise key and each rig's pairing (pre-shared key, pinned key) are kept
 // in secure storage; statistics live in memory only.
@@ -242,3 +243,6 @@ export class RigHub {
     this.update(mailbox, { note: `Sent ${action}…` });
   }
 }
+
+/** Whether this build offers to pair a mining computer. No released desktop app or miner shows a pairing code yet. */
+export const pairingOffered = (network: string): boolean => network === "devnet";

@@ -1,17 +1,17 @@
 Swanomaly Miner @VERSION@ - command line, Windows 64-bit
 =======================================================
 
-This is the command-line miner of Swanomaly. It is made for the public testnet. Testnet
-coins are not money: they are for testing the network and the miner.
+This is the command-line miner of Swanomaly, made for the mainnet. The public testnet is
+closed. Mining uses electricity and wears hardware; rewards are not guaranteed.
 
 What you need
 -------------
 * Windows 10 or 11, 64-bit, with an internet connection.
-* A payout address of the testnet (create one with the Swanomaly Miner desktop app, or use any
-  testnet address you control).
+* A payout address (create one with the Swanomaly Miner desktop app, or use any address you
+  control).
 
-The miner uses the processor. Graphics-card (GPU) engines for Windows are coming: this build
-accepts --gpu but has no Windows GPU engine yet, so it mines with the processor.
+The miner uses the processor; with --gpu it also uses an NVIDIA graphics card, through the CUDA
+engine of each table's signed package and the NVIDIA driver already on your PC.
 
 1. Check the file you received
 ------------------------------
@@ -19,13 +19,18 @@ In PowerShell, compare the result with the SHA-256 published next to the downloa
 
     Get-FileHash .\swanomaly-miner-@VERSION@-windows-x64.zip -Algorithm SHA256
 
+Then check its signature (the .minisig file) with the free minisign tool and the public key
+published on https://swanomaly.org/download:
+
+    minisign -Vm .\swanomaly-miner-@VERSION@-windows-x64.zip -P <public key>
+
 This build is not signed with a Windows code-signing certificate. A SHA-256 only tells you the
 file is the one that was listed: get the value from a source you trust.
 
 Windows may stop an unsigned program. A SmartScreen warning can be passed with "More info", then
 "Run anyway", once you have checked the file. Windows 11 "Smart App Control", when it is on, is
-stricter: it can block the program and offers no way to allow only this one. We do not ask you to
-turn a Windows protection off.
+stricter: it can block the program and offers no way to allow only this one. We never ask you to
+turn off your antivirus or a Windows protection.
 
 2. First run
 ------------
@@ -41,20 +46,24 @@ processor makes.
 
 3. Mine
 -------
-    .\swanomaly-miner.exe --payout YOURADDRESS --node @NODE@ --package-source @PACKAGES@ --release-key @RELEASE_KEY@
+    .\swanomaly-miner.exe --payout YOURADDRESS --node @NODE@
 
 YOURADDRESS is the address of your wallet. A new wallet gives a hybrid (quantum-resistant) address by
-default; use that one. The miner accepts hybrid and classical addresses.
+default; use that one. The miner accepts hybrid and classical addresses. Add --gpu for an NVIDIA card,
+and --pool POOLADDRESS with the pool's endpoint in --node to mine for a pool.
 
---node is the public testnet node, --package-source the place the signed table packages are
-downloaded from, and --release-key the public key those packages must be signed with (a public
-key, not a secret). Put them in miner.toml (section 4) to type them once.
+On the mainnet the miner knows where the signed table packages are and which public key they must be
+signed with; --package-source and --release-key override both.
 
-Engines are not inside the zip: for each table the network asks for, the miner downloads the
-table's signed package, checks its signature and the hash recorded on the chain, and only then
-loads the engine (the AVX2 build when your processor has AVX2, the portable build otherwise).
-Packages are cached, so each one is downloaded once. A package that fails a check is refused and
-never run.
+When the zip has a network\packages folder, the engines come with it and nothing is downloaded for
+them. In both cases the miner checks a package's signature and the hash recorded on the chain before
+it loads the engine (the AVX2 build when your processor has AVX2, the portable build otherwise). A
+package that fails a check is refused and never run. There is no engine built into the program for the
+mainnet tables: without its package a table is not mined.
+
+With your own node (when the zip has swanomaly-node.exe; see LOCAL-NODE.txt):
+
+    .\swanomaly-miner.exe --local-node --payout YOURADDRESS
 
 Useful options:
 
@@ -63,7 +72,7 @@ Useful options:
     --node URL          use another node, for example http://127.0.0.1:28546 for a local one
     --pool ADDRESS      mine for a pool: the miner then accepts only templates that pay
                         exactly the pool address, and --payout is your worker address
-    --gpu               use the GPU engine of a package (coming on Windows: not available yet)
+    --gpu               also mine on an NVIDIA card (the faster of processor and card per table)
     --no-builtin        use only engines from signed packages, never the built-in ones
 
 Press Ctrl+C to stop. Mining keeps the processor busy: watch your temperatures, and keep a
@@ -79,12 +88,18 @@ Save this as miner.toml and run  .\swanomaly-miner.exe --config miner.toml
     [wallet]
     payout_address = "YOURADDRESS"
 
-    [packages]
-    sources = ["@PACKAGES@"]
-    release_key = "@RELEASE_KEY@"
-
     [devices]
     cpu = { enabled = true, threads = "auto" }
+
+Scientific computing (optional, separate program)
+-------------------------------------------------
+swanomaly-science.exe is not the miner and is never started by it. It is voluntary and unpaid:
+no coins, no reward. Run it without options to read what it does, then, if you want to take part:
+
+    .\swanomaly-science.exe --opt-in --cpu-threads 1
+
+On Windows it cannot see what the miner uses: give it --mining-threads N (and --gpu-mining when
+the card mines) so that mining keeps priority. --help lists the limits. Ctrl+C stops it.
 
 Where files go
 --------------

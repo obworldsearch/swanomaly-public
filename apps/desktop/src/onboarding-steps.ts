@@ -1,4 +1,6 @@
 // Onboarding as a list of steps (welcome, benchmark, wallet, pool or solo, summary). Pure helpers for the step indicator.
+import type { Config } from "./commands.ts";
+
 export const ONBOARDING_STEPS = [
   { id: "welcome", label: "Welcome" },
   { id: "benchmark", label: "Benchmark" },
@@ -37,4 +39,31 @@ export function modeOf(pool: string | null | undefined): Mode {
 export function modeReady(mode: Mode, i: { hasPayout: boolean; poolAddress: string; poolNode: string }): boolean {
   if (!i.hasPayout) return false;
   return mode === "solo" || (i.poolAddress.trim().length > 0 && i.poolNode.trim().length > 0);
+}
+
+/** What the settings and the keychain say about the wallet of this computer. */
+export interface StoredWallet {
+  /** A recovery phrase is stored for this network. */
+  exists: boolean;
+  address?: string | null;
+  payout_only?: string | null;
+}
+
+/**
+ * The wallet step: a stored phrase whose address the settings do not know (settings lost or reset) is only unlocked, which gives the
+ * address back; a stored phrase is never offered "Create" or "Import", which would replace it.
+ */
+export function walletPanel(w: StoredWallet): "choose" | "unlock" | "stored" {
+  if (!w.exists) return "choose";
+  return w.address ? "stored" : "unlock";
+}
+
+/** Whether setup leaves the wallet step out: something is already stored and the miner has an address to pay. */
+export function skipsWalletStep(w: StoredWallet): boolean {
+  return (w.exists || Boolean(w.payout_only)) && Boolean(w.address || w.payout_only);
+}
+
+/** The settings the pool-or-solo step saves. A pool gives the work itself, so it also turns the node on this computer off. */
+export function modeConfig(config: Config, mode: Mode, pool: { address: string; node: string }): Config {
+  return { ...config, pool: mode === "pool" ? pool.address.trim() : null, node: mode === "pool" ? pool.node.trim() : config.node, local_node: mode === "solo" && config.local_node };
 }

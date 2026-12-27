@@ -1,6 +1,6 @@
 //! # swanomaly-pool
 //!
-//! The reference mining pool of Swanomaly (an internal working paper, an internal working paper section 5.1). The chain has no notion of a
+//! The reference mining pool of Swanomaly (`docs/POOL-OPERATORS.md`, an internal working paper section 5.1). The chain has no notion of a
 //! pool: a pool is an operator whose own address is the miner address of every template it hands out, so every block and every paid share
 //! its miners find pays the pool, and the pool pays its members off the chain, by its own books. Nothing here changes what the chain pays.
 //!

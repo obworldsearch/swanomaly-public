@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Hash } from "@swanomaly/ui/components";
 
 import { famClass } from "@/lib/activity";
-import { brierText, closesAtOf, curveOf, decimal, feedRows, firstClose, percentText, skillNumber, skillSentence } from "@/lib/ai";
+import { brierText, closesAtOf, curveOf, decimal, feedRows, firstClose, percentText, skillNumber, skillSentence, stepsSource } from "@/lib/ai";
 import { figure } from "@/lib/format";
 
 import { useAiLive } from "./ai-live";
@@ -54,7 +54,9 @@ export function AiModelPanel({ tableId, code }: { tableId: number; code: string 
             <h2 id="aim-h" className="t-h2">
               AI model of {code}
             </h2>
-            <p className="card-note">It trains on every block won on this table, and is graded against its own constant guess every {figure(size)} blocks.</p>
+            <p className="card-note">
+              {m.training_only ? "Every node trains it as it applies each block of the chain, and it is" : "It trains on every block won on this table, and is"} graded against its own constant guess every {figure(size)} blocks.
+            </p>
           </div>
         </div>
         <div className="ai-panel__top">
@@ -63,7 +65,9 @@ export function AiModelPanel({ tableId, code }: { tableId: number; code: string 
             <p className="ai-panel__count">
               <Count value={steps(tableId)} intro={false} />
             </p>
-            <p className="ai-card__note">One per block won on this table, {figure(m.k)} examples each.</p>
+            <p className="ai-card__note">
+              {stepsSource(m.training_only)} {figure(m.k)} examples each.
+            </p>
           </div>
           <div className="ai-panel__gauge">
             <p className="ai-card__label">Skill against its constant guess</p>
@@ -186,10 +190,10 @@ export function AiModelPanel({ tableId, code }: { tableId: number; code: string 
             <h2 id="ai-mine-h" className="t-h2">
               Latest lessons
             </h2>
-            <p className="card-note">The latest blocks won here, each one a training step.</p>
+            <p className="card-note">{m.training_only ? "No block is won here: every block of the chain is one training step." : "The latest blocks won here, each one a training step."}</p>
           </div>
         </div>
-        {mine.length === 0 ? (
+        {m.training_only ? null : mine.length === 0 ? (
           <p className="card-note">This table has won none of the blocks the page holds yet.</p>
         ) : (
           <ol className="ai-feed">

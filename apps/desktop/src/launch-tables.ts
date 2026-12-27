@@ -1,5 +1,5 @@
-// The seven launch tables of the mainnet (equal weight: each is drawn one block in seven), with what each model learns and the credit
-// its data carries. The ids and codes are the chain's; the wording follows the launch tables of the public site (apps/web/lib/site.ts).
+// The mined launch tables of the mainnet (equal weight: each block draws one of them), with what each model learns and the credit
+// its data carries, and the training tasks that belong to no mined table. The ids and codes are the chain's; the wording follows the launch tables of the public site (apps/web/lib/site.ts).
 // Nothing here is a live figure: the live figures come from the API (see ai-view.ts).
 import { FAMILIES, type Family } from "@swanomaly/ui";
 
@@ -54,21 +54,21 @@ export const LAUNCH_TABLES: readonly LaunchTable[] = [
     id: 9004,
     code: "SWX-04",
     name: "Ionospheric blackout",
-    learns: "a vetting task on public Kepler candidates: it predicts the archive's confirmed or false-positive disposition for stars held out at random",
+    learns: "a vetting task on public Kepler candidates: it predicts the catalogue's confirmed or false-positive disposition for stars held out at random",
     task: "vetting",
-    source: "NASA Exoplanet Archive, Kepler",
-    credit: "NASA Exoplanet Archive, Kepler Objects of Interest. NASA and the archive do not endorse this table.",
+    source: "Lissauer et al. 2024, Kepler",
+    credit: "Catalogue of Kepler candidates of Lissauer et al. 2024 (Planetary Science Journal 5, 152, arXiv 2311.00238), CC BY 4.0, modified: ten columns selected and transformed. The authors do not endorse this table.",
     reserve:
-      "A measurement on stars held out at random, not a forecast. The archive's labels are partly produced by software, so part of what the model learns is the same kind of rule that software applies.",
+      "A measurement on stars held out at random, not a forecast. The catalogue's labels are partly produced by software, so part of what the model learns is the same kind of rule that software applies.",
   },
   {
     id: 8006,
     code: "SPA-06",
     name: "Superflare",
-    learns: "a vetting task on public TESS candidates: it predicts the archive's planet or false-positive disposition for candidates found after those it trained on",
+    learns: "a vetting task on public TESS candidates: it predicts the catalogue's planet or false-positive disposition for candidates found after those it trained on",
     task: "vetting",
-    source: "NASA Exoplanet Archive, TESS",
-    credit: "NASA Exoplanet Archive, TESS Objects of Interest. NASA and the archive do not endorse this table.",
+    source: "Guerrero et al. 2021 and MAST, TESS",
+    credit: "TESS Objects of Interest catalogue of Guerrero et al. 2021 (arXiv 2103.12538), CC BY 4.0, and our measurements on TESS light curves from the Mikulski Archive for Space Telescopes (MAST), modified. Neither the authors nor MAST endorse this table.",
   },
   {
     id: 15001,
@@ -90,7 +90,38 @@ export const LAUNCH_TABLES: readonly LaunchTable[] = [
   },
 ];
 
+
 export const LAUNCH_TABLE_IDS: readonly number[] = LAUNCH_TABLES.map((t) => t.id);
+
+/**
+ * The training tasks of draw weight 0: never drawn, so never mined; every full node takes their training step with every block. The app
+ * shows one only when the chain's API reports its model.
+ */
+export const TRAINING_ONLY_TASKS: readonly LaunchTable[] = [
+  {
+    id: 8010,
+    code: "SPA-10",
+    name: "TESS light-curve vetting",
+    learns: "whether a signal already found in a TESS light curve was later recorded as planet-like or as a false positive, from values measured on the light curve itself",
+    task: "vetting",
+    source: "MAST and Guerrero et al. 2021, TESS",
+    credit: "TESS light curves from the Mikulski Archive for Space Telescopes (MAST) and labels of the TESS Objects of Interest catalogue of Guerrero et al. 2021 (arXiv 2103.12538), CC BY 4.0, modified. Neither the authors nor MAST endorse this table.",
+  },
+];
+
+export function trainingTask(id: number): LaunchTable | null {
+  return TRAINING_ONLY_TASKS.find((t) => t.id === id) ?? null;
+}
+
+const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+
+/** A small count written out, for a sentence: 7 is "seven". */
+export function countWord(n: number): string {
+  return WORDS[n] ?? String(n);
+}
+
+/** "seven": how many tables are mined on the mainnet. */
+export const MINED_COUNT = countWord(LAUNCH_TABLES.length);
 
 export function launchTable(id: number | null | undefined): LaunchTable | null {
   return id === null || id === undefined ? null : (LAUNCH_TABLES.find((t) => t.id === id) ?? null);

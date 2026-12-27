@@ -9,7 +9,7 @@ import { Logo } from "@swanomaly/ui/react";
 
 import { type PaymentCost, type Power, type State, commands, message } from "./commands.ts";
 import { ErrorNote, Facts, Note, Steps, Vault } from "./ui.tsx";
-import { ONBOARDING_STEPS, type Mode, type OnboardingStep, firstStep, modeReady, nextStep, previousStep, stepIndex } from "./onboarding-steps.ts";
+import { ONBOARDING_STEPS, type Mode, type OnboardingStep, firstStep, modeConfig, modeReady, nextStep, previousStep, skipsWalletStep, stepIndex, walletPanel } from "./onboarding-steps.ts";
 import { addressProblem, endpointProblem } from "./network-view.ts";
 import { hybridSentence } from "./wallet-view.ts";
 
@@ -31,8 +31,8 @@ export function Onboarding({ state, onState }: { state: State; onState: (s: Stat
   const [pool, setPool] = useState({ address: state.config.pool ?? "", node: state.config.pool ? state.config.node : "" });
   const run = (p: Promise<unknown>) => p.catch((e: unknown) => setError(message(e)));
   const hasPayout = Boolean(state.wallet.address || state.wallet.payout_only);
-  // A computer that already holds a wallet or a payout address starts after the wallet step and never goes back to it.
-  const [skipWallet] = useState(hasWallet);
+  // A computer that already knows the address to pay starts after the wallet step and never goes back to it.
+  const [skipWallet] = useState(() => skipsWalletStep(state.wallet));
 
   const go = (s: OnboardingStep) => {
     setError(null);
@@ -89,14 +89,23 @@ export function Onboarding({ state, onState }: { state: State; onState: (s: Stat
               hasPayout={hasPayout}
               onBack={() => go(skipWallet ? "benchmark" : "wallet")}
               onNext={() =>
-                run(commands.saveConfig({ ...state.config, pool: mode === "pool" ? pool.address.trim() : null, node: mode === "pool" ? pool.node.trim() : state.config.node }).then((s) => {
+                run(commands.saveConfig(modeConfig(state.config, mode, pool)).then((s) => {
                   onState(s);
                   go(nextStep("mode"));
                 }))
               }
             />
           ) : null}
-          {step === "summary" ? <Summary state={state} bench={bench} mode={mode} onBack={() => go("mode")} onDone={() => run(commands.saveConfig({ ...state.config, onboarded: true }).then(onState))} /> : null}
+          {step === "summary" ? (
+            <Summary
+              state={state}
+              bench={bench}
+              mode={mode}
+              onOwnNode={(on) => run(commands.saveConfig({ ...state.config, local_node: on }).then(onState))}
+              onBack={() => go("mode")}
+              onDone={() => run(commands.saveConfig({ ...state.config, onboarded: true }).then(onState))}
+            />
+          ) : null}
         </main>
       </div>
     </div>
@@ -132,7 +141,7 @@ function StepFrame({ title, intro, children, vault }: { title: string; intro?: s
 
 function Welcome({ onNext }: { onNext: () => void }) {
   return (
-    <StepFrame title="Welcome to Swanomaly" intro="Mining here runs scientific simulations. Each attempt can win a block, blocks and shares pay a wallet, and every block also trains a small AI model. Setup takes five short steps.">
+    <StepFrame title="Welcome to Swanomaly" intro="Mining here runs scientific simulations. Each attempt can win a block, blocks and shares pay a wallet, and every block also advances a small AI model that full nodes compute. Setup takes five short steps.">
       <ul className="dk-points">
         <li>
           <Icon name="lock" size={20} />
@@ -152,14 +161,14 @@ function Welcome({ onNext }: { onNext: () => void }) {
           <Icon name="shield-check" size={20} />
           <div>
             <h2>Everything is checkable</h2>
-            <p>Winning attempts and paid shares are replayed by independent nodes before they count.</p>
+            <p>Winning attempts and paid shares are replayed by every full node before they count.</p>
           </div>
         </li>
         <li>
           <Glyph name="ai" size={20} />
           <div>
-            <h2>Your mining trains AI</h2>
-            <p>Each block you win is one training step for the small AI model of its table, scored on simulation runs it never saw. It is a measurement; it never changes what is paid.</p>
+            <h2>Blocks also train a small AI</h2>
+            <p>Each block, yours or not, is one training step for the small AI model of its table. Full nodes compute it, not your miner, and it is scored on records it never trained on. It is a measurement; it never changes what is paid.</p>
           </div>
         </li>
       </ul>
@@ -264,10 +273,38 @@ function WalletStep({ state, onState, onBack, onNext }: { state: State; onState:
   const [error, setError] = useState<unknown>(null);
   const run = (p: Promise<unknown>) => p.catch((e: unknown) => setError(message(e)));
   const fail = (e: unknown) => setError(message(e));
+  const panel = walletPanel(state.wallet);
   return (
     <>
       {error ? <ErrorNote error={error} /> : null}
-      {w.kind === "choose" ? (
+      {w.kind === "choose" && panel === "unlock" ? (
+        <UnlockStored
+          onBack={onBack}
+          onUnlock={(password) => {
+            setError(null);
+            return run(
+              commands.unlock(password).then((s) => {
+                onState(s);
+                onNext();
+              }),
+            );
+          }}
+        />
+      ) : null}
+      {w.kind === "choose" && panel === "stored" ? (
+        <StepFrame title="Wallet" intro="This computer already holds a wallet. Blocks and shares pay its address.">
+          <p className="dk-address__value">{state.wallet.address}</p>
+          <div className="dk-onb__actions">
+            <Button variant="ghost" onClick={onBack}>
+              Back
+            </Button>
+            <Button variant="primary" onClick={onNext}>
+              Continue
+            </Button>
+          </div>
+        </StepFrame>
+      ) : null}
+      {w.kind === "choose" && panel === "choose" ? (
         <StepFrame title="Wallet" intro="Blocks and shares pay a wallet. A new wallet gets a hybrid (quantum-resistant) address; a classical address stays available in the wallet's Advanced section.">
           <div className="dk-choices">
             <button type="button" className="dk-choice" data-primary="" onClick={() => run(commands.newPhrase().then((r) => setW({ kind: "write", phrase: r.phrase })))}>
@@ -321,6 +358,34 @@ function WalletStep({ state, onState, onBack, onNext }: { state: State; onState:
         />
       ) : null}
     </>
+  );
+}
+
+/** A stored wallet whose address the settings no longer know: only its password, nothing that could replace the phrase. */
+function UnlockStored({ onBack, onUnlock }: { onBack: () => void; onUnlock: (password: string) => Promise<unknown> }) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <StepFrame vault title="Unlock your wallet" intro="This computer already holds a wallet, but the settings no longer say its address. Unlock it with its password: the same wallet and the same address come back.">
+      <form
+        className="dk-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setBusy(true);
+          onUnlock(password).finally(() => setBusy(false));
+        }}
+      >
+        <Input label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <div className="dk-onb__actions">
+          <Button variant="ghost" type="button" onClick={onBack}>
+            Back
+          </Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={!password}>
+            {busy ? "Unlocking…" : "Unlock"}
+          </Button>
+        </div>
+      </form>
+    </StepFrame>
   );
 }
 
@@ -549,7 +614,7 @@ function ModeStep({ state, mode, setMode, pool, setPool, hasPayout, onBack, onNe
 
 // ---- Summary ----------------------------------------------------------------------------------------------------------
 
-function Summary({ state, bench, mode, onBack, onDone }: { state: State; bench: { attempts_per_second: number; threads: number; table: string } | null; mode: Mode; onBack: () => void; onDone: () => void }) {
+function Summary({ state, bench, mode, onOwnNode, onBack, onDone }: { state: State; bench: { attempts_per_second: number; threads: number; table: string } | null; mode: Mode; onOwnNode: (on: boolean) => void; onBack: () => void; onDone: () => void }) {
   const [read, setRead] = useState(false);
   const c = state.config;
   const address = state.wallet.address ?? state.wallet.payout_only;
@@ -565,6 +630,13 @@ function Summary({ state, bench, mode, onBack, onDone }: { state: State; bench: 
           { label: "Benchmark", value: bench ? `${hashrate(bench.attempts_per_second)} on the reference engine` : c.benchmark ? `${hashrate(c.benchmark)} (earlier run)` : "Not run" },
         ]}
       />
+      {mode === "solo" && state.own_node_available ? (
+        <div className="dk-notice">
+          <h2>A node on this computer</h2>
+          <p>It downloads the chain and checks every block itself. While it catches up, or if it stops, mining goes through a public node. It uses disk space, memory and your internet connection. You can change this later in Network and pool.</p>
+          <Checkbox label="Run a node on this computer" checked={c.local_node} onChange={(e) => onOwnNode(e.target.checked)} />
+        </div>
+      ) : null}
       <div className="dk-notice">
         <h2>Terms and risk notice</h2>
         <p>

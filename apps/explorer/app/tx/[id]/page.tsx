@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { ApiError } from "@swanomaly/sdk";
+import { memoText } from "@swanomaly/ui";
 import { Amount, Badge, Icon } from "@swanomaly/ui/components";
 
 import { AddressLine } from "@/components/AddressLine";
@@ -111,10 +112,18 @@ export default async function TxPage({ params }: { params: Promise<{ id: string 
             </div>
           ) : null}
           {t.memo ? (
-            <div>
-              <dt>Memo (hex)</dt>
-              <dd className="t-mono">{t.memo}</dd>
-            </div>
+            <>
+              {memoText(t.memo)?.startsWith("0x") === false ? (
+                <div>
+                  <dt>Public note</dt>
+                  <dd>{memoText(t.memo)}</dd>
+                </div>
+              ) : null}
+              <div>
+                <dt>Memo (hex)</dt>
+                <dd className="t-mono">{t.memo}</dd>
+              </div>
+            </>
           ) : null}
         </dl>
       </section>

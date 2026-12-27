@@ -94,7 +94,7 @@ export default function Scene({ blocks, label }: { blocks: ChainBlock[]; label: 
       ctx.clearRect(0, 0, w, h);
       const cx = w / 2;
       const cy = h / 2;
-      const R = Math.min(w, h) / 2 - 22;
+      const R = Math.max(0, Math.min(w, h) / 2 - 22); // a hidden canvas has no size: a negative radius throws
       // Rings and spokes: hairlines of the theme.
       ctx.strokeStyle = line;
       ctx.lineWidth = 1;

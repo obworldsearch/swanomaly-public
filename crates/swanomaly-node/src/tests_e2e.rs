@@ -29,9 +29,15 @@ use serde_json::json;
 
 use swanomaly_consensus::difficulty::work;
 use swanomaly_consensus::lottery::ticket;
-use swanomaly_primitives::Address;
+use swanomaly_consensus::rules::minimum_fee;
+use swanomaly_crypto::ed25519::KeyPair;
+use swanomaly_primitives::address::protocol_accounts::TABLE_COUNCIL;
 use swanomaly_primitives::block::Block;
+use swanomaly_primitives::hash::encode;
+use swanomaly_primitives::params::{CYGNETS_PER_SWNM, REGISTRY_ACTIVATION_DELAY};
 use swanomaly_primitives::state::DifficultyAnchor;
+use swanomaly_primitives::transaction::{KeySignature, RegistryAction, SignedTransaction, Transaction, TxKind};
+use swanomaly_primitives::{Address, Network};
 use swanomaly_rpc::{Backend, dispatch};
 use swanomaly_state::Overlay;
 use swanomaly_state::genesis::{self, Genesis};
@@ -328,6 +334,20 @@ fn e2e_reorganisations_across_the_training_window_closure() {
     for o in deliver(&mut a, &honest) {
         assert!(matches!(o, Ok(Accepted::SideChain { .. }) | Err(ChainError::DeepReorg { .. })), "{o:?}");
     }
+    // With the scratch check of side blocks (an internal working paper) the block with the skipped step is refused before it
+    // is stored: no pending reorganisation, nothing disconnected. The rest of the round covers what happens when that check skips a block (a
+    // pruned node, a branch longer than its bound), so it goes on with the check switched off, as the round was written.
+    // Which tables are drawn decides the length of S, and with one block more the honest part of S is already heavier than the tip of a: a then holds
+    // a pending reorganisation to an honest block. Either way the refused block must leave it as it was.
+    let pending = a.pending_reorg();
+    let early = a.submit(bad.clone(), CLOCK);
+    eprintln!("A: round 3: the scratch check refuses the block early with: {early:?}");
+    assert!(matches!(early, Err(ChainError::Invalid(_))), "{early:?}");
+    assert!(pending.is_none_or(|(tip, _)| honest.iter().any(|b| b.header.hash().unwrap() == tip)), "{pending:?}");
+    assert!(a.header(&bad_hash).is_none());
+    assert_eq!(a.pending_reorg(), pending, "the refused block records no pending reorganisation");
+    assert_eq!((a.tip_hash(), a.store().root(), training_state(&a)), (tip, root, training.clone()));
+    a.set_scratch_check(false);
     assert!(matches!(a.submit(bad.clone(), CLOCK), Err(ChainError::DeepReorg { .. })));
     assert_eq!(a.pending_reorg().map(|p| p.0), Some(bad_hash));
     let refused = a.confirm_reorg(&bad_hash, CLOCK).unwrap_err();
@@ -575,6 +595,8 @@ fn e2e_difficulty_above_the_floor_follows_the_asert_rule() {
 
     let mut blocks = Vec::new();
     let mut table_ids = BTreeSet::new();
+    // Per fast block: (L, b) when the rarity cap of the drawn table is not below three quarters of L, so that b is free to follow L.
+    let mut fast_free: Vec<Option<(i64, i64)>> = Vec::new();
     // Per phase: (first global L, last global L, min total L, max total L, mean rarity bits of the first/last 50 blocks).
     let mut series: Vec<Vec<(i64, i64, i64, i64)>> = vec![Vec::new(); names.len()];
     let mut time = DEVNET_GENESIS_TIME;
@@ -597,9 +619,12 @@ fn e2e_difficulty_above_the_floor_follows_the_asert_rule() {
             "block {}",
             n + 1
         );
-        // The hash bits are L - b and the ticket meets a target of at most 2^(256 - floor(hash bits) + 1).
+        // The hash bits are L - b (§6.8 step 2; L and b are the oracle's, checked above). With alpha 3/4 and the per-table
+        // correction held at 0 (DRAFT-0175), b never passes three quarters of L, so at least a quarter of L is left to the hash.
         let hash_bits = l - b_bits;
-        assert!(hash_bits > 0 && l >= 786_432 && b_bits >= 8 * 65_536 - 1, "block {}: L {l} b {b_bits}", n + 1);
+        assert!(l >= 786_432 && b_bits >= 8 * 65_536 - 1, "block {}: L {l} b {b_bits}", n + 1);
+        assert!(hash_bits >= l / 4 && hash_bits >= 3 * 65_536, "block {}: L {l} b {b_bits}", n + 1);
+        // The ticket meets a target of at most 2^(256 - floor(hash bits) + 1).
         let tk = ticket(&hd.trace_digest, &hd.template().hash().unwrap());
         let value = ruint::aliases::U256::from_be_bytes(tk);
         let shift = usize::try_from((256 * 65_536 - hash_bits) >> 16).unwrap();
@@ -615,6 +640,11 @@ fn e2e_difficulty_above_the_floor_follows_the_asert_rule() {
         assert_eq!(b.expected_next().unwrap(), a.expected_next().unwrap(), "the next draw and difficulty agree");
         table_ids.insert(expected.table_id);
         series[*phase].push((global, l, b_bits, hash_bits));
+        if *phase == 0 {
+            let entry = Overlay::new(a.store()).table(expected.table_id).unwrap().unwrap().entry;
+            let free = (i128::from(entry.alpha_q16) * i128::from(l)) >> 16 <= i128::from(entry.cal_max);
+            fast_free.push(free.then_some((l, b_bits)));
+        }
         blocks.push(blk);
     }
     // Node c gets the same blocks in reversed batches of 25: all but the lowest of a batch wait in the orphan pool.
@@ -664,7 +694,23 @@ fn e2e_difficulty_above_the_floor_follows_the_asert_rule() {
     assert!(bits(fast[fast.len() - 1].0) > 41.0, "900 blocks 119 s early raise the level by about 29.7 bits");
     let mean_b = |s: &[(i64, i64, i64, i64)]| s.iter().map(|x| x.2).sum::<i64>() / i64::try_from(s.len()).unwrap();
     let mean_h = |s: &[(i64, i64, i64, i64)]| s.iter().map(|x| x.3).sum::<i64>() / i64::try_from(s.len()).unwrap();
-    assert!(mean_b(&fast[850..]) > mean_b(&fast[..50]) + 20 * 65_536, "rarity bits follow the level up");
+    // Some tables are capped in rarity: a draw of them says nothing about whether b follows L, so both windows are taken over the other
+    // blocks. There b is three quarters of L rounded down to 1/16 bit, so the two means rise together up to that rounding.
+    let window = |w: &[Option<(i64, i64)>]| {
+        let free: Vec<(i64, i64)> = w.iter().flatten().copied().collect();
+        assert!(free.len() >= 40, "{} uncapped blocks of 50", free.len());
+        let n = free.len() as f64;
+        (free.iter().map(|x| x.0 as f64).sum::<f64>() / n, free.iter().map(|x| x.1 as f64).sum::<f64>() / n)
+    };
+    let ((l_first, b_first), (l_last, b_last)) = (window(&fast_free[..50]), window(&fast_free[850..900]));
+    eprintln!(
+        "RISE all_b {:.3} free_l {:.3} free_b {:.3}",
+        (mean_b(&fast[850..]) - mean_b(&fast[..50])) as f64 / 65_536.0,
+        (l_last - l_first) / 65_536.0,
+        (b_last - b_first) / 65_536.0
+    );
+    assert!(l_last - l_first > 20.0 * 65_536.0, "the level itself rose");
+    assert!(b_last - b_first > 0.75 * (l_last - l_first) - 4_096.0, "rarity bits follow the level up");
     assert!(mean_h(&fast[850..]) > mean_h(&fast[..50]) + 3 * 65_536, "hash bits follow the level up");
     let slow = &series[1];
     assert!(slow.windows(2).all(|w| w[1].0 < w[0].0), "every slow block lowers the global level");
@@ -693,7 +739,7 @@ fn e2e_difficulty_above_the_floor_follows_the_asert_rule() {
     let overlay = Overlay::new(a.store());
     let tables = overlay.tables().unwrap();
     let active: Vec<_> = tables.iter().filter(|t| t.status == 1).collect();
-    assert!(tables.iter().all(|t| t.u_t.abs() <= 4 * 65_536 && t.c_t.abs() <= 4 * 65_536));
+    assert!(tables.iter().all(|t| t.u_t.abs() <= 4 * 65_536 && t.c_t == 0));
     let sum: i64 = active.iter().map(|t| t.u_t).sum();
     assert!(
         (0..i64::try_from(active.len()).unwrap()).contains(&sum),
@@ -749,6 +795,7 @@ async fn call_as(
     Err("rate limited".into())
 }
 
+// Every fixed port of these tests is below 32768: from there up the system gives ports to outgoing connections, and the tests open thousands.
 struct Peer {
     rt: Option<tokio::runtime::Runtime>,
     rpc: u16,
@@ -797,6 +844,12 @@ fn start_peer_guarded(
     if !identity.exists() {
         std::fs::write(&identity, swanomaly_p2p::Keypair::generate_ed25519().to_protobuf_encoding().unwrap()).unwrap();
     }
+    // A node whose RPC port is taken keeps running without RPC and only logs it, so the test would report a height that is never reached.
+    for port in [ports.0, ports.1] {
+        if let Err(error) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            panic!("port {port} of a test node is not free: {error}");
+        }
+    }
     let config = crate::service::NodeConfig {
         data_dir: dir.to_path_buf(),
         genesis: Some(g.clone()),
@@ -805,6 +858,11 @@ fn start_peer_guarded(
         trusted_proxies: swanomaly_rpc::TrustedProxies::none(),
         metrics: None,
         p2p_listen: vec![format!("/ip4/127.0.0.1/tcp/{}", ports.1).parse().unwrap()],
+        max_inbound: None,
+        single_link: false,
+        mesh_publish: false,
+        help: None,
+        serve_limit_mb_per_hour: None,
         bootnodes: boot.into_iter().map(|b| b.parse().unwrap()).collect(),
         dns_seeds: Some(Vec::new()),
         asmap: None,
@@ -814,6 +872,8 @@ fn start_peer_guarded(
         produce_every: producer.map(|_| std::time::Duration::from_millis(5)),
         leave_to_miners: Vec::new(),
         schedule_time: true,
+        real_data_dir: None,
+        mine_while_behind: false,
         reorg_guard,
         prune: false,
     };
@@ -861,6 +921,33 @@ fn same_view(client: &tokio::runtime::Runtime, label: &str, a: u16, b: u16, heig
     }
 }
 
+/// A first sync asks faster than one peer serves (a burst, then `PEER_REFILL` units a second) and is refused now and then. It must go on at the
+/// rate the peer offers: 500 blocks from one peer are 25 units a second for 13 s after the burst. Waiting for the body timeout after a refusal,
+/// the node stood still for 30 to 45 s each time and needed more than a minute.
+#[test]
+fn e2e_p2p_a_first_sync_from_one_peer_does_not_pause_when_refused() {
+    let (keys, g) = devnet_launch();
+    let keys = Arc::new(keys);
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let base: u16 = 19_460;
+
+    let pdir = root.path().join("producer");
+    let mut producer = start_peer(&pdir, &g, (base + 1, base), None, Some(Arc::clone(&keys)), None);
+    wait_height(&client, base + 1, 500, 600);
+    producer.stop();
+    let _producer = start_peer(&pdir, &g, (base + 1, base), None, None, None);
+    let top = wait_height(&client, base + 1, 500, 60);
+    let boot = peer_multiaddr(&pdir, base);
+
+    let t = Instant::now();
+    let _fresh = start_peer(&root.path().join("fresh"), &g, (base + 11, base + 10), Some(boot), None, None);
+    wait_height(&client, base + 11, top, 300);
+    let took = t.elapsed().as_secs_f64();
+    eprintln!("first sync of {top} blocks from one peer: {took:.1} s");
+    assert!(took < 28.0, "the sync stood still after a refusal: {took:.1} s for {top} blocks");
+}
+
 /// (B, over the network) The real node loop on loopback: a producer reaches block 1450 (the first window closes at 1439), restarts as a plain
 /// node, and serves a node that syncs from genesis and nodes that fast-sync from the snapshot of block 1420 (before the closure), 1438, 1439 (the
 /// closing block) and 1440 (after it): every one of them ends on the same header, state root and `get_model` of every table as the producer.
@@ -872,7 +959,7 @@ fn e2e_p2p_fast_sync_across_the_training_window_closure() {
     let keys = Arc::new(keys);
     let root = tempfile::tempdir().unwrap();
     let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let base: u16 = 38_700;
+    let base: u16 = 18_700;
 
     let pdir = root.path().join("producer");
     let mut producer = start_peer(&pdir, &g, (base + 1, base), None, Some(Arc::clone(&keys)), None);
@@ -1252,26 +1339,26 @@ macro_rules! fork_tests {
 }
 
 fork_tests! {
-    e2e_node_adopts_a_heavier_branch_on_connect_1: Reach::OnConnect, 1, 39_000;
-    e2e_node_adopts_a_heavier_branch_on_connect_2: Reach::OnConnect, 2, 39_100;
-    e2e_node_adopts_a_heavier_branch_on_connect_3: Reach::OnConnect, 3, 39_200;
-    e2e_node_adopts_a_heavier_branch_on_connect_6: Reach::OnConnect, 6, 39_300;
-    e2e_node_follows_a_repair_gossiped_block_by_block_1: Reach::Gossip, 1, 39_400;
-    e2e_node_follows_a_repair_gossiped_block_by_block_2: Reach::Gossip, 2, 39_500;
-    e2e_node_follows_a_repair_gossiped_block_by_block_3: Reach::Gossip, 3, 39_600;
-    e2e_node_follows_a_repair_gossiped_block_by_block_6: Reach::Gossip, 6, 39_700;
-    e2e_node_holding_orphans_fetches_the_missing_first_block_1: Reach::OrphansWithoutTheFirstBlock, 1, 39_800;
-    e2e_node_holding_orphans_fetches_the_missing_first_block_2: Reach::OrphansWithoutTheFirstBlock, 2, 39_900;
-    e2e_node_holding_orphans_fetches_the_missing_first_block_3: Reach::OrphansWithoutTheFirstBlock, 3, 40_000;
-    e2e_node_holding_orphans_fetches_the_missing_first_block_6: Reach::OrphansWithoutTheFirstBlock, 6, 40_100;
-    e2e_node_that_missed_the_reorganising_block_catches_up_1: Reach::MissedLastBlock, 1, 40_200;
-    e2e_node_that_missed_the_reorganising_block_catches_up_3: Reach::MissedLastBlock, 3, 40_300;
-    e2e_node_that_missed_the_reorganising_block_catches_up_6: Reach::MissedLastBlock, 6, 40_400;
-    e2e_node_adopts_a_fork_of_20_blocks_on_connect: Reach::OnConnect, 20, 40_500;
-    e2e_node_adopts_a_fork_of_40_blocks_on_connect: Reach::OnConnect, 40, 40_600;
-    e2e_node_adopts_a_fork_of_100_blocks_on_connect: Reach::OnConnect, 100, 40_700;
-    e2e_node_adopts_a_fork_of_20_blocks_gossiped_block_by_block: Reach::Gossip, 20, 40_800;
-    e2e_node_that_missed_the_reorganising_block_of_a_fork_of_40_catches_up: Reach::MissedLastBlock, 40, 40_900;
+    e2e_node_adopts_a_heavier_branch_on_connect_1: Reach::OnConnect, 1, 19_000;
+    e2e_node_adopts_a_heavier_branch_on_connect_2: Reach::OnConnect, 2, 19_100;
+    e2e_node_adopts_a_heavier_branch_on_connect_3: Reach::OnConnect, 3, 19_200;
+    e2e_node_adopts_a_heavier_branch_on_connect_6: Reach::OnConnect, 6, 19_300;
+    e2e_node_follows_a_repair_gossiped_block_by_block_1: Reach::Gossip, 1, 19_400;
+    e2e_node_follows_a_repair_gossiped_block_by_block_2: Reach::Gossip, 2, 19_500;
+    e2e_node_follows_a_repair_gossiped_block_by_block_3: Reach::Gossip, 3, 19_600;
+    e2e_node_follows_a_repair_gossiped_block_by_block_6: Reach::Gossip, 6, 19_700;
+    e2e_node_holding_orphans_fetches_the_missing_first_block_1: Reach::OrphansWithoutTheFirstBlock, 1, 19_800;
+    e2e_node_holding_orphans_fetches_the_missing_first_block_2: Reach::OrphansWithoutTheFirstBlock, 2, 19_900;
+    e2e_node_holding_orphans_fetches_the_missing_first_block_3: Reach::OrphansWithoutTheFirstBlock, 3, 20_000;
+    e2e_node_holding_orphans_fetches_the_missing_first_block_6: Reach::OrphansWithoutTheFirstBlock, 6, 20_100;
+    e2e_node_that_missed_the_reorganising_block_catches_up_1: Reach::MissedLastBlock, 1, 20_200;
+    e2e_node_that_missed_the_reorganising_block_catches_up_3: Reach::MissedLastBlock, 3, 20_300;
+    e2e_node_that_missed_the_reorganising_block_catches_up_6: Reach::MissedLastBlock, 6, 20_400;
+    e2e_node_adopts_a_fork_of_20_blocks_on_connect: Reach::OnConnect, 20, 20_500;
+    e2e_node_adopts_a_fork_of_40_blocks_on_connect: Reach::OnConnect, 40, 20_600;
+    e2e_node_adopts_a_fork_of_100_blocks_on_connect: Reach::OnConnect, 100, 20_700;
+    e2e_node_adopts_a_fork_of_20_blocks_gossiped_block_by_block: Reach::Gossip, 20, 20_800;
+    e2e_node_that_missed_the_reorganising_block_of_a_fork_of_40_catches_up: Reach::MissedLastBlock, 40, 20_900;
 }
 
 /// What a node on a branch it cannot leave does to a peer ahead of it: `guard` is the deep-reorganisation guard of B, `k` the length of its own
@@ -1385,7 +1472,7 @@ fn e2e_a_lighter_peer_costs_one_status_per_tick() {
     // A (lighter: the 3 blocks of the old branch) and B (heavier: 4 blocks). B must never ask A for headers or blocks; A follows B.
     seed_node(&a_dir, &g, &[&branches.prefix, &branches.old]);
     seed_node(&b_dir, &g, &[&branches.prefix, &branches.repair]);
-    let base = 41_200;
+    let base = 21_200;
     let b = start_peer(&b_dir, &g, (base + 11, base + 10), None, None, None);
     wait_height(&client, b.rpc, FORK_PREFIX + 4, 60);
     let a = start_peer(&a_dir, &g, (base + 1, base), Some(peer_multiaddr(&b_dir, base + 10)), None, None);
@@ -1536,11 +1623,15 @@ fn adopt_a_branch_of_more_work_at_the_same_height(meet: Meet, k: u64, base: u16)
                 rpc_submit(&client, b.rpc, block);
             }
             wait_tip(&client, "A follows the first blocks", a.rpc, light_top, 30);
+            // B asks A for its status every second in a test. Its answers are dropped while A builds the heavy branch, so that "B has not
+            // moved" is true by construction and not only when the check comes before the next answer.
+            crate::service::hooks::lose_status(&b_dir, true);
             for block in &heavy {
                 rpc_submit(&client, a.rpc, block);
             }
             wait_tip(&client, "A is on its heavy branch", a.rpc, top, 30);
             assert_eq!(network_info(&client, b.rpc)["tip"], hash_hex(light_top).as_str(), "B has not moved");
+            crate::service::hooks::lose_status(&b_dir, false);
             (a, b)
         }
     };
@@ -1592,7 +1683,7 @@ fn e2e_node_follows_a_peer_with_fewer_blocks_and_more_work_and_ignores_a_taller_
     let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
     seed_node(&a_dir, &g, &[&prefix, &heavy]);
     seed_node(&b_dir, &g, &[&prefix, &light]);
-    let base = 41_600;
+    let base = 21_600;
     let a = start_peer(&a_dir, &g, (base + 1, base), None, None, None);
     wait_height(&client, a.rpc, WORK_PREFIX + 4, 60);
     let b = start_peer(&b_dir, &g, (base + 11, base + 10), Some(peer_multiaddr(&a_dir, base)), None, None);
@@ -1631,7 +1722,7 @@ fn e2e_a_peer_with_equal_work_causes_no_switch_and_no_request_loop() {
     let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
     seed_node(&a_dir, &g, &[&prefix, &one]);
     seed_node(&b_dir, &g, &[&prefix, &two]);
-    let base = 41_700;
+    let base = 21_700;
     let a = start_peer(&a_dir, &g, (base + 1, base), None, None, None);
     wait_height(&client, a.rpc, WORK_PREFIX + 4, 60);
     let b = start_peer(&b_dir, &g, (base + 11, base + 10), Some(peer_multiaddr(&a_dir, base)), None, None);
@@ -1675,7 +1766,7 @@ fn e2e_a_same_height_peer_with_more_work_beyond_the_guard_is_not_followed_and_do
     let (a_dir, b_dir) = (root.path().join("a"), root.path().join("b"));
     seed_node(&a_dir, &g, &[&prefix, &heavy]);
     seed_node(&b_dir, &g, &[&prefix, &light]);
-    let base = 41_800;
+    let base = 21_800;
     let a = start_peer(&a_dir, &g, (base + 1, base), None, None, None);
     wait_height(&client, a.rpc, WORK_PREFIX + 6, 60);
     let b = start_peer_guarded(&b_dir, &g, (base + 11, base + 10), Some(peer_multiaddr(&a_dir, base)), None, None, 3);
@@ -1689,6 +1780,149 @@ fn e2e_a_same_height_peer_with_more_work_beyond_the_guard_is_not_followed_and_do
     wait_tip(&client, "B stays on its branch", b.rpc, light.last().unwrap(), 1);
     eprintln!(
         "W/beyond the guard: {first} header requests, nothing more in 8 ticks; {:.1} s",
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+// ---- ADR 0174: the Table Council cannot stop the chain, over real nodes ----------------------------------------------------------------
+
+/// A transaction of the devnet, paying twice the minimum fee for its size.
+fn devnet_tx(sender: Address, nonce: u64, kind: &TxKind, signers: &[(u8, &KeyPair)]) -> SignedTransaction {
+    let sign = |fee| {
+        let tx = Transaction { chain_id: Network::Devnet.chain_id(), sender, nonce, fee, kind: kind.clone() };
+        let id = tx.id().unwrap();
+        let signatures = signers.iter().map(|(i, k)| KeySignature::ed25519(*i, k.public_key(), k.sign(&id))).collect();
+        SignedTransaction { tx, signatures }
+    };
+    sign(2 * minimum_fee(encode(&sign(0)).unwrap().len()))
+}
+
+fn account_nonce_and_balance(client: &tokio::runtime::Runtime, port: u16, address: &Address) -> (u64, u64) {
+    let text = address.encode(Network::Devnet).unwrap();
+    let a = client.block_on(call(port, "get_account", json!({ "address": text }))).unwrap();
+    (a["nonce"].as_u64().unwrap(), a["balance"].as_u64().unwrap())
+}
+
+fn active_tables(client: &tokio::runtime::Runtime, port: u16) -> Vec<u64> {
+    let registry = client.block_on(call(port, "get_table_registry", json!({}))).unwrap();
+    let tables = registry["tables"].as_array().unwrap();
+    tables.iter().filter(|t| t["status"] == "active").map(|t| t["table_id"].as_u64().unwrap()).collect()
+}
+
+fn wait_until(what: &str, seconds: u64, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(seconds);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// The Table Council signs away every table, at once and with the delay, several changes falling due together. On real nodes (a
+/// producer and a follower over p2p) the chain keeps one table and goes on: across the activation, after both nodes restart, and for a
+/// node that syncs from genesis afterwards, all with the same header and state root.
+#[test]
+fn e2e_p2p_the_council_cannot_stop_the_chain_across_restart_and_resync() {
+    let t0 = Instant::now();
+    let (keys, g) = devnet_launch();
+    let mut ids: Vec<u32> = keys.launch_genesis_config().unwrap().tables.iter().map(|t| t.table_id).collect();
+    ids.sort_unstable();
+    let last = *ids.last().unwrap();
+    let keys = Arc::new(keys);
+    let root = tempfile::tempdir().unwrap();
+    let client = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let base: u16 = 22_000;
+    let (a_dir, b_dir) = (root.path().join("producer"), root.path().join("follower"));
+    let mut a = start_peer(&a_dir, &g, (base + 1, base), None, Some(Arc::clone(&keys)), None);
+    wait_height(&client, a.rpc, 2, 120);
+    let boot = peer_multiaddr(&a_dir, base);
+    let mut b = start_peer(&b_dir, &g, (base + 11, base + 10), Some(boot.clone()), None, None);
+
+    let send = |tx: &SignedTransaction| {
+        client.block_on(call(base + 1, "send_transaction", json!({ "raw": hex::encode(encode(tx).unwrap()) })))
+    };
+    let council = Address::protocol_account(TABLE_COUNCIL);
+    let faucet = &keys.faucet;
+    send(&devnet_tx(
+        faucet.address(),
+        0,
+        &TxKind::Transfer { to: council, amount: 10 * CYGNETS_PER_SWNM, memo: vec![] },
+        &[(0, faucet)],
+    ))
+    .unwrap();
+    wait_until("the Council to be funded", 60, || account_nonce_and_balance(&client, a.rpc, &council).1 > 0);
+
+    let signed = |nonce, action| {
+        let signers = [(0, &keys.founders[0]), (1, &keys.founders[1])];
+        devnet_tx(council, nonce, &TxKind::RegistryUpdate { action }, &signers)
+    };
+    let deprecate = |table_id, emergency| RegistryAction::Deprecate { table_id, emergency };
+    let at = client.block_on(call(a.rpc, "get_network_info", json!({}))).unwrap()["height"].as_u64().unwrap()
+        + REGISTRY_ACTIVATION_DELAY
+        + 300;
+    let mut actions = vec![deprecate(ids[0], true), deprecate(ids[1], true)];
+    actions.push(RegistryAction::Reweight { table_id: last, base_weight: u32::MAX, activation_height: at });
+    actions.extend(ids[2..].iter().map(|id| deprecate(*id, false)));
+    actions.push(deprecate(ids[2], true));
+    let accepted = u64::try_from(actions.len()).unwrap();
+    for (nonce, action) in (0..).zip(actions) {
+        send(&signed(nonce, action)).unwrap();
+    }
+    wait_until("the Council's transactions", 120, || account_nonce_and_balance(&client, a.rpc, &council).0 == accepted);
+    let pending_from = client.block_on(call(a.rpc, "get_network_info", json!({}))).unwrap()["height"].as_u64().unwrap();
+    assert_eq!(
+        active_tables(&client, a.rpc).len(),
+        ids.len() - 3,
+        "three emergency deprecations, the others still pending"
+    );
+
+    // Past every activation: the last table stays, and the chain goes on on it. The producer stamps blocks 120 s apart from a genesis
+    // in the past, so it is read and then stopped before its chain reaches the wall clock.
+    let after = at.max(pending_from + REGISTRY_ACTIVATION_DELAY) + 20;
+    wait_height(&client, a.rpc, after, 900);
+    assert_eq!(active_tables(&client, a.rpc), vec![u64::from(last)]);
+    assert_eq!(header_at(&client, a.rpc, after)["table_id"].as_u64().unwrap(), u64::from(last));
+    let registry = client.block_on(call(a.rpc, "get_table_registry", json!({}))).unwrap();
+    let is_last = |t: &&serde_json::Value| t["table_id"].as_u64() == Some(u64::from(last));
+    let kept = registry["tables"].as_array().unwrap().iter().find(is_last).unwrap();
+    assert_eq!(kept["base_weight"].as_u64(), Some(u64::from(u32::MAX)), "the delayed reweight applied");
+
+    // The last table cannot go now either. Neither transaction reaches a block.
+    for emergency in [true, false] {
+        let _ = send(&signed(accepted, deprecate(last, emergency)));
+    }
+    let tried = client.block_on(call(a.rpc, "get_network_info", json!({}))).unwrap()["height"].as_u64().unwrap();
+    wait_height(&client, a.rpc, tried + 30, 300);
+    assert_eq!(account_nonce_and_balance(&client, a.rpc, &council).0, accepted, "no refused transaction is included");
+    assert_eq!(active_tables(&client, a.rpc), vec![u64::from(last)]);
+
+    // Both nodes restart, the producer as a plain node: the follower ends on the same chain.
+    a.stop();
+    b.stop();
+    let mut a = start_peer(&a_dir, &g, (base + 1, base), None, None, None);
+    let top = wait_height(&client, a.rpc, tried + 30, 300);
+    let mut b = start_peer(&b_dir, &g, (base + 11, base + 10), Some(boot.clone()), None, None);
+    wait_height(&client, b.rpc, top, 900);
+    same_view(&client, "after the restart", a.rpc, b.rpc, top, &[]);
+    same_view(&client, "after the restart, at the activations", a.rpc, b.rpc, after, &[]);
+    eprintln!("ADR 0174: {top} blocks, one table left, both nodes restarted, {:.1} s", t0.elapsed().as_secs_f64());
+
+    // A node that syncs from genesis replays the skipped deprecation and agrees.
+    let mut c = start_peer(&root.path().join("fresh"), &g, (base + 21, base + 20), Some(boot), None, None);
+    wait_height(&client, c.rpc, top, 900);
+    same_view(&client, "resync from genesis", a.rpc, c.rpc, top, &[]);
+    same_view(&client, "resync, at the activations", a.rpc, c.rpc, after, &[]);
+    assert_eq!(active_tables(&client, c.rpc), vec![u64::from(last)]);
+    c.stop();
+    b.stop();
+    a.stop();
+
+    // And the restarted producer goes on making blocks on that table.
+    let mut a = start_peer(&a_dir, &g, (base + 1, base), None, Some(keys), None);
+    let further = wait_height(&client, a.rpc, top + 30, 300);
+    assert_eq!(header_at(&client, a.rpc, further)["table_id"].as_u64().unwrap(), u64::from(last));
+    a.stop();
+    eprintln!(
+        "ADR 0174: resync agrees at {top}, blocks up to {further}; whole test {:.1} s",
         t0.elapsed().as_secs_f64()
     );
 }

@@ -8,6 +8,8 @@
 export type EngineKind =
   /** The graphics card mines this table. */
   | "gpu"
+  /** The processor and the graphics card mine this table at the same time. */
+  | "both"
   /** The processor mines: the package has no GPU engine for this computer. */
   | "cpu-no-gpu-engine"
   /** The processor mines: the card has an engine, but the processor is faster for this table. */
@@ -39,6 +41,7 @@ export function engineEvent(line: string): EngineEvent | null {
   else if (is(/no CUDA engine for this host; mining on the CPU/i)) kind = "cpu-no-gpu-engine";
   else if (is(/GPU engine is not usable; mining on the CPU/i)) kind = "cpu-gpu-unusable";
   else if (is(/CPU engine is faster than the GPU engine/i)) kind = "cpu-faster";
+  else if (is(/mining on the processor and the GPU at the same time/i)) kind = "both";
   else if (is(/\bmining on the GPU\b/i) && !is(/mining on the CPU/i)) kind = "gpu";
   else if (is(/no engine for this table; its blocks are left to other miners/i) || is(/package has no engine for this host/i)) kind = "none";
   else if (is(/\bengine loaded from package\b/i) && !is(/on the GPU/i)) kind = "cpu";
@@ -109,7 +112,7 @@ export function engineView(i: EngineInput): EngineView {
       tone: "neutral",
       label: "Card off",
       headline: "The graphics card is switched off",
-      detail: "Mining uses the processor only. Switch the card on in the Devices screen to let it mine the tables it has an engine for.",
+      detail: "Mining uses the processor only. Switch the card on to let it mine the tables it has an engine for.",
       todo: null,
     };
   }
@@ -137,6 +140,8 @@ export function engineView(i: EngineInput): EngineView {
   switch (e.kind) {
     case "gpu":
       return { kind: "gpu", tone: "live", label: "Graphics card", headline: `The graphics card mines${forTable(i.tableName)}`, detail: "The signed package has an engine for this card and it reproduced the reference results before it started.", todo: null };
+    case "both":
+      return { kind: "both", tone: "live", label: "Processor + card", headline: `The processor and the graphics card mine${forTable(i.tableName)}`, detail: "Both run the engines of the signed package, each checked against the reference results, at the same time.", todo: null };
     case "cpu":
       return { kind: "cpu", tone: "live", label: "Processor", headline: `The processor mines${forTable(i.tableName)}`, detail: "It runs the engine from the signed package of the table, checked against the reference results.", todo: null };
     case "cpu-faster":
@@ -173,7 +178,7 @@ export function engineView(i: EngineInput): EngineView {
         label: "Not mined here",
         headline: `This table is not mined: the card alone has no engine${forTable(i.tableName)}`,
         detail: "Only the graphics card is switched on, and it cannot mine this table. The miner waits for a table it can mine, so this computer finds fewer blocks.",
-        todo: "Switch the processor back on in the Devices screen, then start mining again.",
+        todo: "Switch the processor back on, then start mining again.",
       };
     case "none":
       return {
@@ -192,6 +197,8 @@ export function engineBadge(kind: EngineKind | undefined): { text: string; tone:
   switch (kind) {
     case "gpu":
       return { text: "Card", tone: "live" };
+    case "both":
+      return { text: "Card + processor", tone: "live" };
     case "cpu":
     case "cpu-faster":
     case "cpu-no-gpu-engine":

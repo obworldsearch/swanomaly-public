@@ -32,11 +32,8 @@ pub fn mailbox_of(public_key: &[u8; 32]) -> MailboxId {
 #[must_use]
 pub fn relay_id(url: &str) -> Option<String> {
     let lower = url.trim().to_ascii_lowercase();
-    let (default_port, rest) = if let Some(r) = lower.strip_prefix("wss://") {
-        (":443", r)
-    } else {
-        (":80", lower.strip_prefix("ws://")?)
-    };
+    let (default_port, rest) =
+        if let Some(r) = lower.strip_prefix("wss://") { (":443", r) } else { (":80", lower.strip_prefix("ws://")?) };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let authority = authority.strip_suffix(default_port).unwrap_or(authority);
     (!authority.is_empty() && !authority.contains('@')).then(|| authority.to_owned())

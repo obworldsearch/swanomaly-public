@@ -11,6 +11,7 @@ import type { Ctx } from "./ctx.ts";
 import { money } from "./money.ts";
 import { pendingNonce } from "./outbox.ts";
 import { confirmWithBiometrics } from "./platform.ts";
+import { NOT_CONFIRMED } from "./words.ts";
 import { AddressChunks, Banner, Body, Button, Card } from "./ui.tsx";
 
 export function AdvancedCard({ ctx }: { ctx: Ctx }) {
@@ -33,7 +34,7 @@ export function AdvancedCard({ ctx }: { ctx: Ctx }) {
 
   const move = async () => {
     if (!spender || fee === null || amount === null || nonce === null) return;
-    if (!(await confirmWithBiometrics("Move the funds to your hybrid address"))) return;
+    if (!(await confirmWithBiometrics("Move the funds to your hybrid address"))) return setError(NOT_CONFIRMED);
     setBusy(true);
     setError(null);
     try {
@@ -92,7 +93,7 @@ export function QuantumCard({ ctx }: { ctx: Ctx }) {
   const phase = conversionPhase(data[0].multisig, data[1].filter((t) => t.sender === classicalAddress));
 
   const convert = async () => {
-    if (!(await confirmWithBiometrics("Convert the classical address to a quantum-resistant key"))) return;
+    if (!(await confirmWithBiometrics("Convert the classical address to a quantum-resistant key"))) return setError(NOT_CONFIRMED);
     setBusy(true);
     setError(null);
     try {

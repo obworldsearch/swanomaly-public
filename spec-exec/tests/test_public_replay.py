@@ -21,7 +21,7 @@ SWNM = p.CYGNETS_PER_SWNM
 
 def _template(**over: Any) -> dict[str, Any]:
     t: dict[str, Any] = {
-        "version": 1,
+        "version": p.PROTOCOL_VERSION,
         "chain_id": 3,
         "height": 5,
         "prev_hash": bytes([1]) * 32,
@@ -66,17 +66,19 @@ def test_transaction_kind_tags_follow_the_declaration_order() -> None:
         "MultisigUpdate",
         "SponsorTable",
         "RegistryUpdate",
+        "MultisigRotate",
     ]
     zero_bodies: dict[str, Any] = {
         "Transfer": {"to": bytes(21), "amount": 0, "memo": b""},
         "MultisigCreate": {"policy": {"threshold": 1, "keys": [], "required": b""}},
         "MultisigUpdate": {"policy": {"threshold": 1, "keys": [], "required": b""}},
+        "MultisigRotate": {"policy": {"threshold": 1, "keys": [], "required": b""}, "proofs": []},
         "SponsorTable": {"table_id": 0, "amount": 0, "duration_blocks": 0},
         "RegistryUpdate": {"action": ("Retire", {"table_id": 0})},
     }
     for tag, name in enumerate(names):
         assert s.TX_KIND.to_bytes((name, zero_bodies[name]))[0] == tag
-    # CommitteeRotate, SealingEpochRotate, DiscoveryBonus, PostBounty and PayBounty no longer decode.
+    # The removed committee, sealing and payment transaction kinds no longer decode.
     for tag in range(len(names), 256):
         with pytest.raises(ValueError, match=r"."):
             s.TX_KIND.from_bytes(bytes([tag]) + bytes(200))
@@ -101,8 +103,9 @@ def test_the_round_pool_is_conserved(pool: int, paid: int | None) -> None:
     per_share, carry = c.round_payout(pool, paid)
     n = paid or 0
     assert per_share * n + carry == pool
-    # ADR 0168: the divisor is max(n, 64); what is not paid is carried.
-    assert (per_share, carry) == ((0, pool) if n == 0 else (pool // max(n, 64), pool - pool // max(n, 64) * n))
+    # ADR 0168, 0177: the divisor is max(n, SHARE_POOL_SLOTS); what is not paid is carried.
+    d = max(n, p.SHARE_POOL_SLOTS)
+    assert (per_share, carry) == ((0, pool) if n == 0 else (pool // d, pool - pool // d * n))
 
 
 def test_stand_in_semantics() -> None:
@@ -139,7 +142,7 @@ def test_check_share_accepts_its_round_and_refuses_everything_else() -> None:
         {"rarity_bits": 10 * p.BIT_UNIT},
         {"flags": 1},
         {"chain_id": 2},
-        {"version": 2},
+        {"version": p.PROTOCOL_VERSION + 1},
     ]
     for over in bad_templates:
         with pytest.raises(BlockError, match="shares"):

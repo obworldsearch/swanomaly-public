@@ -3,7 +3,7 @@
   "info": {
     "title": "Swanomaly public API",
     "version": "1.0.0",
-    "description": "Public chain data only (spec 7.2): blocks, transactions, paid shares, accounts. Rarity is unitless bits; 1 in 2^bits attempts. Amounts are cygnets."
+    "description": "Public chain data only (spec 7.2): blocks, transactions, paid shares, accounts. Rarity is unitless bits; 1 in 2^bits attempts. Amounts are cygnets. A refused request answers {\"error\": \"...\"}: 400 bad parameter or body, 404 nothing there, 413 body too large, 422 the node refused the transaction, 429 too many requests (per client address: by default a burst of 120, then 30 a second), 500 or 503 try again later."
   },
   "paths": {
     "/v1/status": {
@@ -86,6 +86,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Not a height or a 64-character hash"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -241,7 +244,7 @@
     },
     "/v1/address/{address}/rewards": {
       "get": {
-        "summary": "Mining rewards of an address: blocks it won and shares paid to it, newest first. Amounts follow the emission schedule (spec 6.12).",
+        "summary": "Mining rewards of an address: blocks it won and shares paid to it, newest first. Amounts follow the emission schedule (spec 6.12); share amounts include what was carried into the pool and what sponsorships released. Answers 503 while the share history is still being read.",
         "parameters": [
           {
             "name": "address",
@@ -376,6 +379,44 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/ai/{table_id}/weights": {
+      "get": {
+        "summary": "The weights of one AI model after a block (the tip when height is absent), with the block hash and the model hash, so that they can be fetched, checked and used outside the chain. Heights older than the node keeps (1,440 blocks) answer 404, as does a table without a model. Compare the hash with a second node, or replay the chain, before trusting it.",
+        "parameters": [
+          {
+            "name": "table_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Model weights",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiWeights"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No model on this table, or a height no longer kept"
           }
         }
       }
@@ -711,7 +752,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "the memo's bytes in hex (at most 64 bytes); decode them as UTF-8 to read a text note"
           }
         },
         "required": [
@@ -764,6 +806,13 @@
             "items": {
               "$ref": "#/components/schemas/Share"
             }
+          },
+          "listing_reward": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "What the builder of the block received from the share pool for the shares it lists, in cygnets; null while the share history is being read"
           }
         },
         "required": [
@@ -1528,6 +1577,9 @@
           "version": {
             "type": "integer"
           },
+          "training_only": {
+            "type": "boolean"
+          },
           "task_version": {
             "type": "integer"
           },
@@ -1559,6 +1611,52 @@
                 "$ref": "#/components/schemas/AiWindow"
               }
             ]
+          }
+        }
+      },
+      "AiWeights": {
+        "type": "object",
+        "required": [
+          "table_id",
+          "height",
+          "block_hash",
+          "version",
+          "dim",
+          "hidden",
+          "weights",
+          "model_hash",
+          "training_only"
+        ],
+        "properties": {
+          "table_id": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "block_hash": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "dim": {
+            "type": "integer"
+          },
+          "hidden": {
+            "type": "integer"
+          },
+          "weights": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "model_hash": {
+            "type": "string"
+          },
+          "training_only": {
+            "type": "boolean"
           }
         }
       },

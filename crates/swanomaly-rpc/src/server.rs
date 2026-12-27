@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -15,7 +15,8 @@ use axum::routing::{get, post};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 
-use crate::{Backend, codes, handle_body, handle_request};
+use crate::silent::{Deadlines, Guard};
+use crate::{Backend, codes, handle_body_from, handle_request_from};
 
 /// Server settings (policy).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,11 +46,16 @@ impl RpcConfig {
 pub struct RateLimiter {
     burst: u32,
     per_second: u32,
-    buckets: Mutex<BTreeMap<IpAddr, (MilliTokens, Instant)>>,
+    buckets: Mutex<BTreeMap<IpAddr, (NanoTokens, Instant)>>,
 }
 
-/// Tokens in milli-tokens, so the limiter needs no floating point.
-type MilliTokens = u64;
+/// Tokens in billionths, so the limiter needs no floating point and loses nothing: one nanosecond at `r` tokens a second is `r` billionths.
+/// A coarser unit drops what is left of every interval: counted in whole milliseconds, a client calling every half millisecond never earned a
+/// token back.
+type NanoTokens = u64;
+
+/// One token.
+const TOKEN: NanoTokens = 1_000_000_000;
 
 impl RateLimiter {
     /// A limiter.
@@ -66,16 +72,18 @@ impl RateLimiter {
     /// Takes `count` tokens for `ip`, all or none, for a request that costs more than one.
     pub fn allow_many(&self, ip: IpAddr, count: u32, now: Instant) -> bool {
         let ip = crate::connections::client_group(ip);
-        let cap = u64::from(self.burst) * 1_000;
+        let cap = u64::from(self.burst) * TOKEN;
         let Ok(mut buckets) = self.buckets.lock() else { return false };
         if buckets.len() > 100_000 {
             buckets.clear();
         }
         let (tokens, last) = buckets.entry(ip).or_insert((cap, now));
-        let elapsed_ms = u64::try_from(now.saturating_duration_since(*last).as_millis()).unwrap_or(u64::MAX);
-        *tokens = tokens.saturating_add(elapsed_ms.saturating_mul(u64::from(self.per_second))).min(cap);
-        *last = now;
-        let cost = u64::from(count) * 1_000;
+        let elapsed_ns = u64::try_from(now.saturating_duration_since(*last).as_nanos()).unwrap_or(u64::MAX);
+        *tokens = tokens.saturating_add(elapsed_ns.saturating_mul(u64::from(self.per_second))).min(cap);
+        // A caller reads the clock before it takes the lock, so `now` can be older than `last`. The clock of a bucket never goes back: the
+        // time between the two would be credited a second time.
+        *last = (*last).max(now);
+        let cost = u64::from(count) * TOKEN;
         if *tokens >= cost {
             *tokens -= cost;
             true
@@ -90,6 +98,7 @@ struct AppState {
     limiter: RateLimiter,
     admin_token: Option<String>,
     max_message: usize,
+    ping_every: Duration,
 }
 
 /// Constant-time comparison of the `Authorization: Bearer` header with the admin token.
@@ -120,7 +129,8 @@ async fn http_handler(
     }
     let backend = Arc::clone(&state.backend);
     let admin = state.admin_token.as_deref().is_some_and(|token| bearer_matches(&headers, token));
-    let result = tokio::task::spawn_blocking(move || handle_body(backend.as_ref(), &body, admin)).await;
+    let client = Some(peer.ip());
+    let result = tokio::task::spawn_blocking(move || handle_body_from(backend.as_ref(), &body, admin, client)).await;
     match result {
         Ok(Some(v)) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
@@ -145,10 +155,22 @@ async fn ws_session(socket: WebSocket, state: Arc<AppState>, ip: IpAddr) {
     let (mut tx, mut rx) = socket.split();
     let mut tips: Option<tokio::sync::broadcast::Receiver<crate::TipEvent>> = None;
     let mut subscription = 0u64;
+    // A subscriber only listens: the pings make a live one answer, so that a mute one is told apart and closed (see `silent`).
+    // No ping before `ping_every` has passed: the first tick of `interval` is immediate and the ping would come before the first answer.
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + state.ping_every, state.ping_every);
     loop {
         tokio::select! {
+            _ = ping.tick() => {
+                if tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
             msg = rx.next() => {
-                let Some(Ok(Message::Text(text))) = msg else { break };
+                let text = match msg {
+                    Some(Ok(Message::Text(text))) => text,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                };
                 if !state.limiter.allow(ip, Instant::now()) {
                     let _ = tx.send(Message::Text(json!({"jsonrpc":"2.0","id":null,"error":{"code":codes::RATE_LIMITED,"message":"rate limited"}}).to_string().into())).await;
                     continue;
@@ -160,7 +182,10 @@ async fn ws_session(socket: WebSocket, state: Arc<AppState>, ip: IpAddr) {
                     request.get("id").cloned().map(|id| json!({"jsonrpc":"2.0","id":id,"result":subscription}))
                 } else {
                     let backend = Arc::clone(&state.backend);
-                    tokio::task::spawn_blocking(move || handle_request(backend.as_ref(), &request, false)).await.ok().flatten()
+                    tokio::task::spawn_blocking(move || handle_request_from(backend.as_ref(), &request, false, Some(ip)))
+                        .await
+                        .ok()
+                        .flatten()
                 };
                 if let Some(r) = reply && tx.send(Message::Text(r.to_string().into())).await.is_err() {
                     break;
@@ -180,11 +205,17 @@ async fn ws_session(socket: WebSocket, state: Arc<AppState>, ip: IpAddr) {
 
 /// The router (exposed for tests).
 pub fn router(backend: Arc<dyn Backend>, config: &RpcConfig) -> Router {
+    router_pinged(backend, config, Deadlines::default().ping_every)
+}
+
+/// [`router`] with a given interval of the WebSocket pings (tests take a short one).
+pub(crate) fn router_pinged(backend: Arc<dyn Backend>, config: &RpcConfig, ping_every: Duration) -> Router {
     let state = Arc::new(AppState {
         backend,
         limiter: RateLimiter::new(config.burst, config.per_second),
         admin_token: config.admin_token.clone(),
         max_message: config.max_body,
+        ping_every,
     });
     Router::new()
         .route("/", post(http_handler))
@@ -197,5 +228,5 @@ pub fn router(backend: Arc<dyn Backend>, config: &RpcConfig) -> Router {
 pub async fn serve(backend: Arc<dyn Backend>, config: RpcConfig) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     tracing::info!(addr = %config.listen, "JSON-RPC listening");
-    axum::serve(listener, router(backend, &config).into_make_service_with_connect_info::<SocketAddr>()).await
+    Guard::default().serve_http(listener, router(backend, &config)).await
 }

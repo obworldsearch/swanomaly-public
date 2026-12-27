@@ -4,9 +4,11 @@
 // values and says so; a value that was never read stays null (it is never shown as zero).
 import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
-import { type TxLike, mergeActivity } from "@swanomaly/wallet";
+import { type EarningRow, earningRows } from "@swanomaly/ui";
+import { type TxLike, dueForRebroadcast, mergeActivity, otherNetworkMessage, stillPending } from "@swanomaly/wallet";
 
-import { type Account, type Tx, account, history, status } from "./api.ts";
+import { type Account, type Tx, account, broadcast, history, rewards, status } from "./api.ts";
+import { outbox } from "./outbox.ts";
 import type { Session } from "../components/Wallet.tsx";
 
 export interface Chain {
@@ -17,6 +19,8 @@ export interface Chain {
   /** Both histories merged, newest first; null until both were read. */
   txs: Tx[] | null;
   tip: number | null;
+  /** Mining rewards of both accounts, newest first; null until read. They are not transactions, so no history lists them. */
+  earnings: EarningRow[] | null;
   /** The reason of the last failed poll, in plain words; null when the last poll worked. */
   error: string | null;
   /** When the balance was last read (ms since the epoch); null if never. */
@@ -35,6 +39,8 @@ export const useChain = (): Chain => {
 /** The words for a failed request: what happened and nothing raw. */
 export function friendly(message: string | null): string {
   if (message === null) return "";
+  const other = otherNetworkMessage(message);
+  if (other) return other;
   return /unreachable|failed to fetch|networkerror|load failed/i.test(message) ? "The wallet cannot reach the network." : "The network answered with an error.";
 }
 
@@ -45,6 +51,7 @@ export function ChainProvider({ session, children, ms = 4_000 }: { session: Sess
     hybridTxs: null,
     classicalTxs: null,
     tip: null,
+    earnings: null,
     error: null,
     updatedAt: null,
   });
@@ -54,12 +61,33 @@ export function ChainProvider({ session, children, ms = 4_000 }: { session: Sess
 
   useEffect(() => {
     let live = true;
+    let polls = 0;
+    const lastSent = new Map<string, number>();
+    // A node forgets waiting payments when it restarts: hand the ones still not in a block to the network again.
+    const resend = (chainTxs: readonly { id: string }[]) => {
+      const now = Date.now();
+      for (const e of dueForRebroadcast(stillPending(outbox.all(), chainTxs), lastSent, now)) {
+        lastSent.set(e.id, now);
+        void broadcast(e.raw!).catch(() => {}); // Already waiting, or already in a block: both answers are fine.
+      }
+    };
+    // Rewards arrive with blocks, so they are read less often than balances.
+    const loadEarnings = async () => {
+      const r = await Promise.allSettled([rewards(h), rewards(c)]);
+      if (!live || r[0].status !== "fulfilled" || r[1].status !== "fulfilled") return;
+      const rows = [...earningRows(r[0].value), ...earningRows(r[1].value)].sort((a, b) => b.height - a.height);
+      setSnap((s) => ({ ...s, earnings: rows }));
+    };
     const load = async () => {
+      if (polls++ % 5 === 0) void loadEarnings();
       const r = await Promise.allSettled([account(h), history(h), account(c), history(c), status()]);
       if (!live) return;
       const ok = <T,>(x: PromiseSettledResult<T>) => (x.status === "fulfilled" ? x.value : undefined);
       const failed = r.find((x): x is PromiseRejectedResult => x.status === "rejected");
+      const listed = [...(ok(r[1]) ?? []), ...(ok(r[3]) ?? [])];
+      if (r[1].status === "fulfilled" && r[3].status === "fulfilled") resend(listed);
       setSnap((s) => ({
+        ...s,
         hybrid: ok(r[0]) ?? s.hybrid,
         hybridTxs: ok(r[1]) ?? s.hybridTxs,
         classical: ok(r[2]) ?? s.classical,

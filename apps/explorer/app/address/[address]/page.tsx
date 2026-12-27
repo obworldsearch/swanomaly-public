@@ -4,7 +4,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { ApiError } from "@swanomaly/sdk";
-import { Amount, Badge, EmptyState, ErrorState, StatTile } from "@swanomaly/ui/components";
+import { Amount, Badge, EmptyState, StatTile } from "@swanomaly/ui/components";
 
 import { AddressHistory } from "@/components/AddressHistory";
 import { AddressLine } from "@/components/AddressLine";
@@ -14,6 +14,7 @@ import { figure, protection, protectionKind, short } from "@/lib/format";
 import { networkOfAddress } from "@/lib/net-name";
 
 import "../../net.css";
+import { LoadError } from "@/components/Phase";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +32,9 @@ export default async function AddressPage({ params }: { params: Promise<{ addres
   try {
     account = await client.account(address);
   } catch (e) {
-    if (e instanceof ApiError && (e.status === 400 || e.status === 404)) notFound();
+    if (e instanceof ApiError && e.status === 404) notFound();
+    // The API answers 400 for a bad address and also when its node does not answer: only the first is a missing page.
+    if (e instanceof ApiError && e.status === 400 && (await client.network().then((n) => n.node !== null).catch(() => false))) notFound();
     throw e;
   }
   // The history is read after the balance and fails on its own: the balance must still show.
@@ -74,9 +77,9 @@ export default async function AddressPage({ params }: { params: Promise<{ addres
           </div>
         </div>
         {txs === null ? (
-          <ErrorState title="The history did not load" headingLevel={3}>
+          <LoadError title="The history did not load" headingLevel={3}>
             The balance above is current, but the API did not answer for the list of transactions. Reload the page to try again.
-          </ErrorState>
+          </LoadError>
         ) : txs.length === 0 ? (
           <EmptyState title="No transaction for this address yet" icon="inbox" headingLevel={3}>
             Transfers sent from or to this address appear here once a block includes them.

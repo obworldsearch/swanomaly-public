@@ -62,3 +62,20 @@ export function plainSwnm(cygnets: bigint): string {
   const frac = (cygnets % CYGNETS_PER_SWNM).toString().padStart(8, "0").replace(/0+$/, "");
   return `${cygnets / CYGNETS_PER_SWNM}${frac ? "." + frac : ""}`;
 }
+
+/**
+ * The text of a public note: the API serves the memo's bytes as hex. Returns the decoded UTF-8 text, or `0x` and the hex
+ * when the bytes are not plain readable text (control or direction-changing characters are never drawn), or null when empty.
+ */
+export function memoText(hex: string | null | undefined): string | null {
+  if (!hex) return null;
+  if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return hex;
+  const bytes = Uint8Array.from({ length: hex.length / 2 }, (_, i) => parseInt(hex.slice(2 * i, 2 * i + 2), 16));
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    // Cc: control characters. Cf: invisible formatting, which includes the direction overrides.
+    return /[\p{Cc}\p{Cf}]/u.test(text) ? `0x${hex}` : text;
+  } catch {
+    return `0x${hex}`;
+  }
+}

@@ -9,14 +9,17 @@ use std::time::Instant;
 
 use futures::{Stream, StreamExt};
 use tokio_stream::wrappers::BroadcastStream;
+use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status};
 
 use swanomaly_primitives::block::BlockHeader;
 use swanomaly_primitives::hash::{Hash, encode};
 use swanomaly_primitives::{Address, Network};
 
+use crate::delta::{IdCache, Sent};
 use crate::proxy::TrustedProxies;
 use crate::server::RateLimiter;
+use crate::silent::Guard;
 use crate::{Backend, BlockId, RpcError, codes};
 
 /// Generated protobuf types and services.
@@ -34,6 +37,7 @@ fn status(e: &RpcError) -> Status {
         codes::NOT_FOUND => Status::not_found(e.message.clone()),
         codes::REJECTED => Status::failed_precondition(e.message.clone()),
         codes::RATE_LIMITED => Status::resource_exhausted(e.message.clone()),
+        codes::NOT_SYNCED => Status::unavailable(e.message.clone()),
         codes::UNAUTHORISED => Status::unauthenticated(e.message.clone()),
         _ => Status::internal(e.message.clone()),
     }
@@ -116,20 +120,30 @@ fn model_info(table_id: u32, v: &serde_json::Value) -> pb::ModelInfo {
         model_hash: v["model_hash"].as_str().unwrap_or_default().to_string(),
         open_window: heldout_window(&v["open_window"], false),
         last_frozen: heldout_window(&v["last_frozen_window"], true),
+        training_only: v["training_only"].as_bool().unwrap_or(false),
     }
 }
 
+/// gRPC calls one client may make at once, and then per second.
+const BURST: u32 = 200;
+/// See [`BURST`].
+const PER_SECOND: u32 = 50;
+
 struct NodeService {
+    ids: IdCache,
     backend: Arc<dyn Backend>,
     limiter: Arc<RateLimiter>,
     proxies: TrustedProxies,
 }
 
 impl NodeService {
+    /// Who is calling. Behind the reverse proxy the peer is the proxy: the client is in `x-forwarded-for`, believed only from a trusted peer.
+    fn client<T>(&self, req: &Request<T>) -> Option<std::net::IpAddr> {
+        req.remote_addr().map(|a| self.proxies.client_ip_grpc(a.ip(), req.metadata()))
+    }
+
     fn limit<T>(&self, req: &Request<T>) -> Result<(), Status> {
-        // Behind the reverse proxy the peer is the proxy: the client is in `x-forwarded-for`, believed only from a trusted peer.
-        let client = req.remote_addr().map(|a| self.proxies.client_ip_grpc(a.ip(), req.metadata()));
-        match client {
+        match self.client(req) {
             Some(ip) if !self.limiter.allow(ip, Instant::now()) => Err(Status::resource_exhausted("rate limited")),
             _ => Ok(()),
         }
@@ -151,6 +165,8 @@ fn block_id(req: &pb::BlockRequest) -> Result<BlockId, Status> {
 type TipStream = Pin<Box<dyn Stream<Item = Result<pb::Tip, Status>> + Send>>;
 type WorkStream = Pin<Box<dyn Stream<Item = Result<pb::TemplateReply, Status>> + Send>>;
 
+/// How often a work stream opened before the genesis time looks at the node clock.
+const START_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 /// Longest gap between two templates on a work stream (§12.2).
 const WORK_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
 /// Shortest gap between two templates sent for a change that is not a new tip.
@@ -168,6 +184,7 @@ fn template_reply(t: &crate::TemplateInfo) -> Result<pb::TemplateReply, Status> 
         template: raw(&t.template)?,
         transactions: raw(&t.transactions)?,
         share_payouts: raw(&t.share_payouts)?,
+        ..Default::default()
     })
 }
 
@@ -233,7 +250,8 @@ impl Node for NodeService {
     async fn get_template(&self, req: Request<pb::TemplateRequest>) -> Result<Response<pb::TemplateReply>, Status> {
         self.limit(&req)?;
         let miner = self.address(&req.get_ref().miner)?;
-        let t = call(&self.backend, move |b| b.template(miner)).await?;
+        let client = self.client(&req);
+        let t = call(&self.backend, move |b| b.template_for(miner, client)).await?;
         Ok(Response::new(template_reply(&t)?))
     }
 
@@ -242,7 +260,9 @@ impl Node for NodeService {
     async fn subscribe_work(&self, req: Request<pb::TemplateRequest>) -> Result<Response<WorkStream>, Status> {
         self.limit(&req)?;
         let miner = self.address(&req.get_ref().miner)?;
+        let client = self.client(&req);
         let backend = Arc::clone(&self.backend);
+        let (short_body, ids) = (req.get_ref().short_body, self.ids.clone());
         let mut tips = backend.subscribe_tips();
         let mut updates = backend.subscribe_work_updates();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
@@ -250,8 +270,23 @@ impl Node for NodeService {
             use tokio::sync::broadcast::error::RecvError;
             let mut refresh = tokio::time::interval_at(tokio::time::Instant::now() + WORK_REFRESH, WORK_REFRESH);
             let mut updates_open = true;
+            let mut sent = Sent::default();
+            // Before the genesis time the stream stays open and silent: an error here would send a miner into its growing reconnect pause.
+            while backend.not_started() {
+                tokio::select! {
+                    () = tx.closed() => return,
+                    () = tokio::time::sleep(START_POLL) => {}
+                }
+            }
             'work: loop {
-                let reply = call(&backend, move |b| b.template(miner)).await.and_then(|t| template_reply(&t));
+                let reply = call(&backend, move |b| b.template_for(miner, client)).await.and_then(|t| {
+                    let full = template_reply(&t)?;
+                    if short_body {
+                        sent.shorten(full, &t, &ids).map_err(|_| Status::internal("encoding"))
+                    } else {
+                        Ok(full)
+                    }
+                });
                 let failed = reply.is_err();
                 if tx.send(reply).await.is_err() || failed {
                     break;
@@ -294,8 +329,9 @@ impl Node for NodeService {
 
     async fn submit_share(&self, req: Request<pb::RawRequest>) -> Result<Response<pb::SubmitReply>, Status> {
         self.limit(&req)?;
+        let client = self.client(&req);
         let share = decode(&req.get_ref().raw)?;
-        let (hash, status) = call(&self.backend, move |b| b.submit_share(share)).await?;
+        let (hash, status) = call(&self.backend, move |b| b.submit_share_from(share, client)).await?;
         Ok(Response::new(pb::SubmitReply { hash: hash.to_vec(), status }))
     }
 
@@ -394,7 +430,7 @@ impl Node for NodeService {
             let mut models = Vec::new();
             let (mut height, mut start) = (0, 0);
             for t in b.registry()? {
-                let Ok(v) = b.model(t.entry.table_id) else { continue };
+                let Ok(v) = b.model(t.entry.table_id, None) else { continue };
                 height = v["height"].as_u64().unwrap_or(height);
                 start = v["training_start_height"].as_u64().unwrap_or(start);
                 models.push(model_info(t.entry.table_id, &v));
@@ -403,6 +439,30 @@ impl Node for NodeService {
         })
         .await?;
         Ok(Response::new(reply))
+    }
+
+    async fn get_model_weights(
+        &self,
+        req: Request<pb::ModelWeightsRequest>,
+    ) -> Result<Response<pb::ModelWeightsReply>, Status> {
+        self.limit(&req)?;
+        let pb::ModelWeightsRequest { table_id, height } = req.into_inner();
+        let v = call(&self.backend, move |b| b.model(table_id, height)).await?;
+        let int = |k: &str| u32::try_from(v[k].as_u64().unwrap_or(0)).unwrap_or(u32::MAX);
+        let weights = v["weights"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.as_i64().and_then(|w| i32::try_from(w).ok()))
+            .collect();
+        Ok(Response::new(pb::ModelWeightsReply {
+            height: v["height"].as_u64().unwrap_or(0),
+            block_hash: v["block_hash"].as_str().and_then(|h| hex::decode(h).ok()).unwrap_or_default(),
+            dim: int("dim"),
+            hidden: int("hidden"),
+            weights,
+            model: Some(model_info(table_id, &v)),
+        }))
     }
 
     async fn get_supply(&self, req: Request<pb::Empty>) -> Result<Response<pb::SupplyReply>, Status> {
@@ -488,17 +548,28 @@ pub fn routes_behind(
     admin_token: Option<String>,
     proxies: TrustedProxies,
 ) -> tonic::service::Routes {
-    let limiter = Arc::new(RateLimiter::new(200, 50));
-    tonic::service::Routes::new(NodeServer::new(NodeService { backend: Arc::clone(&backend), limiter, proxies }))
-        .add_service(AdminServer::new(AdminService { backend, token: admin_token }))
+    routes_limited(backend, admin_token, proxies, RateLimiter::new(BURST, PER_SECOND))
+}
+
+/// [`routes_behind`] with a given limiter (tests take one that never refills, so that they count calls and not time).
+pub(crate) fn routes_limited(
+    backend: Arc<dyn Backend>,
+    admin_token: Option<String>,
+    proxies: TrustedProxies,
+    limiter: RateLimiter,
+) -> tonic::service::Routes {
+    let limiter = Arc::new(limiter);
+    tonic::service::Routes::new(NodeServer::new(NodeService {
+        ids: IdCache::default(),
+        backend: Arc::clone(&backend),
+        limiter,
+        proxies,
+    }))
+    .add_service(AdminServer::new(AdminService { backend, token: admin_token }))
 }
 
 /// Serves gRPC on `listen` until the task is dropped.
-pub async fn serve(
-    backend: Arc<dyn Backend>,
-    listen: SocketAddr,
-    admin_token: Option<String>,
-) -> Result<(), tonic::transport::Error> {
+pub async fn serve(backend: Arc<dyn Backend>, listen: SocketAddr, admin_token: Option<String>) -> std::io::Result<()> {
     serve_behind(backend, listen, admin_token, TrustedProxies::none()).await
 }
 
@@ -508,9 +579,28 @@ pub async fn serve_behind(
     listen: SocketAddr,
     admin_token: Option<String>,
     proxies: TrustedProxies,
-) -> Result<(), tonic::transport::Error> {
+) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!(addr = %listen, behind_proxy = !proxies.is_empty(), "gRPC listening");
-    tonic::transport::Server::builder().add_routes(routes_behind(backend, admin_token, proxies)).serve(listen).await
+    serve_on(Guard::default(), listener, routes_behind(backend, admin_token, proxies)).await
+}
+
+/// Serves `routes` on `listener`, silent connections closed (see `silent`).
+pub(crate) async fn serve_on(
+    guard: Guard,
+    listener: tokio::net::TcpListener,
+    routes: tonic::service::Routes,
+) -> std::io::Result<()> {
+    let guard_pings = guard.deadlines();
+    let routes = tonic::service::Routes::from(guard.track(routes.into_axum_router()));
+    let incoming = TcpIncoming::from(listener).with_nodelay(Some(true)).map(move |io| io.map(|io| guard.wrap(io)));
+    tonic::transport::Server::builder()
+        .http2_keepalive_interval(Some(guard_pings.ping_every))
+        .http2_keepalive_timeout(Some(guard_pings.ping_timeout))
+        .add_routes(routes)
+        .serve_with_incoming(incoming)
+        .await
+        .map_err(std::io::Error::other)
 }
 
 #[cfg(test)]

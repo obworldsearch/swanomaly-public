@@ -15,6 +15,7 @@ import {
   percentText,
   skillNumber,
   skillSentence,
+  stepsSource,
 } from "@/lib/ai";
 import { borrowedOf, learnsOf } from "@/lib/ai-tables";
 import { figure } from "@/lib/format";
@@ -128,7 +129,9 @@ export function AiCard({ model: m }: { model: AiModel }) {
             <Count value={steps(m.table_id)} intro={false} />
           </p>
         </div>
-        <p className="ai-card__note">One per block won on this table. {figure(m.k)} examples each.</p>
+        <p className="ai-card__note">
+          {stepsSource(m.training_only)} {figure(m.k)} examples each.
+        </p>
       </div>
       <div className="ai-card__grade">
         <p className="ai-card__label">Skill against its own constant guess</p>

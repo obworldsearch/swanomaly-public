@@ -22,11 +22,11 @@ const GLOSSARY: ReadonlyArray<readonly [string, string]> = [
   ["Rarity", "How extreme a simulated event is, in unitless bits. k bits means about 1 in 2^k attempts."],
   ["Replay", "Running an attempt again to check it. Every node replays the winning attempt of a block and every paid share before it accepts the block."],
   ["Skill", "One minus a model's error over the error of a constant guess, on records the model never trained on. Above zero, the model beat the guess. It is a measurement, never a discovery."],
-  ["Share", "A near-winning attempt, easier than a block, that every node replays and the protocol pays in the next block."],
-  ["Table", "A simulation scenario with its simulator, engines and a rarity curve. The mainnet launch set is seven tables; the public testnet runs its own twelve."],
+  ["Share", "A near-winning attempt, easier than a block, that every node replays and the protocol pays when the block of the same round lists it."],
+  ["Table", "A simulation scenario with its simulator, engines and a rarity curve. The mainnet launch set is seven tables."],
   ["Trace digest", "The hash of a simulation’s trace. The block header carries it, and a node that replays the attempt must obtain the same value."],
   ["Window", "A run of 720 blocks. When it closes, the models' errors on it are published."],
-  ["tSWNM", "The testnet’s coin. It has no value."],
+  ["tSWNM", "The coin of the closed testnet. It had no value and was never traded; the testnet program counts it."],
 ];
 
 export default function Docs() {
@@ -43,13 +43,13 @@ export default function Docs() {
       <Section id="start" eyebrow="Start" title="Get going">
         <Cards>
           <Card title="Mining guide" href="/mine" tag="Guide">
-            <p>Windows, Linux and HiveOS, processor or graphics card, measured speeds, the command line and what you earn.</p>
+            <p>Windows and Linux, processor or graphics card, measured speeds, the command line and what you earn.</p>
           </Card>
-          <Card title="Public testnet" href="/testnet" tag="Guide">
-            <p>What the testnet is, how to take part, the entry points and the network facts.</p>
+          <Card title="Testnet program" href="/testnet" tag="Guide">
+            <p>How testnet work is counted and how to link your address.</p>
           </Card>
           <Card title="Wallet" href="/wallet" tag="Guide">
-            <p>Web, desktop and Android. Non-custodial, so look after your recovery phrase.</p>
+            <p>Web and desktop. Non-custodial, so look after your recovery phrase.</p>
           </Card>
           <Card title="Download and verify" href="/download" tag="Guide">
             <p>Files with checksums and signatures, and how to check them before you run anything.</p>
@@ -61,8 +61,8 @@ export default function Docs() {
           <Card title="White paper" href="/whitepaper" tag="Concept">
             <p>The full design in one document: the idea, accounts, tokenomics, governance and the risks.</p>
           </Card>
-          <Card title="The AI trained by the miners" href="/ai" tag="Concept">
-            <p>Seven small models, trained by every block and graded every 720 blocks on records they never saw.</p>
+          <Card title="The AI trained block by block" href="/ai" tag="Concept">
+            <p>Eight small models, seven on the mined tables and one that is never mined, graded every 720 blocks on records they never saw.</p>
           </Card>
           <Card title="How it works" href="/how-it-works" tag="Concept">
             <p>The draw, the search, the reveal, the replay, the AI and the study, for complete beginners.</p>
@@ -99,9 +99,9 @@ export default function Docs() {
             </p>
           </Card>
         </Cards>
-        <Callout tone="info" title="Not written yet">
+        <Callout tone="info" title="Guides to come">
           <p>
-            A guide for people who run nodes is not published yet. A reference pool and an operator guide for pools are being written. Pools are allowed: a pool hands out templates that pay its own address, and its miners can check that with the miner’s pool option. We would rather say so than promise a date.
+            The guide for people who run a node is on the <Link href="/run-a-node">run your own node</Link> page. The reference pool is in the source repository; its operator guide is written and will be published with the code. Pools are allowed: a pool hands out templates that pay its own address, and its miners can check that with the miner’s pool option. We would rather say so than promise a date.
           </p>
         </Callout>
       </Section>

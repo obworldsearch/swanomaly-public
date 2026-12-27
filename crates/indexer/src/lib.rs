@@ -85,6 +85,8 @@ pub struct TxRow {
     pub table_id: Option<u32>,
     /// Memo (hex), for `transfer`.
     pub memo: Option<String>,
+    /// Duration in blocks, for `sponsor_table`: the share pools a campaign feeds follow from it.
+    pub duration_blocks: Option<u32>,
 }
 
 /// A paid share leaf.
@@ -141,6 +143,7 @@ fn kind_name(k: &TxKind) -> &'static str {
         TxKind::MultisigUpdate { .. } => "multisig_update",
         TxKind::SponsorTable { .. } => "sponsor_table",
         TxKind::RegistryUpdate { .. } => "registry_update",
+        TxKind::MultisigRotate { .. } => "multisig_rotate",
     }
 }
 
@@ -162,6 +165,10 @@ pub fn extract(hash: &Hash, block: &Block, network: Network) -> Result<Indexed, 
             TxKind::SponsorTable { table_id, amount, .. } => (None, Some(*amount), Some(*table_id), None),
             _ => (None, None, None, None),
         };
+        let duration_blocks = match &t.kind {
+            TxKind::SponsorTable { duration_blocks, .. } => Some(*duration_blocks),
+            _ => None,
+        };
         txs.push(TxRow {
             id: hex::encode(id),
             height: h.height,
@@ -174,6 +181,7 @@ pub fn extract(hash: &Hash, block: &Block, network: Network) -> Result<Indexed, 
             amount,
             table_id,
             memo,
+            duration_blocks,
         });
     }
     let shares = block

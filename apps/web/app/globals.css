@@ -174,11 +174,15 @@ main:focus { outline: none; }
 .menu-title { margin: 8px 0 0; font: 600 12px/1 var(--font-ui); letter-spacing: var(--font-letter-spacing-caps); text-transform: uppercase; color: var(--theme-text-secondary); }
 @media (min-width: 560px) { .menu-more { grid-template-columns: 1fr 1fr; column-gap: 24px; } }
 html.menu-open { overflow: hidden; }
-@media (min-width: 1100px) { .nav-desktop { display: flex; } .menu-button, .menu-panel { display: none; } }
+/* The full row needs about 1240 px since the Discovery entry; below, the menu. */
+@media (min-width: 1240px) { .nav-desktop { display: flex; } .menu-button, .menu-panel { display: none; } }
+@media (max-width: 1299.98px) { .nav-link { padding: 0 7px; white-space: nowrap; } }
 
 /* Pages: the standard padded column. The home page is edge to edge. */
 .main-page { width: 100%; max-width: var(--wrap); margin: 0 auto; padding: 32px var(--gutter) 64px; }
 @media (min-width: 768px) { .main-page { padding-top: 48px; } }
+/* A reading column on a page that runs edge to edge (the white paper) keeps the page gutter. */
+.main-bleed > .prose-page { max-width: calc(72ch + 2 * var(--gutter)); padding: 32px var(--gutter) 64px; }
 
 /* Footer: the brand, then every link group. */
 .site-footer { margin-top: auto; border-top: 1px solid var(--theme-hairline); background: var(--theme-surface); }

@@ -80,7 +80,7 @@ export const api = createServer((rq, rs) => {
       return respond(200, Array.from({ length: n }, (_, i) => ({ height: mock.tip - i, hash: "e1a4f09c7b3d5826".repeat(4).slice(0, 62) + (10 + i), timestamp: Math.floor(Date.now() / 1000) - i * 3, table_id: (mock.tip - i) % 7, miner: H, difficulty_bits: "20" })));
     }
     if ((m = /^\/v1\/address\/([a-z0-9]+)\/rewards/.exec(url))) {
-      return respond(200, { blocks: mock.empty ? [] : [816, 811, 804].map((h, i) => ({ height: h, hash: "5c2e8b1fa7d94063".repeat(4).slice(0, 62) + (20 + i), timestamp: Math.floor(Date.now() / 1000) - (mock.tip - h) * 3, table_id: h % 7, reward: 5_000_000_000 })) });
+      return respond(200, { blocks: mock.empty ? [] : [816, 811, 804].map((h, i) => ({ height: h, hash: "5c2e8b1fa7d94063".repeat(4).slice(0, 62) + (20 + i), timestamp: Math.floor(Date.now() / 1000) - (mock.tip - h) * 3, table_id: h % 7, reward: 5_000_000_000 })), shares: mock.empty ? [] : [{ height: 818, timestamp: Math.floor(Date.now() / 1000) - (mock.tip - 818) * 3, shares: 2, amount: 120_000_000 }] });
     }
     if ((m = /^\/v1\/blocks\/(\d+)/.exec(url))) {
       const h = Number(m[1]);

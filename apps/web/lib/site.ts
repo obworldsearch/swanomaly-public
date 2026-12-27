@@ -26,13 +26,16 @@ export function siteOrigin(): string {
 /** The public source repository (Apache-2.0): the node, the miner, the table simulators and the applications. */
 export const SOURCE_URL = "https://github.com/obworldsearch/swanomaly-public";
 
-/** The explorer, the web wallet and the API: explicit variables win, else the names under the same domain. */
-export function companion(kind: "explorer" | "wallet" | "api"): string {
-  const explicit = { explorer: process.env.SWANOMALY_EXPLORER_URL, wallet: process.env.SWANOMALY_WALLET_URL, api: process.env.SWANOMALY_PUBLIC_API }[kind];
+/** The public scientific Discovery Explorer (read only), on a machine that has no domain of its own. */
+export const DISCOVERY_URL = "https://discovery.swanomaly.org";
+
+/** The explorer, the web wallet, the API and the Discovery Explorer: explicit variables win, else the names under the same domain. */
+export function companion(kind: "explorer" | "wallet" | "api" | "discovery"): string {
+  const explicit = { discovery: process.env.SWANOMALY_DISCOVERY_URL, explorer: process.env.SWANOMALY_EXPLORER_URL, wallet: process.env.SWANOMALY_WALLET_URL, api: process.env.SWANOMALY_PUBLIC_API }[kind];
   if (explicit) return explicit.replace(/\/$/, "");
   const domain = siteDomain();
   if (domain) return `https://${kind}.${domain}`;
-  return { explorer: "http://localhost:3100", wallet: "http://localhost:3300", api: "http://127.0.0.1:38550" }[kind];
+  return { explorer: "http://localhost:3100", wallet: "http://localhost:3300", api: "http://127.0.0.1:38550", discovery: DISCOVERY_URL }[kind];
 }
 
 /**
@@ -62,7 +65,7 @@ export function isMissingPage(pathname: string): boolean {
 }
 
 /** Where a link to another place of the project points. */
-export function linkTarget(kind: "explorer" | "wallet" | "api" | "source"): string {
+export function linkTarget(kind: "explorer" | "wallet" | "api" | "discovery" | "source"): string {
   return kind === "source" ? SOURCE_URL : companion(kind);
 }
 
@@ -70,17 +73,18 @@ export interface NavLink {
   href: string;
   label: string;
   /** A link to another app of the project (opens in the same tab, marked with an arrow). */
-  external?: "explorer" | "wallet" | "api" | "source";
+  external?: "explorer" | "wallet" | "api" | "discovery" | "source";
 }
 
 /** The header's main links, in reading order: what it is, try it, build on it. */
 export const NAV_MAIN: readonly NavLink[] = [
   { href: "/how-it-works", label: "How it works" },
   { href: "/ai", label: "AI" },
-  { href: "/testnet", label: "Testnet" },
+  { href: "/testnet", label: "Testnet program" },
   { href: "/mine", label: "Mine" },
   { href: "/wallet", label: "Wallet" },
   { href: "/explorer", label: "Explorer", external: "explorer" },
+  { href: "/discovery", label: "Discovery", external: "discovery" },
   { href: "/docs", label: "Docs" },
   { href: "/roadmap", label: "Roadmap" },
 ];
@@ -107,7 +111,7 @@ export const FOOTER: readonly FooterColumn[] = [
     title: "Project",
     links: [
       { href: "/how-it-works", label: "How it works" },
-      { href: "/ai", label: "The AI trained by miners" },
+      { href: "/ai", label: "The AI trained block by block" },
       { href: "/domains", label: "Domains and tables" },
       { href: "/token", label: "SWNM" },
       { href: "/roadmap", label: "Roadmap" },
@@ -118,9 +122,11 @@ export const FOOTER: readonly FooterColumn[] = [
   {
     title: "Network",
     links: [
-      { href: "/testnet", label: "Public testnet" },
+      { href: "/testnet", label: "Testnet program" },
       { href: "/status", label: "Network status" },
+      { href: "/run-a-node", label: "Run a node" },
       { href: "/explorer", label: "Explorer", external: "explorer" },
+      { href: "/discovery", label: "Discovery Explorer", external: "discovery" },
       { href: "/api", label: "Public API" },
       { href: "/security", label: "Security" },
     ],
@@ -146,7 +152,7 @@ export const FOOTER: readonly FooterColumn[] = [
       { href: "/legal/risk", label: "Risk disclosure" },
       { href: "/legal/safety", label: "Safety policy" },
       { href: "/legal/notice", label: "Legal notice" },
-      { href: "/legal/testnet", label: "Testnet rules" },
+      { href: "/legal/testnet", label: "Testnet program rules" },
       { href: "/legal/miner-licence", label: "Miner licence" },
       { href: "/contact", label: "Contact" },
     ],
@@ -159,7 +165,9 @@ export const ALL_PATHS: readonly string[] = [
   "/how-it-works",
   "/ai",
   "/testnet",
+  "/testnet/ledger",
   "/mine",
+  "/run-a-node",
   "/wallet",
   "/download",
   "/docs",
@@ -187,21 +195,21 @@ export const ALL_PATHS: readonly string[] = [
 ];
 
 /**
- * THE NETWORK FACTS OF THE PUBLIC TESTNET: the one place every page reads them from (testnet, mine, wallet, download, docs, API).
- * At a testnet reset, update this block and RELEASE_PUBLIC_KEY / RELEASE_KEY_ID in lib/release.ts; nothing else on the site holds
+ * THE NETWORK FACTS OF THE MAINNET: the one place every page reads them from (mine, wallet, download, docs, API).
+ * If the network changes, update this block and RELEASE_PUBLIC_KEY / RELEASE_KEY_ID in lib/release.ts; nothing else on the site holds
  * a network value. A test keeps chainId and addressPrefix equal to the chain's own constants (crates/swanomaly-primitives).
  */
 export const NETWORK = {
-  name: "Public testnet",
-  chainId: 2,
-  addressPrefix: "tswnm1",
-  coin: "tSWNM",
+  name: "Mainnet",
+  chainId: 1,
+  addressPrefix: "swnm1",
+  coin: "SWNM",
   targetBlockSeconds: 120,
-  /** Entry points, as host names under the site's domain. */
+  /** Entry points, as host names under the site's domain. The mainnet node names are not in the repository: the founder confirms this one before the release. */
   nodeHost: "node-us-central",
   packagesPath: "/packages",
-  /** Public key (hex) the table packages are signed with: the miner checks every package against it. */
-  packageKey: "26d5646af248c59231e3d1645289897bd78a7d75862bdbc88855bcb02fd84bf1",
+  /** Public key (hex) the table packages are signed with (the mainnet release key): the miner checks every package against it. */
+  packageKey: "4fa1afae038876e113e212edcf5e5432f70022f2bee503cb2996a00be0ecc5c1",
   /** The domain shown in examples when the site runs without a public API (a local machine). */
   exampleDomain: "swanomaly.org",
 } as const;
@@ -219,7 +227,7 @@ export function endpoints() {
   };
 }
 
-/** The miner command with the network's entry points, as printed on the mining and testnet pages. */
+/** The miner command with the network's entry points, as printed on the mining page. */
 export function minerCommand(opts: { gpu?: boolean } = {}): string {
   const e = endpoints();
   const lines = [
@@ -240,7 +248,7 @@ export interface LaunchTable {
   code: string;
   id: number;
   name: string;
-  /** The table has an NVIDIA CUDA engine in its sources (ADR 0122); the signed packages published so far carry the processor engine only. */
+  /** The table has an NVIDIA CUDA engine in its sources (ADR 0122); the mainnet launch packages are staged with this engine next to the processor one. */
   cuda: boolean;
   /** What the table's small model learns from, in plain words (mainnet launch tables only). */
   learns?: string;
@@ -298,22 +306,22 @@ export const LAUNCH_TABLES: readonly LaunchTable[] = [
     id: 9004,
     name: "Ionospheric blackout",
     cuda: true,
-    learns: "a vetting task on public Kepler candidates: it predicts the archive's confirmed or false-positive disposition for stars held out at random",
+    learns: "a vetting task on public Kepler candidates: it predicts the catalogue's confirmed or false-positive disposition for stars held out at random",
     simulates: "Solar flares that black out high-frequency radio on the sunlit Earth, searched for the largest cumulative blackout over about one solar rotation.",
     task: "vetting",
-    source: "NASA Exoplanet Archive, Kepler",
-    credit: "NASA Exoplanet Archive, Kepler Objects of Interest. NASA and the archive do not endorse this table.",
+    source: "Lissauer et al. 2024, Kepler",
+    credit: "Catalogue of Kepler candidates of Lissauer et al. 2024 (Planetary Science Journal 5, 152, arXiv 2311.00238), CC BY 4.0, modified: ten columns selected and transformed. The authors do not endorse this table.",
   },
   {
     code: "SPA-06",
     id: 8006,
     name: "Superflare",
     cuda: true,
-    learns: "a vetting task on public TESS candidates: it predicts the archive's planet or false-positive disposition for candidates found after those it trained on",
+    learns: "a vetting task on public TESS candidates: it predicts the catalogue's planet or false-positive disposition for candidates found after those it trained on",
     simulates: "A random build-up and release of energy in a star, searched for the largest superflare of a fixed period.",
     task: "vetting",
-    source: "NASA Exoplanet Archive, TESS",
-    credit: "NASA Exoplanet Archive, TESS Objects of Interest. NASA and the archive do not endorse this table.",
+    source: "Guerrero et al. 2021 and MAST, TESS",
+    credit: "TESS Objects of Interest catalogue of Guerrero et al. 2021 (arXiv 2103.12538), CC BY 4.0, and our measurements on TESS light curves from the Mikulski Archive for Space Telescopes (MAST), modified. Neither the authors nor MAST endorse this table.",
   },
   {
     code: "FIN-01",
@@ -339,29 +347,39 @@ export const LAUNCH_TABLES: readonly LaunchTable[] = [
   },
 ];
 
-/** The tables the running public testnet draws from: its own set of twelve (ADR 0135), not the mainnet's. */
-export const TESTNET_TABLES: readonly LaunchTable[] = [
-  { code: "ATM-11", id: 1011, name: "Lorenz-96 extremes (reference)", cuda: false },
-  { code: "ATM-03", id: 1003, name: "Extreme rainfall", cuda: false },
-  { code: "ATM-04", id: 1004, name: "Tropical cyclone intensity", cuda: true },
-  { code: "OCE-01", id: 4001, name: "Rogue waves", cuda: true },
-  { code: "SWX-01", id: 9001, name: "Geomagnetic superstorm", cuda: true },
-  { code: "GEO-08", id: 6008, name: "Induced seismicity", cuda: true },
-  { code: "ENE-01", id: 10001, name: "Cascading blackout", cuda: true },
-  { code: "CYB-01", id: 14001, name: "Malware epidemic (abstract model)", cuda: true },
-  { code: "SPA-02", id: 8002, name: "Debris cascade", cuda: true },
-  { code: "MTH-02", id: 24002, name: "Cap sets", cuda: true },
-  { code: "FIN-01", id: 15001, name: "Market crash", cuda: true },
-  { code: "PHY-12", id: 23012, name: "Dimuon bump search", cuda: true },
+/** A training task that belongs to no mined table. */
+export interface TrainingTask {
+  code: string;
+  id: number;
+  name: string;
+  learns: string;
+  source: string;
+  credit: string;
+}
+
+/**
+ * The eighth training task (ADR 0172): a registry entry of draw weight 0. It is never drawn, so it is not mined and has no engine, no package
+ * and no reward; every full node takes its training step with every block.
+ */
+export const TRAINING_ONLY_TASKS: readonly TrainingTask[] = [
+  {
+    code: "SPA-10",
+    id: 8010,
+    name: "TESS light-curve vetting",
+    learns: "whether a signal already found in a TESS light curve was later recorded as planet-like or as a false positive, from values measured on the light curve itself",
+    source: "MAST and Guerrero et al. 2021, TESS",
+    credit: "TESS light curves from the Mikulski Archive for Space Telescopes (MAST) and labels of the TESS Objects of Interest catalogue of Guerrero et al. 2021 (arXiv 2103.12538), CC BY 4.0, modified. Neither the authors nor MAST endorse this table.",
+  },
 ];
 
-/** The credits and non-endorsement lines that go with the data the seven models learn from (public wording of ADR 0149, 0154, 0155 and 0166). */
+/** The credits and non-endorsement lines that go with the data the eight models learn from (public wording of ADR 0149, 0154, 0155, 0166 and 0172). */
 export const DATA_CREDITS: readonly string[] = [
   "Trained on public daily precipitation records (NOAA GHCN-Daily) and on public hurricane records (NOAA National Hurricane Center, HURDAT2). NOAA does not endorse these tables.",
   "Trained on public records of the solar wind (NASA OMNI2) and of the Kp index (GFZ Potsdam, CC BY 4.0).",
   "Source: European Central Bank (ECB), euro foreign exchange reference rates. The records are modified: the daily changes and the 1 % label are computed from the rates. The ECB does not endorse this table or this work.",
-  "This research has made use of the NASA Exoplanet Archive, which is operated by the California Institute of Technology, under contract with the National Aeronautics and Space Administration under the Exoplanet Exploration Program. The Kepler task uses the archive's cumulative table of Kepler Objects of Interest (DOI 10.26133/NEA4); the TESS task uses its table of TESS Objects of Interest (the archive lists no DOI for that table). The archive asks to be cited as Christiansen et al. (2025), Planetary Science Journal, DOI 10.3847/PSJ/ade3c2. NASA and the archive do not endorse these tables or this work.",
+  "SWX-04: Catalogue of Kepler candidates of Lissauer et al. 2024 (Planetary Science Journal 5, 152, arXiv 2311.00238), CC BY 4.0, modified: ten columns selected and transformed. SPA-06: TESS Objects of Interest catalogue of Guerrero et al. 2021 (arXiv 2103.12538), CC BY 4.0, and our measurements on TESS light curves from the Mikulski Archive for Space Telescopes (MAST), modified. The authors and MAST do not endorse these tables or this work.",
   "Trained on CMS open data of 2012 (CERN Open Data portal, CC0). CERN and the CMS experiment do not endorse this table or this work.",
+  "The training-only task SPA-10: TESS light curves from the Mikulski Archive for Space Telescopes (MAST) and labels of the TESS Objects of Interest catalogue of Guerrero et al. 2021 (arXiv 2103.12538), CC BY 4.0, modified. Features and folded views are computed from the light curves. Neither the authors nor MAST endorse this table or this work.",
 ];
 
 /**
@@ -390,6 +408,30 @@ export const FUND_PAYOUT_ADDRESS: string | null = null;
 
 /**
  * True on the day the mainnet is running and the site's API answers with it. One switch for the few sentences that differ before and after
- * (the notice bar, the wallet's address row). The founder or the release manager sets it with the release that goes live; it is never a date.
+ * (the notice bar, the wallet's address row, the home page's closing line). The founder or the release manager sets it with the release that goes live; it is never a date.
+ * While it is false the site is in its pre-genesis state: the public testnet is closed, the mainnet has not started, and miners link their testnet address.
  */
 export const MAINNET_LIVE = false;
+
+/** The last moment a testnet address can be linked to a mainnet address (the founder confirms it; a link that arrives later cannot be in the genesis). */
+export const LINK_DEADLINE = "25 December, 23:59 UTC";
+
+/** The same moment as an instant: the whole minute 23:59 still counts, so links are accepted up to 26 December 00:00 UTC. */
+export const LINK_DEADLINE_AT = Date.UTC(2026, 11, 26);
+
+/** Whether a testnet address can still be linked: before the deadline and before the mainnet. Pages call it on every request. */
+export function linkingOpen(now: number = Date.now()): boolean {
+  return !MAINNET_LIVE && now < LINK_DEADLINE_AT;
+}
+
+/**
+ * The final ledger of the closed public testnet (docs/runbooks/testnet-program-transfer.md, section 9; lib/testnet-ledger.ts holds the lists).
+ * `merkleRoot` is the list the program pays from, `firstMerkleRoot` the list first frozen, which left out the part of the share pool the chain
+ * carried from one block to the next.
+ */
+export const TESTNET_FINAL = {
+  block: 6_138,
+  addresses: 41,
+  merkleRoot: "03e2f332e6ee6c30e37185eb690607e7a2d8c2d4f17d6c38bfa9791cd17a27fc",
+  firstMerkleRoot: "293fe86afc4c9ea4b4397dee4b935c266d8ea578b8f4e1a4825939c3a4647692",
+} as const;

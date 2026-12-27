@@ -5,9 +5,10 @@ import { Banner } from "@swanomaly/ui/components";
 
 import { useChain } from "./ChainProvider";
 
-export function OfflineBanner() {
+export function OfflineBanner({ waiting }: { waiting: boolean }) {
   const { link, tip } = useChain();
-  if (link !== "offline") return null;
+  // Before the mainnet works, a silent chain is expected and the banner says so: only a browser that is itself offline is told.
+  if (link !== "offline" || (waiting && navigator.onLine)) return null;
   return (
     <div className="ex-offline">
       <Banner tone="warning" title="You are offline, or the chain does not answer">

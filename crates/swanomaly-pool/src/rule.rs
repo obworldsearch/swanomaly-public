@@ -14,7 +14,6 @@ use swanomaly_consensus::lottery::{attempt_seed, ticket, ticket_wins_share};
 use swanomaly_primitives::Address;
 use swanomaly_primitives::block::ShareLeaf;
 use swanomaly_primitives::hash::Hash;
-use swanomaly_primitives::params::PROTOCOL_VERSION;
 use swanomaly_state::replay::AttemptReplay;
 use swanomaly_state::transition::RoundParams;
 
@@ -23,6 +22,11 @@ use swanomaly_state::transition::RoundParams;
 pub struct PoolRound {
     /// Chain id.
     pub chain_id: u32,
+    /// Protocol version of the node's template. The node applies an upgrade at its height: the pool follows its templates and keeps no
+    /// constant of its own, which would refuse every share from that height on.
+    pub version: u32,
+    /// Header flags of the node's template.
+    pub flags: u32,
     /// The open round: height, parent, drawn table, L and b of the next block.
     pub round: RoundParams,
     /// The pool address: the miner of every template the pool serves.
@@ -55,7 +59,7 @@ pub enum ShareClass {
 /// Returns the key of the attempt (its seed, unique per template and nonce) and the class.
 pub fn precheck(round: &PoolRound, leaf: &ShareLeaf) -> Result<(Hash, ShareClass), ShareError> {
     let t = &leaf.template;
-    if t.version != PROTOCOL_VERSION || t.chain_id != round.chain_id || t.flags != 0 {
+    if t.chain_id != round.chain_id {
         return Err(ShareError::Invalid("share template is not of this chain"));
     }
     let r = &round.round;
@@ -67,6 +71,10 @@ pub fn precheck(round: &PoolRound, leaf: &ShareLeaf) -> Result<(Hash, ShareClass
         || t.rarity_bits != r.rarity_bits
     {
         return Err(ShareError::Stale);
+    }
+    // After the round: a late share of the round before an upgrade is stale, not wrong.
+    if t.version != round.version || t.flags != round.flags {
+        return Err(ShareError::Invalid("share template is not of the version the node serves"));
     }
     if t.miner != round.pool {
         return Err(ShareError::Invalid("share does not pay the pool address"));
@@ -116,7 +124,7 @@ pub(crate) mod tests {
     use super::*;
     use swanomaly_consensus::lottery::trace_digest;
     use swanomaly_primitives::block::Template;
-    use swanomaly_primitives::params::BIT_UNIT;
+    use swanomaly_primitives::params::{BIT_UNIT, PROTOCOL_VERSION};
     use swanomaly_state::replay::{ReplayError, Replayed};
 
     /// Every attempt reaches both rarity thresholds; the digest is a hash of the seed. Lets the tests build shares without a simulator.
@@ -144,6 +152,8 @@ pub(crate) mod tests {
     pub(crate) fn round(bits: u32) -> PoolRound {
         PoolRound {
             chain_id: 3,
+            version: PROTOCOL_VERSION,
+            flags: 0,
             round: RoundParams {
                 height: 10,
                 prev_hash: [1; 32],

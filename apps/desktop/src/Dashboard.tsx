@@ -1,5 +1,5 @@
-// The dashboard, the daily screen: the state of the miner in one look (hashrate heartbeat, the table being mined among the seven, shares,
-// blocks, earnings), the AI that this mining trains, the engine in use, and one card per device. A figure that is not known is a dash,
+// The dashboard, the daily screen: the state of the miner in one look (hashrate heartbeat, the table being mined among the mined tables, shares,
+// blocks, earnings), the AI model of the mined table, the engine in use, and one card per device. A figure that is not known is a dash,
 // never a 0.
 import { useMemo } from "react";
 
@@ -9,7 +9,7 @@ import { Badge, Button, Hash, Icon, LiveIndicator, StatTile, Switch, formatAmoun
 import { AiTeaser } from "./AI.tsx";
 import { TableRibbon } from "./ai-parts.tsx";
 import { type Devices, commands } from "./commands.ts";
-import { type DeviceHealth, cpuHealth, gpuHealth, threadsText } from "./devices-view.ts";
+import { type DeviceHealth, cpuHealth, gpuHealth, threadsText, cardOn, deviceRate, nvidiaIndexes, withCard } from "./devices-view.ts";
 import { summarise } from "./earnings-view.ts";
 import { EngineCallout } from "./EngineCallout.tsx";
 import { Glyph } from "./glyphs.tsx";
@@ -17,6 +17,7 @@ import { Heartbeat } from "./Heartbeat.tsx";
 import { currentRate } from "./heartbeat.ts";
 import { useLive } from "./live.tsx";
 import { type Screen } from "./status.ts";
+import { MINED_COUNT } from "./launch-tables.ts";
 import { tableSet } from "./table-set.ts";
 import { familyColor, tableInfo } from "./table-view.ts";
 import { ErrorNote, Figure, Page } from "./ui.tsx";
@@ -27,7 +28,7 @@ function Hero({ go }: { go: (s: Screen) => void }) {
   const L = useLive();
   const { status: s, miner: m } = L;
   const running = m.running;
-  const rate = currentRate(running, m.attempts_per_second);
+  const rate = currentRate(running, m.attempts_per_second, m.mining_table);
   const info = tableInfo(m.table);
   const showStart = !running && s.kind !== "no-payout";
   const net = L.state.config.network;
@@ -81,8 +82,8 @@ function Hero({ go }: { go: (s: Screen) => void }) {
       </div>
       {tables.length ? (
         <div className="dk-hero__ribbon">
-          <p className="dk-hero__ribbon-cap">{net === "mainnet" ? "The seven launch tables: each block draws one, one in seven" : "The tables of this network"}</p>
-          <TableRibbon tables={tables} current={running && m.table ? m.table[0] : null} label={net === "mainnet" ? "The seven launch tables" : "The tables of this network"} />
+          <p className="dk-hero__ribbon-cap">{net === "mainnet" ? `The ${MINED_COUNT} launch tables: each block draws one, one in ${MINED_COUNT}` : "The tables of this network"}</p>
+          <TableRibbon tables={tables} current={running && m.table ? m.table[0] : null} label={net === "mainnet" ? `The ${MINED_COUNT} launch tables` : "The tables of this network"} />
         </div>
       ) : null}
     </section>
@@ -213,7 +214,7 @@ function CpuCard({ devices }: { devices: Devices | null }) {
     <article className="dk-card dk-device" data-state={health.state} aria-label={cpu ? `Processor ${cpu.name}` : "Processor"}>
       <DeviceHead icon="cpu" name={cpu?.name ?? "Processor"} kind="Processor" health={health} />
       <dl className="dk-figs">
-        <Figure label="Hashrate" value={m.running && cpuOn ? rateText(m.attempts_per_second) : dash} />
+        <Figure label="Hashrate" value={cpuOn && m.running && deviceRate(devices?.device_rates, "cpu") !== null ? rateText(deviceRate(devices?.device_rates, "cpu") ?? 0) : dash} />
         <Figure label="Temperature" value={celsius(cpu?.temperature_c ?? null)} unit="°C" />
         <Figure label="Threads" value={cpu ? `${cpu.threads}` : dash} unit={cpu ? `of ${cpu.cores}` : undefined} />
       </dl>
@@ -237,15 +238,18 @@ function CpuCard({ devices }: { devices: Devices | null }) {
   );
 }
 
-function GpuCard({ g, devices }: { g: Devices["gpus"][number]; devices: Devices }) {
+function GpuCard({ g, index, cards, devices }: { g: Devices["gpus"][number]; index: number | null; cards: number; devices: Devices }) {
   const L = useLive();
   const s = devices.settings;
-  const health = gpuHealth(g, { enabled: s.gpu_enabled, mining: L.miner.running, limitC: s.gpu_temp_limit_c, engine: L.engine });
-  const toggle = (on: boolean) => void commands.saveDevices({ ...s, gpu_enabled: on });
+  const used = index !== null && cardOn(s, index);
+  const rate = index === null || !L.miner.running ? null : deviceRate(devices.device_rates, `gpu${index}`);
+  const health = gpuHealth(g, { enabled: used, mining: L.miner.running, limitC: s.gpu_temp_limit_c, engine: L.engine });
+  const toggle = (on: boolean) => index !== null && void commands.saveDevices(withCard(s, index, on, cards));
   return (
     <article className="dk-card dk-device" data-state={health.state} aria-label={`Graphics card ${g.name}`}>
       <DeviceHead icon="gpu" name={g.name} kind="Graphics card" health={health} />
       <dl className="dk-figs">
+        <Figure label="Hashrate" value={rate === null ? dash : rateText(rate)} />
         <Figure label="Load" value={g.utilization_percent === null ? dash : `${Math.round(g.utilization_percent)}`} unit="%" />
         <Figure label="Temperature" value={celsius(g.temperature_c)} unit="°C" />
         <Figure label="Power" value={g.power_w === null ? dash : `${Math.round(g.power_w)}`} unit="W" />
@@ -257,10 +261,10 @@ function GpuCard({ g, devices }: { g: Devices["gpus"][number]; devices: Devices 
       <div className="dk-device__foot">
         <Switch
           label="Use this card"
-          checked={s.gpu_enabled}
-          disabled={s.gpu_enabled && !s.cpu_enabled}
+          checked={used}
+          disabled={index === null}
           onChange={(e) => toggle(e.target.checked)}
-          description={s.gpu_enabled && !s.cpu_enabled ? "The processor is off: switch it back on to turn the card off." : L.miner.running ? "Applies at the next start." : undefined}
+          description={index === null ? "Only NVIDIA cards can mine." : L.miner.running ? "Applies at the next start." : undefined}
         />
       </div>
     </article>
@@ -301,7 +305,14 @@ function Devices_({ devices }: { devices: Devices | null }) {
   return (
     <div className="dk-devices" data-testid="devices">
       <CpuCard devices={devices} />
-      {devices.gpus.length ? devices.gpus.map((g) => <GpuCard key={g.name} g={g} devices={devices} />) : <GpuMissingCard />}
+      {devices.gpus.length ? (
+        devices.gpus.map((g, i) => {
+          const indexes = nvidiaIndexes(devices.gpus);
+          return <GpuCard key={`${g.name}-${i}`} g={g} index={indexes[i] ?? null} cards={indexes.filter((n) => n !== null).length} devices={devices} />;
+        })
+      ) : (
+        <GpuMissingCard />
+      )}
     </div>
   );
 }

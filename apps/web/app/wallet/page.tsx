@@ -6,13 +6,13 @@ import Link from "next/link";
 import { ButtonLink, Callout, Facts, Page, Section, Steps } from "@/components/blocks";
 import { DeviceArt, WalletArt } from "@/components/LaunchArt";
 import { LinkButton } from "@/components/LinkButton";
-import { MAINNET, MAINNET_LIVE, NETWORK, companion } from "@/lib/site";
+import { MAINNET, MAINNET_LIVE, companion, linkingOpen } from "@/lib/site";
 
 import "../wow.css";
 
 export const metadata: Metadata = {
   title: "Wallet",
-  description: "Swanomaly wallets are non-custodial and hybrid: your keys are created and kept on your device, and every address needs two signatures. Web, desktop and Android.",
+  description: "Swanomaly wallets are non-custodial and hybrid: your keys are created and kept on your device, and every address needs two signatures. Web and desktop.",
 };
 
 const DEVICES = [
@@ -26,9 +26,9 @@ const DEVICES = [
   },
   {
     kind: "laptop",
-    tag: "Windows, macOS, Linux",
+    tag: "Windows, Linux",
     title: "Desktop app",
-    text: "Wallet and miner in one app. It installs updates only when their signature matches our published key.",
+    text: "Wallet and miner in one app. New versions come from the download page: check their signature before you install them.",
     state: "Signed builds appear on the download page",
     ready: false,
   },
@@ -36,8 +36,8 @@ const DEVICES = [
     kind: "phone",
     tag: "Android",
     title: "Android app",
-    text: "Pair your phone with your mining computer to watch it, and get a notification when a watched address is paid (optional).",
-    state: "Signed builds appear on the download page",
+    text: "A wallet for an Android phone, with the same keys and addresses as the web wallet. It cannot be downloaded yet.",
+    state: "Not available yet",
     ready: false,
   },
 ] as const;
@@ -59,14 +59,14 @@ export default function Wallet() {
               <li>Non-custodial</li>
               <li>Hybrid: {MAINNET.signatures}</li>
               <li>24-word recovery phrase</li>
-              <li>Web, desktop, Android</li>
+              <li>Web and desktop</li>
             </ul>
             <div className="actions enter enter-3">
               <LinkButton href={web} variant="primary" external arrow>
                 Open the web wallet
               </LinkButton>
               <ButtonLink href="/download" variant="secondary">
-                Desktop and Android
+                Desktop downloads
               </ButtonLink>
             </div>
           </div>
@@ -129,7 +129,7 @@ export default function Wallet() {
           <li>Write it on paper, and keep the paper somewhere safe. Do not photograph it, and do not store it in a cloud note or an email.</li>
           <li>Never type it on a website that asks for it, and never give it to anyone. We will never ask for it, in any message, from anyone.</li>
           <li>Restore it once on a fresh device or browser profile, and check that the same address appears, before you trust the wallet with more than a test amount.</li>
-          <li>Transactions are final once they are in a block.</li>
+          <li>A block that holds your transaction can still be replaced by another branch of the chain (a reorganisation). Each block added after it makes that less likely: for a large amount, wait for more of them (exchanges are advised to wait for 30, about one hour). Nobody can reverse a payment on request.</li>
         </ul>
       </Section>
 
@@ -140,13 +140,16 @@ export default function Wallet() {
               "Mainnet address",
               <>
                 Starts with <code key="m">{MAINNET.addressPrefix}</code>. Hybrid: spending needs both the {MAINNET.signatures.split(" and ")[0]} and the {MAINNET.signatures.split(" and ")[1]} signature.{" "}
-                {MAINNET_LIVE ? "Holds SWNM." : "The mainnet has not started: until it does, the wallets work on the testnet."}
+                {MAINNET_LIVE
+                  ? "Holds SWNM."
+                  : linkingOpen()
+                    ? "The mainnet has not started. The wallets open on the mainnet when it does. If you link a testnet address with --same-words, your payout goes to the mainnet address of the same 24 words."
+                    : "The mainnet has not started. The wallets open on the mainnet when it does. If you linked a testnet address with --same-words, your payout goes to the mainnet address of the same 24 words."}
               </>,
             ],
-            ["Testnet address", <>Starts with <code key="t">{NETWORK.addressPrefix}</code>. Holds tSWNM, which has no value.</>],
             ["Same phrase, same addresses", `Every mainnet wallet derives its keys with coin type ${MAINNET.coinType.toLocaleString("en-US")}, so a recovery phrase gives the same addresses in every Swanomaly wallet.`],
             ["Amounts", "Shown in SWNM. The smallest unit is the cygnet: 1 SWNM is 100,000,000 cygnets."],
-            ["Fees", "A plain transfer has a fee floor of 1,760 cygnets."],
+            ["Fees", "The fee floor is 10 cygnets per byte. A hybrid transfer (5,439 bytes) costs at least 54,390 cygnets, 0.0005439 SWNM. A classical transfer (178 bytes) costs at least 1,780 cygnets."],
           ]}
         />
       </Section>
@@ -157,8 +160,7 @@ export default function Wallet() {
           move coins: if a future computer breaks one of them, the other still holds the door.
         </p>
         <p className="text-14">
-          Accounts that began with a classical signature on the testnet can convert in two transactions, without changing address: in the web and mobile wallets, open Settings and use the “Quantum
-          protection” card. The post-quantum library is young: it has been tried against local test networks and in a browser, not yet widely. Try it with test coins first.
+          The address of a new wallet is hybrid from the start. The post-quantum library is young: it has been tried against local test networks and in a browser, not yet widely.
         </p>
       </Section>
 

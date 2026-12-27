@@ -3,8 +3,8 @@
 //! Inside one block the order is fixed: transactions in body order, then the payout of the
 //! previous round's share pool, then this block's subsidy and fee allocation, then the per-table
 //! correction `c_t` of the drawn table, then the changes scheduled for the next height (so the
-//! registry snapshot that draws block h + 1 already contains them, §6.5), then the training step of the drawn table (ADR 0142). Rewards are credited
-//! after the transactions, so they cannot be spent in the block that creates them.
+//! registry snapshot that draws block h + 1 already contains them, §6.5), then the training step of the drawn table (ADR 0142) and of every
+//! training-only model table (ADR 0172). Rewards are credited after the transactions, so they cannot be spent in the block that creates them.
 
 use borsh::BorshDeserialize;
 use swanomaly_consensus::difficulty::{
@@ -20,6 +20,7 @@ use swanomaly_consensus::rules::{check_share_list, check_timestamp};
 use swanomaly_primitives::address::protocol_accounts::{BURN, DEV_FUND_VESTING};
 use swanomaly_primitives::block::{Block, BlockHeader, KNOWN_FLAGS, ShareLeaf, Template, share_root, tx_root};
 use swanomaly_primitives::hash::{Hash, encode};
+use swanomaly_primitives::params::{BPS_DENOMINATOR, SHARE_PRODUCER_BPS};
 use swanomaly_primitives::params::{FOUNDER_RELEASE_KEEP, LOYALTY_BONUS_MAX, LOYALTY_WINDOW_BLOCKS};
 use swanomaly_primitives::params::{L_MAX, L_MIN, MAX_BLOCK_SIZE, PROTOCOL_VERSION};
 use swanomaly_primitives::state::HeldoutRecord;
@@ -147,6 +148,8 @@ struct Run<'a> {
     miner: Address,
     timestamp: u64,
     table_id: u32,
+    /// The round of this block: what every share it lists must carry.
+    round: RoundParams,
     transactions: &'a [SignedTransaction],
     payouts: &'a [ShareLeaf],
     /// `Some(byte budget)` when assembling a template: invalid or oversize transactions are
@@ -238,23 +241,20 @@ pub fn check_share(
     Ok(())
 }
 
-/// Checks the payout list of round h − 1 by replaying every share. Returns the paid count, or `None` when the round has no paid share.
+/// Checks the shares a block lists by replaying every one: they belong to the round of the block itself (ADR 0177), so they were computed
+/// on its parent, and none of an earlier round can be paid. Returns their number, or `None` when the block lists none.
 fn check_shares(
     chain: &ChainView<'_>,
+    round: &RoundParams,
     payouts: &[ShareLeaf],
     replay: &dyn AttemptReplay,
 ) -> Result<Option<u16>, BlockError> {
-    let parent = chain.parent;
     if payouts.is_empty() {
         return Ok(None);
     }
-    if parent.height == 0 {
-        return Err(BlockError::Shares("the genesis block has no share round"));
-    }
     check_share_list(payouts).map_err(|_| BlockError::Shares("payout list not sorted, unique and capped"))?;
-    let round = RoundParams::of_block(parent);
     for leaf in payouts {
-        check_share(chain.chain_id, &round, leaf, replay)?;
+        check_share(chain.chain_id, round, leaf, replay)?;
     }
     u16::try_from(payouts.len()).map(Some).map_err(|_| BlockError::Shares("too many shares"))
 }
@@ -283,9 +283,21 @@ pub(crate) fn settle_loyalty(view: &mut Overlay<'_>) -> Result<(), crate::StateE
     Ok(())
 }
 
-/// Re-centres the self-correcting work terms of the Active tables, in `table_id` order (ADR 0118).
+/// Whether `table` is a training-only model table (ADR 0172): a base weight of 0 (ADR 0127: never drawn) and a model in state. Such a
+/// table is trained on every block and takes no part in the work terms of the drawn tables.
+fn is_training_only_model(view: &Overlay<'_>, table: &TableState) -> Result<bool, crate::StateError> {
+    Ok(table.entry.base_weight == 0 && view.model(table.entry.table_id)?.is_some())
+}
+
+/// Re-centres the self-correcting work terms of the Active tables, in `table_id` order (ADR 0118). A training-only model table is left
+/// out (ADR 0172): it is never mined, so it must not move the work terms of the tables that are.
 fn recentre_work_terms(view: &mut Overlay<'_>) -> Result<(), crate::StateError> {
-    let mut active: Vec<TableState> = view.tables()?.into_iter().filter(|t| t.status == TABLE_ACTIVE).collect();
+    let mut active: Vec<TableState> = Vec::new();
+    for t in view.tables()? {
+        if t.status == TABLE_ACTIVE && !is_training_only_model(view, &t)? {
+            active.push(t);
+        }
+    }
     let mut terms: Vec<i64> = active.iter().map(|t| t.u_t).collect();
     recentre_u(&mut terms);
     for (t, u) in active.iter_mut().zip(terms) {
@@ -297,17 +309,15 @@ fn recentre_work_terms(view: &mut Overlay<'_>) -> Result<(), crate::StateError> 
     Ok(())
 }
 
-/// The training step of block h on the drawn table, and the close of the held-out windows (ADR 0142, an internal working paper).
+/// The training steps of block h, then the close of the held-out windows (ADR 0142, an internal working paper; ADR 0172).
 ///
-/// Nothing happens (and nothing is written) when the genesis registered no model, when h is below `training_start_height`, or, for
-/// the step, when the drawn table has no model. Otherwise the K training seeds are fixed by the parent block, the H held-out seeds by the
-/// block 720 earlier; the trainer returns the new weights and the held-out sums of the model as it was before the step. The model version
-/// goes up by one and the sums join the open window of the table. The block whose height ends a window of 720 then freezes the
-/// window of every model.
+/// Nothing happens (and nothing is written) when the genesis registered no model or when h is below `training_start_height`. Otherwise
+/// the drawn table is stepped (nothing to do when it has no model), then, in `table_id` order, every Active training-only model table,
+/// whatever the draw. The block whose height ends a window of 720 then freezes the window of every model.
 fn train_block(
     view: &mut Overlay<'_>,
     chain: &ChainView<'_>,
-    table_id: u32,
+    drawn: u32,
     trainer: &dyn ModelTrainer,
 ) -> Result<(), BlockError> {
     let h = chain.height();
@@ -315,43 +325,17 @@ fn train_block(
     if h < switches.start_height {
         return Ok(());
     }
-    if let Some(mut model) = view.model(table_id)? {
-        let train_seeds: Vec<Hash> =
-            (0..u32::from(model.params.k)).map(|i| train_seed(&chain.parent_hash, h, table_id, i)).collect();
-        let heldout_seeds: Vec<Hash> = match chain.heldout_anchor {
-            Some(anchor) => (0..u32::from(model.params.h)).map(|j| heldout_seed(&anchor, h, table_id, j)).collect(),
-            None => Vec::new(),
-        };
-        let outcome = trainer
-            .train(&TrainRequest {
-                table_id,
-                task_version: model.task_version,
-                dim: model.dim,
-                hidden: model.hidden,
-                weights: &model.weights,
-                params: &model.params,
-                train_seeds: &train_seeds,
-                heldout_seeds: &heldout_seeds,
-                data_hash: view.dataset(table_id)?.map(|d| d.hash),
-            })
-            .map_err(|e| match e {
-                TrainError::NoTask => BlockError::Train("no training task for the table"),
-                TrainError::Failed => BlockError::Train("the training step failed"),
-                TrainError::WrongData => BlockError::Train("the dataset is not the one the genesis binds"),
-            })?;
-        if outcome.weights.len() != model.weights.len() {
-            return Err(BlockError::Train("malformed result"));
+    step_model(view, chain, drawn, trainer)?;
+    let mut ids = view.model_tables()?;
+    ids.sort_unstable();
+    for id in ids {
+        if id == drawn {
+            continue;
         }
-        if usize::try_from(outcome.heldout.n).map_or(true, |n| n > heldout_seeds.len()) {
-            return Err(BlockError::Train("more held-out runs scored than asked"));
+        let Some(table) = view.table(id)? else { continue };
+        if table.status == TABLE_ACTIVE && table.entry.base_weight == 0 {
+            step_model(view, chain, id, trainer)?;
         }
-        let record =
-            view.heldout(table_id)?.unwrap_or(HeldoutRecord { window: window_of(h), ..HeldoutRecord::default() });
-        let record = accumulate(&record, &outcome.heldout, model.version).ok_or(crate::StateError::Corrupt)?;
-        model.weights = outcome.weights;
-        model.version = model.version.checked_add(1).ok_or(crate::StateError::Corrupt)?;
-        view.put(StateKey::model(table_id), &model)?;
-        view.put(StateKey::heldout(table_id), &record)?;
     }
     if closes_window(h) {
         for id in view.model_tables()? {
@@ -359,6 +343,55 @@ fn train_block(
             view.put(StateKey::heldout(id), &close_window(&record, &model))?;
         }
     }
+    Ok(())
+}
+
+/// The training step of one table at block h. Nothing happens when the table has no model. Otherwise the K training seeds are fixed by
+/// the parent block, the H held-out seeds by the block 720 earlier; the trainer returns the new weights and the held-out sums of the
+/// model as it was before the step. The model version goes up by one and the sums join the open window of the table.
+fn step_model(
+    view: &mut Overlay<'_>,
+    chain: &ChainView<'_>,
+    table_id: u32,
+    trainer: &dyn ModelTrainer,
+) -> Result<(), BlockError> {
+    let h = chain.height();
+    let Some(mut model) = view.model(table_id)? else { return Ok(()) };
+    let train_seeds: Vec<Hash> =
+        (0..u32::from(model.params.k)).map(|i| train_seed(&chain.parent_hash, h, table_id, i)).collect();
+    let heldout_seeds: Vec<Hash> = match chain.heldout_anchor {
+        Some(anchor) => (0..u32::from(model.params.h)).map(|j| heldout_seed(&anchor, h, table_id, j)).collect(),
+        None => Vec::new(),
+    };
+    let outcome = trainer
+        .train(&TrainRequest {
+            table_id,
+            task_version: model.task_version,
+            dim: model.dim,
+            hidden: model.hidden,
+            weights: &model.weights,
+            params: &model.params,
+            train_seeds: &train_seeds,
+            heldout_seeds: &heldout_seeds,
+            data_hash: view.dataset(table_id)?.map(|d| d.hash),
+        })
+        .map_err(|e| match e {
+            TrainError::NoTask => BlockError::Train("no training task for the table"),
+            TrainError::Failed => BlockError::Train("the training step failed"),
+            TrainError::WrongData => BlockError::Train("the dataset is not the one the genesis binds"),
+        })?;
+    if outcome.weights.len() != model.weights.len() {
+        return Err(BlockError::Train("malformed result"));
+    }
+    if usize::try_from(outcome.heldout.n).map_or(true, |n| n > heldout_seeds.len()) {
+        return Err(BlockError::Train("more held-out runs scored than asked"));
+    }
+    let record = view.heldout(table_id)?.unwrap_or(HeldoutRecord { window: window_of(h), ..HeldoutRecord::default() });
+    let record = accumulate(&record, &outcome.heldout, model.version).ok_or(crate::StateError::Corrupt)?;
+    model.weights = outcome.weights;
+    model.version = model.version.checked_add(1).ok_or(crate::StateError::Corrupt)?;
+    view.put(StateKey::model(table_id), &model)?;
+    view.put(StateKey::heldout(table_id), &record)?;
     Ok(())
 }
 
@@ -407,13 +440,20 @@ fn run(
         }
     }
 
-    // Step 6: the previous round's share pool.
+    // Step 6: the shares this block lists, paid from the pool at hand (ADR 0177). Each is worth the same whatever the list holds; the
+    // builder of the block takes `SHARE_PRODUCER_BPS` of it, the miner of the share the rest.
     let totals = view.chain_totals()?;
-    let paid = check_shares(chain, r.payouts, replay)?;
+    let paid = check_shares(chain, &r.round, r.payouts, replay)?;
     let payout = round_payout(totals.round_pool, paid);
+    let listing_fee =
+        u64::try_from(u128::from(payout.per_share) * u128::from(SHARE_PRODUCER_BPS) / u128::from(BPS_DENOMINATOR))
+            .map_err(|_| crate::StateError::Corrupt)?;
     // Every share payout matures after 720 blocks (ADR 0087).
     for leaf in r.payouts {
-        view.credit_reward(&leaf.miner(), payout.per_share, h)?;
+        view.credit_reward(&leaf.miner(), payout.per_share - listing_fee, h)?;
+    }
+    if let Some(n) = paid {
+        view.credit_reward(&r.miner, listing_fee * u64::from(n), h)?;
     }
 
     // Step 7: this block's allocation (§6.12) with the genesis parameters (ADR 0087).
@@ -490,7 +530,7 @@ fn run(
     }
     view.delete(StateKey::schedule(h + 1));
 
-    // Training step of the drawn table, then the close of the held-out windows (ADR 0142).
+    // Training steps (the drawn table, then the training-only model tables), then the close of the held-out windows (ADR 0142, 0172).
     train_block(&mut view, chain, r.table_id, trainer)?;
 
     let changes = view.into_changes();
@@ -556,6 +596,7 @@ pub fn assemble(
             miner: req.miner,
             timestamp: req.timestamp,
             table_id: expected.table_id,
+            round: RoundParams::open(chain.height(), chain.parent_hash, &expected),
             transactions: &req.candidates,
             payouts: &req.share_payouts,
             assemble: Some(budget),
@@ -646,7 +687,7 @@ pub fn validate_block(
     if !replayed.wins_block {
         return Err(BlockError::Replay("score below the rarity threshold"));
     }
-    // 9. Execution: transactions, the payout of the previous round (replayed share by share), rewards; the state root must match.
+    // 9. Execution: transactions, the shares of this round (replayed one by one), rewards; the state root must match.
     let executed = run(
         store,
         chain,
@@ -654,6 +695,7 @@ pub fn validate_block(
             miner: header.miner,
             timestamp: header.timestamp,
             table_id: header.table_id,
+            round: RoundParams::of_block(header),
             transactions: &body.transactions,
             payouts: &body.share_payouts,
             assemble: None,

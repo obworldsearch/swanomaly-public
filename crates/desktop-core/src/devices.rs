@@ -180,10 +180,14 @@ pub fn gpus() -> Vec<Gpu> {
 /// Runs a tool with a 3-second budget; `None` when it is missing, fails or hangs.
 fn run(program: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+    cmd.args(args);
+    run_command(cmd, Duration::from_secs(3))
+}
+
+/// The standard output of a system tool that ends well within `timeout`; `None` otherwise. The output must be short: it is read
+/// once the tool has ended.
+pub(crate) fn run_command(mut cmd: Command, timeout: Duration) -> Option<String> {
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -196,7 +200,7 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(_)) | Err(_) => return None,
-            Ok(None) if started.elapsed() > Duration::from_secs(3) => {
+            Ok(None) if started.elapsed() > timeout => {
                 let _ = child.kill();
                 return None;
             }

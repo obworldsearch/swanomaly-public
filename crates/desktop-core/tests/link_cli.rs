@@ -99,7 +99,8 @@ fn sign_with_same_words_links_to_that_address_and_refuses_both_or_neither_option
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(format!("{PHRASE}\n").as_bytes()).unwrap();
+        // A command refused for its options exits before reading: the pipe may already be closed (seen as a flaky failure).
+        let _ = child.stdin.take().unwrap().write_all(format!("{PHRASE}\n").as_bytes());
         child.wait_with_output().unwrap()
     };
     let ok = run(&["sign", "--same-words", "--out", out.to_str().unwrap()]);

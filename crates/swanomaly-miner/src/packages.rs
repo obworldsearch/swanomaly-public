@@ -265,7 +265,7 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
 
 /// Writes `bytes` to `path` (executable when `executable`) without ever following a link that someone planted: the bytes go to a new
 /// file (`create_new`) next to `path`, which then replaces whatever is at `path` in one step.
-fn write_replacing(path: &Path, bytes: &[u8], executable: bool) -> std::io::Result<()> {
+pub(crate) fn write_replacing(path: &Path, bytes: &[u8], executable: bool) -> std::io::Result<()> {
     use std::io::Write;
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", std::process::id()));
@@ -455,6 +455,22 @@ mod tests {
         let began = Instant::now();
         assert!(p.resolve((1011, 1), hash).unwrap().is_some(), "the second source has the package");
         assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    }
+
+    /// The mainnet has two sources on two servers: with the first one down (nothing answers there), the second gives the package.
+    #[test]
+    fn a_source_that_is_down_is_skipped_for_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let cdn = dir.path().join("cdn");
+        std::fs::create_dir_all(&cdn).unwrap();
+        let archive = package(b"engine bytes");
+        let hash = package_hash(&archive);
+        std::fs::write(cdn.join(format!("{}.aurpkg", hex::encode(hash))), &archive).unwrap();
+        // A port that was just free and is closed again: the connection is refused, as with a server that is off.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let sources = vec![format!("http://{gone}/packages"), format!("file://{}", cdn.display())];
+        let p = Packages::new(dir.path().join("cache"), sources, vec![], None, Network::Devnet).with_limits(QUICK);
+        assert!(p.resolve((1011, 1), hash).unwrap().is_some(), "the second source has the package");
     }
 
     /// Review 2026-12-19, L-1: a link planted at the temporary name of the engine file is not followed.

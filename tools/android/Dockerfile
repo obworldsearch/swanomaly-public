@@ -1,6 +1,6 @@
 # Android build image for the mobile app's APK (ADR 0070). Separate from the dev image: the
 # Android SDK is large and only this build needs it. Debian's OpenJDK 17 (GPL-2.0 with the
-# Classpath Exception) builds with Gradle; Google's command-line tools download the SDK packages.
+# Classpath Exception) builds with Gradle: React Native asks for Java 17, which trixie no longer has, so it comes from bookworm; Google's command-line tools download the SDK packages.
 #
 # The Android SDK is distributed under Google's Android Software Development Kit License
 # Agreement, which must be accepted before `sdkmanager` installs anything. That acceptance is the
@@ -8,7 +8,10 @@
 # run with ANDROID_SDK_LICENSE_ACCEPTED=yes, set by him (tools/android-apk.sh passes it through).
 FROM node:26.13.1-trixie-slim
 
-RUN apt-get update \
+# bookworm at a low priority: only what trixie does not have (Java 17) is taken from it.
+RUN printf 'deb http://deb.debian.org/debian bookworm main\ndeb http://deb.debian.org/debian-security bookworm-security main\n' > /etc/apt/sources.list.d/bookworm.list \
+ && printf 'Package: *\nPin: release n=bookworm\nPin-Priority: 100\n\nPackage: *\nPin: release n=bookworm-security\nPin-Priority: 100\n' > /etc/apt/preferences.d/bookworm \
+ && apt-get update \
  && apt-get install -y --no-install-recommends openjdk-17-jdk-headless unzip curl ca-certificates git \
  && rm -rf /var/lib/apt/lists/*
 

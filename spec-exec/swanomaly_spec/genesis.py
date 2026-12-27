@@ -9,7 +9,7 @@ from . import consensus as c
 from . import hashing as h
 from . import params as p
 from . import schemas as s
-from .execution import DEV_FUND, DEV_FUND_VESTING, TABLE_COUNCIL, policy_ok
+from .execution import DEV_FUND, DEV_FUND_VESTING, TABLE_COUNCIL, founder_policy_floor, policy_ok
 from .state import State
 from .transition import Chain, block_hash
 
@@ -99,8 +99,12 @@ def build(file: dict[str, Any]) -> tuple[State, Chain]:
     ids = [t["table_id"] for t in tables]
     if not tables or len(set(ids)) != len(ids) or not all(c.entry_ok(t) for t in tables):
         raise GenesisError("registry")
+    # ADR 0172: a training-only model table (base weight 0 and a model) is never mined: no package and no calibration.
+    trained = {m["table_id"] for m in (file.get("training") or {}).get("models", [])}
     if strict and any(
-        bytes(32) in (t["manifest_hash"], t["package_hash"], t["calibration_commitment"]) for t in tables
+        bytes(32) in (t["manifest_hash"], t["package_hash"], t["calibration_commitment"])
+        for t in tables
+        if not (t["base_weight"] == 0 and t["table_id"] in trained)
     ):
         raise GenesisError("unfilled hashes")
     t = file.get("tokenomics") or c.default_tokenomics(chain_id)
@@ -143,6 +147,9 @@ def build(file: dict[str, Any]) -> tuple[State, Chain]:
         raise GenesisError("allocations")
     if not all(policy_ok(x) for x in policies.values()):
         raise GenesisError("policy")
+    # ADR 0176: a mainnet never starts with a founder policy that one lost or stolen key can freeze or take.
+    if file["network"] == "mainnet" and not all(founder_policy_floor(x) for x in policies.values()):
+        raise GenesisError("weak founder policy")
 
     training = file.get("training")
     if training and training["models"]:

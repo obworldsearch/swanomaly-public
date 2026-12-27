@@ -371,6 +371,7 @@ mod tests {
             amount: recipient.map(|_| 1),
             table_id: None,
             memo: None,
+            duration_blocks: None,
         }
     }
 

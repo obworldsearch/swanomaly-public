@@ -20,6 +20,16 @@ export type AiModel = components["schemas"]["AiModel"];
 export type AiWindow = components["schemas"]["AiWindow"];
 export type Proof = components["schemas"]["Proof"];
 export type Contribution = components["schemas"]["Contribution"];
+export type AiWeights = components["schemas"]["AiWeights"];
+/** A running sponsorship campaign (GET /v1/sponsorships); `id` is the id of its SponsorTable transaction. */
+export interface Sponsorship {
+  id: string;
+  table_id: number;
+  weight: number;
+  start_height: number;
+  end_height: number;
+  pool_remaining: number;
+}
 
 /** A non-success answer of the API, with its HTTP status. */
 export class ApiError extends Error {
@@ -63,6 +73,10 @@ export interface Client {
   ai(): Promise<Ai>;
   /** Network contribution counts, if the founder publishes them (ADR 0107). */
   contribution(): Promise<Contribution>;
+  /** The weights of a table's AI model after a block (the tip when `height` is absent). An ApiError 404 says the table has no model or the height is no longer kept. */
+  aiWeights(tableId: number, height?: number): Promise<AiWeights>;
+  /** The sponsorship campaigns that are running, of one table when `tableId` is given. */
+  sponsorships(tableId?: number): Promise<Sponsorship[]>;
   /** Data to re-check up to 25 blocks from height `from`, oldest first: header, trace digest, nonce, paid shares, rewards (ADR 0106, ADR 0139). */
   proofs(from: number, limit?: number): Promise<Proof[]>;
   /** The Table Registry, public fields only. */
@@ -116,6 +130,8 @@ export function createClient(options: ClientOptions): Client {
     supply: () => call<Supply>("GET", "/v1/supply"),
     ai: () => call<Ai>("GET", "/v1/ai"),
     contribution: () => call<Contribution>("GET", "/v1/contribution"),
+    aiWeights: (tableId, height) => call<AiWeights>("GET", `/v1/ai/${seg(String(tableId))}/weights` + query({ height })),
+    sponsorships: (tableId) => call<Sponsorship[]>("GET", "/v1/sponsorships" + query({ table_id: tableId })),
     proofs: (from, limit) => call<Proof[]>("GET", "/v1/proofs" + query({ from, limit })),
     tables: () => call<Table[]>("GET", "/v1/tables"),
     broadcast: async (rawHex) => (await call<{ id: string }>("POST", "/v1/tx", { raw: rawHex })).id,

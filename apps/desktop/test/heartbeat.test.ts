@@ -77,7 +77,9 @@ test("a rate that is not being measured is unknown, never 0", () => {
   assert.equal(currentRate(false, 5), null);
   assert.equal(currentRate(true, undefined), null);
   assert.equal(currentRate(true, Number.NaN), null);
-  assert.equal(currentRate(true, 0), 0, "mining with no attempts yet is a real 0");
+  assert.equal(currentRate(true, 0), 0, "a table with no engine here is a real 0");
+  assert.equal(currentRate(true, 0, true), null, "no batch of the mined table has finished yet: unknown, not 0");
+  assert.equal(currentRate(true, 200, true), 200);
   assert.equal(rateParts(null), null);
   assert.deepEqual(rateParts(48_200), { figure: "48.2", unit: "kH/s" });
   assert.deepEqual(rateParts(12), { figure: "12", unit: "H/s" });

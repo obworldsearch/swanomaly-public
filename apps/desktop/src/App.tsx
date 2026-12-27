@@ -15,6 +15,7 @@ import { Glyph, type GlyphName } from "./glyphs.tsx";
 import { LiveProvider, useLive } from "./live.tsx";
 import { NetworkScreen } from "./Network.tsx";
 import { Onboarding } from "./Onboarding.tsx";
+import { ScienceScreen } from "./Science.tsx";
 import { SealsScreen } from "./Seals.tsx";
 import { SettingsScreen } from "./Settings.tsx";
 import { type State, commands, message } from "./commands.ts";
@@ -22,7 +23,7 @@ import { type Screen } from "./status.ts";
 import { UpdatesScreen } from "./Updates.tsx";
 import { WalletScreen } from "./Wallet.tsx";
 import { shortState } from "./status.ts";
-import { rateParts } from "./heartbeat.ts";
+import { currentRate, rateParts } from "./heartbeat.ts";
 
 interface NavItem {
   id: Screen;
@@ -36,12 +37,13 @@ const GROUPS: Array<{ label: string; items: NavItem[] }> = [
     label: "Mine",
     items: [
       { id: "Dashboard", label: "Dashboard", icon: "grid", glyph: true },
-      { id: "AI", label: "AI trained by you", icon: "ai", glyph: true },
+      { id: "AI", label: "AI models", icon: "ai", glyph: true },
       { id: "Devices", label: "Devices", icon: "cpu" },
       { id: "Earnings", label: "Earnings", icon: "coins", glyph: true },
       { id: "Seals", label: "Seals", icon: "seal", glyph: true },
     ],
   },
+  { label: "Volunteer", items: [{ id: "Science", label: "Science", icon: "ai", glyph: true }] },
   { label: "Money", items: [{ id: "Wallet", label: "Wallet", icon: "wallet" }] },
   {
     label: "System",
@@ -97,7 +99,7 @@ function BootError({ error, retry }: { error: string; retry: () => void }) {
 function SideNav({ screen, go }: { screen: Screen; go: (s: Screen) => void }) {
   const L = useLive();
   const st = L.status;
-  const rate = rateParts(L.miner.running ? L.miner.attempts_per_second : null);
+  const rate = rateParts(currentRate(L.miner.running, L.miner.attempts_per_second, L.miner.mining_table));
   return (
     <nav aria-label="Main" className="dk-nav">
       <div className="dk-nav__brand">
@@ -133,6 +135,17 @@ function SideNav({ screen, go }: { screen: Screen; go: (s: Screen) => void }) {
       </div>
     </nav>
   );
+}
+
+/** A download that carries a test network says so on every screen, the first one included. */
+function TestBuildBanner({ state }: { state: State }) {
+  return state.test_network ? (
+    <div className="dk-attention">
+      <Banner tone="warning" title="TEST BUILD: this is not the Swanomaly mainnet">
+        It carries a temporary test genesis. Its coins have no value. Never type a real recovery phrase here.
+      </Banner>
+    </div>
+  ) : null;
 }
 
 function AttentionBanner({ go }: { go: (s: Screen) => void }) {
@@ -174,9 +187,9 @@ function Shell() {
   }, [screen]);
 
   useEffect(() => {
-    const rate = rateParts(L.miner.running ? L.miner.attempts_per_second : null);
+    const rate = rateParts(currentRate(L.miner.running, L.miner.attempts_per_second, L.miner.mining_table));
     document.title = `Swanomaly Miner · ${shortState(L.status)}${rate ? ` ${rate.figure} ${rate.unit}` : ""}`;
-  }, [L.status, L.miner.running, L.miner.attempts_per_second]);
+  }, [L.status, L.miner.running, L.miner.attempts_per_second, L.miner.mining_table]);
 
   const s = L.state;
   return (
@@ -186,6 +199,7 @@ function Shell() {
       </a>
       <SideNav screen={screen} go={go} />
       <main id="main" className="dk-main" ref={main}>
+        <TestBuildBanner state={s} />
         {screen !== "Dashboard" ? (
           <div className="dk-attention">
             <AttentionBanner go={go} />
@@ -193,6 +207,7 @@ function Shell() {
         ) : null}
         {screen === "Dashboard" ? <Dashboard go={go} /> : null}
         {screen === "AI" ? <AIScreen /> : null}
+        {screen === "Science" ? <ScienceScreen /> : null}
         {screen === "Devices" ? <DevicesScreen state={s} onState={L.setState} /> : null}
         {screen === "Earnings" ? <EarningsScreen state={s} /> : null}
         {screen === "Seals" ? <SealsScreen /> : null}
@@ -235,7 +250,14 @@ export function App() {
 
   if (error && !state) return <BootError error={error} retry={load} />;
   if (!state) return <BootScreen />;
-  if (!state.config.onboarded) return <Onboarding state={state} onState={setState} />;
+  if (!state.config.onboarded) {
+    return (
+      <>
+        <TestBuildBanner state={state} />
+        <Onboarding state={state} onState={setState} />
+      </>
+    );
+  }
   return (
     <LiveProvider state={state} setState={setState}>
       <Shell />

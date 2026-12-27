@@ -40,6 +40,8 @@ fn block(height: u64, prev: &str, fork: u8) -> Indexed {
             amount: Some(5),
             table_id: None,
             memo: Some(String::new()),
+            // Read back as written, by the Postgres store too.
+            duration_blocks: Some(720),
         }],
         shares: vec![ShareRow { height, position: 0, miner: "dswnm1sharer".into(), commitment: "c".repeat(64) }],
     }

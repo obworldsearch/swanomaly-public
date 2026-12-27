@@ -127,6 +127,16 @@ test("a block that arrives after the snapshot is one more training step of its t
   assert.equal(liveSteps(model(), { height: 100, training_start_height: Number.MAX_SAFE_INTEGER }, blocks), 10);
 });
 
+test("a training-only table takes one step with every block, whatever table it was won on", () => {
+  const ai = { height: 100, training_start_height: 0 };
+  const blocks = [
+    { height: 102, table_id: 9001 },
+    { height: 101, table_id: 1003 },
+    { height: 100, table_id: 1003 },
+  ];
+  assert.equal(liveSteps(model({ table_id: 8010, training_only: true }), ai, blocks), 12);
+});
+
 test("the feed numbers each block's training step from the steps now, counting back", () => {
   const blocks = [
     { height: 5, table_id: 1 },

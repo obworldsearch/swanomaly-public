@@ -17,8 +17,10 @@ export interface AiWindow {
 export interface AiModel {
   table_id: number;
   code: string;
-  /** Training steps applied so far: one per block won on this table. */
+  /** Training steps applied so far: one per block won on this table, or one per block of the chain for a training-only task. */
   version: number;
+  /** Draw weight 0: no block is mined on it. */
+  training_only: boolean;
   task_version: number;
   k: number;
   h: number;
@@ -90,6 +92,7 @@ export function parseAiData(v: unknown): AiData | null {
       table_id,
       code: text(m.code) ?? "",
       version,
+      training_only: m.training_only === true,
       task_version: num(m.task_version) ?? 0,
       k: num(m.k) ?? 0,
       h: num(m.h) ?? 0,
@@ -211,13 +214,13 @@ export function phaseSentence(phase: ModelPhase, data: AiData | null, model: AiM
     case "waiting-first-window":
       return {
         title: "Waiting for the first window",
-        body: `The model is scored every ${data ? data.ai.window_blocks.toLocaleString("en-US") : "720"} blocks on simulation runs it never trained on. The first score appears when the first window closes.`,
+        body: `The model is scored every ${data ? data.ai.window_blocks.toLocaleString("en-US") : "720"} blocks on records it never trained on. The first score appears when the first window closes.`,
       };
     case "closed-without-runs":
       return { title: "The last window had no scored run", body: "A window closed before any held-out run could be scored in it, so there is no score to show for it. The next window will have one." };
     case "scored":
       return {
-        title: "Scored on runs it never trained on",
+        title: "Scored on records it never trained on",
         body: `Last closed window: window ${model?.last_frozen?.window.toLocaleString("en-US") ?? ""}, ${model?.last_frozen?.scored_runs.toLocaleString("en-US") ?? ""} held-out runs.`,
       };
   }
@@ -277,7 +280,7 @@ export function stepsText(n: number): string {
   return `${n.toLocaleString("en-US")} training step${n === 1 ? "" : "s"}`;
 }
 
-/** How many of the launch tables have a score today, for the overview line. */
+/** How many of the models listed have a score today, for the overview line. */
 export function scoredCount(data: AiData | null, ids: readonly number[]): number {
   return ids.filter((id) => phaseOf(data, modelOf(data, id)) === "scored").length;
 }
@@ -285,6 +288,6 @@ export function scoredCount(data: AiData | null, ids: readonly number[]): number
 /** The sentence about the person's own blocks on a table. `loaded` is false until the rewards have been read, so nothing is claimed early. */
 export function contributionText(c: Contribution | undefined | null, loaded: boolean): string {
   if (!loaded) return "Reading your blocks";
-  if (!c || c.blocks === 0) return "No block of yours on this table yet. Each one you win here adds a training step.";
+  if (!c || c.blocks === 0) return "No block of yours on this table yet. Each block won here adds one training step, computed by full nodes.";
   return `${stepsText(c.blocks)} came from your blocks${c.atLeast ? " (at least: only your latest blocks were read)" : ""}.`;
 }

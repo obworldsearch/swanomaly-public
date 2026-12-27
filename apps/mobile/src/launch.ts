@@ -1,12 +1,12 @@
 // Launch values of a build: which network the app is built for and where its API is. Pure, so the rules are tested.
 //
-// The mainnet takes the place of the testnet on the same servers on the switch day (an internal working paper). Until then
-// `MAINNET_API` stays `null` on purpose: a build for the mainnet is refused with a plain message instead of opening a wallet on servers that
-// still carry the testnet chain. The coin type of the mainnet is set (ADR 0159), so the wallet itself derives its keys.
+// The mainnet takes the place of the testnet on the same servers (an internal working paper): `MAINNET_API` is the address
+// the desktop app and the miner hold (`LAUNCH_API`, crates/swanomaly-miner/src/launch.rs; a test keeps them equal). A server that still
+// carries another chain refuses a mainnet address, and the wallet says so. The coin type of the mainnet is set (ADR 0159).
 import type { Network } from "@swanomaly/wallet";
 
-/** The public API of the mainnet; `null` until the switch day. */
-export const MAINNET_API: string | null = null;
+/** The public API of the mainnet; `null` would close the mainnet in the app ("not open yet"). */
+export const MAINNET_API: string | null = "https://api.swanomaly.org";
 /** The public API of the testnet. */
 export const TESTNET_API = "https://api.swanomaly.org";
 /** The local devnet API as an Android emulator sees the host computer. */
@@ -20,11 +20,15 @@ export function buildNetwork(name: string | undefined): Network {
   throw new Error(`Unknown network "${name}" in the build settings: use devnet, testnet or mainnet.`);
 }
 
-/** The API a fresh install starts with; the browser build is served by the same origin as its API. */
-export function defaultApi(network: Network, web: boolean, mainnetApi: string | null = MAINNET_API): string {
+/**
+ * The API a fresh install starts with; the browser build is served by the same origin as its API. `testApi`
+ * (`EXPO_PUBLIC_SWANOMALY_API`) points a trial build at a local test network; only a devnet build listens to it.
+ */
+export function defaultApi(network: Network, web: boolean, mainnetApi: string | null = MAINNET_API, testApi?: string): string {
   if (web) return "";
   if (network === "mainnet") return mainnetApi ?? "";
-  return network === "testnet" ? TESTNET_API : DEVNET_API;
+  if (network === "testnet") return TESTNET_API;
+  return testApi?.trim() || DEVNET_API;
 }
 
 /** Why a build cannot open its network, in plain words; `null` when it can. */

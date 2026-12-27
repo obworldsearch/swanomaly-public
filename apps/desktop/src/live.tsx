@@ -4,9 +4,9 @@ import { type ReactNode, createContext, useCallback, useContext, useEffect, useM
 
 import { type AiData } from "./ai-view.ts";
 import { type EngineEvent, type EngineView, engineByTable, engineView } from "./engine-view.ts";
-import { type Devices, type EarningsData, type Health, type MinerStatus, type State, commands, message } from "./commands.ts";
-import { type BlockEvent, type Prefs, PREFS_KEY, detectBlock, parsePrefs } from "./celebration.ts";
-import { type Sample, pushSample } from "./heartbeat.ts";
+import { type Devices, type EarningsData, type Health, type LocalNode, type MinerStatus, type State, commands, message } from "./commands.ts";
+import { type BlockEvent, type Prefs, PREFS_KEY, detectBlock, fullCard, parsePrefs } from "./celebration.ts";
+import { currentRate, type Sample, pushSample } from "./heartbeat.ts";
 import { useOnline, usePoll } from "./hooks.ts";
 import { type Status, deriveStatus } from "./status.ts";
 import { tableInfo } from "./table-view.ts";
@@ -15,6 +15,8 @@ export interface Live {
   state: State;
   setState: (s: State) => void;
   miner: MinerStatus;
+  /** The node on this computer, while mining runs on one. */
+  localNode: LocalNode | null;
   samples: Sample[];
   health: Health | null;
   devices: Devices | null;
@@ -56,6 +58,7 @@ export function useLive(): Live {
 
 const loadMiner = () => commands.minerStatus();
 const loadHealth = () => commands.health();
+const loadLocalNode = () => commands.localNode();
 const loadDevices = () => commands.devices();
 const loadEarnings = () => commands.earnings();
 const loadAi = () => commands.ai();
@@ -73,6 +76,7 @@ export function LiveProvider({ state, setState, children }: { state: State; setS
   const online = useOnline();
   const minerPoll = usePoll(loadMiner, 1_000);
   const health = usePoll(loadHealth, 5_000);
+  const localNode = usePoll(loadLocalNode, 2_000).data ?? null;
   const devices = usePoll(loadDevices, 3_000);
   const earnings = usePoll(loadEarnings, 30_000);
   const ai = usePoll(loadAi, 30_000);
@@ -87,18 +91,24 @@ export function LiveProvider({ state, setState, children }: { state: State; setS
     lastUpdate.current = minerPoll.updated;
     const m = minerPoll.data;
     if (!m) return;
-    setSamples((buf) => (m.running ? pushSample(buf, { t: performance.now(), rate: m.attempts_per_second, shares: m.shares }) : buf.length ? [] : buf));
+    // An unmeasured rate (no batch of the table finished yet) is left out of the trace (`pushSample` drops it), not drawn as 0.
+    const rate = currentRate(m.running, m.attempts_per_second, m.mining_table) ?? Number.NaN;
+    setSamples((buf) => (m.running ? pushSample(buf, { t: performance.now(), rate, shares: m.shares }) : buf.length ? [] : buf));
   }, [minerPoll.updated, minerPoll.data]);
 
   // A block found while the app is open: the first reading is the baseline, later increases are celebrated.
   const [block, setBlock] = useState<BlockEvent | null>(null);
   const seen = useRef<number | null>(null);
+  const lastCard = useRef<number | null>(null);
   useEffect(() => {
     if (!minerPoll.data) return;
     const found = detectBlock(seen.current, minerPoll.data);
     seen.current = minerPoll.data.blocks;
-    if (found) setBlock(found);
+    if (found) setBlock((open) => ({ ...found, quiet: !fullCard(open !== null && !open.quiet, lastCard.current, Date.now()) }));
   }, [minerPoll.data]);
+  useEffect(() => {
+    if (block && !block.quiet) lastCard.current = Date.now();
+  }, [block]);
 
   const [prefs, setPrefsState] = useState<Prefs>(storedPrefs);
   const setPrefs = useCallback((p: Prefs) => {
@@ -133,7 +143,7 @@ export function LiveProvider({ state, setState, children }: { state: State; setS
   const gpus = devices.data?.gpus ?? [];
   const logged = miner.table ? (engines.get(miner.table[0]) ?? null) : null;
   // A table the miner says it has no engine for is "left to others" whatever an older line said.
-  const event: EngineEvent | null = miner.running && miner.table && !miner.mining_table && logged?.kind !== "none-card-only" ? { table: miner.table[0], kind: "none" } : logged;
+  const event: EngineEvent | null = miner.running && miner.table && !miner.mining_table && !miner.loading_engine && logged?.kind !== "none-card-only" ? { table: miner.table[0], kind: "none" } : logged;
   const engine = engineView({
     mining: miner.running,
     event,
@@ -153,14 +163,17 @@ export function LiveProvider({ state, setState, children }: { state: State; setS
         pausedForHeat: devices.data?.paused_for_heat ?? false,
         tableName: table?.name ?? null,
         network: state.config.network,
+        localNode,
+        localSelected: state.config.local_node,
       }),
-    [hasPayout, miner, health.data, online, devices.data?.paused_for_heat, table?.name, state.config.network],
+    [localNode, hasPayout, miner, health.data, online, devices.data?.paused_for_heat, table?.name, state.config.network, state.config.local_node],
   );
 
   const value: Live = {
     state,
     setState,
     miner,
+    localNode,
     samples,
     health: health.data,
     devices: devices.data,

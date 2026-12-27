@@ -91,5 +91,4 @@ mod tests {
         e.cal_max = 40 * BIT_UNIT;
         validate_entry(&e).unwrap();
     }
-
 }

@@ -72,7 +72,19 @@ struct Api {
     mem_free: unsafe extern "C" fn(CuPtr) -> CuResult,
     memcpy_htod: unsafe extern "C" fn(CuPtr, *const c_void, usize) -> CuResult,
     memcpy_dtoh: unsafe extern "C" fn(*mut c_void, CuPtr, usize) -> CuResult,
-    launch: unsafe extern "C" fn(Handle, u32, u32, u32, u32, u32, u32, u32, Handle, *mut *mut c_void, *mut *mut c_void) -> CuResult,
+    launch: unsafe extern "C" fn(
+        Handle,
+        u32,
+        u32,
+        u32,
+        u32,
+        u32,
+        u32,
+        u32,
+        Handle,
+        *mut *mut c_void,
+        *mut *mut c_void,
+    ) -> CuResult,
 }
 
 /// Reads one entry point of the driver library as a function pointer of type `F`.
@@ -237,7 +249,9 @@ impl Module {
     pub fn global_u64(&self, name: &CStr) -> Result<u64, DriverError> {
         let (mut address, mut size): (CuPtr, usize) = (0, 0);
         // SAFETY: `binary` holds the loaded binary, `name` is NUL-terminated and both out pointers are valid.
-        check(unsafe { (self.driver.api.module_get_global)(&raw mut address, &raw mut size, self.binary, name.as_ptr()) })?;
+        check(unsafe {
+            (self.driver.api.module_get_global)(&raw mut address, &raw mut size, self.binary, name.as_ptr())
+        })?;
         if size < 8 {
             return Err(DriverError::Driver(-1));
         }
@@ -288,10 +302,28 @@ impl Module {
     /// # Safety
     /// `params` must hold one pointer per kernel parameter, each to a value of the parameter's exact type, alive until the kernel has finished
     /// ([`Module::synchronize`]), and the pointer parameters must be device pointers valid for what the kernel does with them.
-    pub unsafe fn launch(&self, function: Function, blocks: u32, threads: u32, params: &mut [*mut c_void]) -> Result<(), DriverError> {
+    pub unsafe fn launch(
+        &self,
+        function: Function,
+        blocks: u32,
+        threads: u32,
+        params: &mut [*mut c_void],
+    ) -> Result<(), DriverError> {
         // SAFETY: the caller guarantees the parameters; the extra (null) options are unused.
         check(unsafe {
-            (self.driver.api.launch)(function.0, blocks, 1, 1, threads, 1, 1, 0, std::ptr::null_mut(), params.as_mut_ptr(), std::ptr::null_mut())
+            (self.driver.api.launch)(
+                function.0,
+                blocks,
+                1,
+                1,
+                threads,
+                1,
+                1,
+                0,
+                std::ptr::null_mut(),
+                params.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
         })
     }
 

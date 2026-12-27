@@ -113,7 +113,7 @@ export function AiFeed() {
         <h2 id="ai-feed-h" className="t-h2">
           Training, block by block
         </h2>
-        <p className="ai-section__lede">Each new block is one lesson for the model of the table that won it.</p>
+        <p className="ai-section__lede">Each new block is one lesson for the model of the table that won it, and one for each training-only model.</p>
       </div>
       {rows.length === 0 ? (
         <p className="ex-unknown">No block has arrived yet.</p>

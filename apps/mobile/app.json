@@ -6,14 +6,15 @@
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "bundleIdentifier": "example.swanomaly.app",
+      "bundleIdentifier": "org.swanomaly.app",
       "supportsTablet": true,
       "infoPlist": {
         "NSFaceIDUsageDescription": "Unlock your Swanomaly wallet and confirm rig commands."
       }
     },
     "android": {
-      "package": "example.swanomaly.app",
+      "package": "org.swanomaly.app",
+      "versionCode": 1,
       "allowBackup": false,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",

@@ -63,8 +63,9 @@ pub enum TxError {
     /// Unknown or inactive table.
     #[error("unknown or inactive table")]
     UnknownTable,
-    /// A training-only table (base weight 0, ADR 0127) is never drawn, so it cannot be sponsored.
-    #[error("a training-only table cannot be sponsored")]
+    /// A training-only table (base weight 0, ADR 0127) is never drawn, so it cannot be sponsored; nor can the Table Council give it a
+    /// draw weight (ADR 0174).
+    #[error("a training-only table cannot be sponsored or given a draw weight")]
     TrainingOnlyTable,
     /// Registry action breaks a rule (§6.16, §9.10, ADR 0010, ADR 0013).
     #[error("invalid registry action")]

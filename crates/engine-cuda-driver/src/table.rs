@@ -127,11 +127,13 @@ impl DeviceState {
         self.module.copy_to_device(self.seeds, seeds).map_err(|_| COPY_IN)?;
         let threads = u32::try_from(u64::from(n).min(self.max_threads)).map_err(|_| KERNEL)?;
         let blocks = threads.div_ceil(THREADS_PER_BLOCK);
-        let need = usize::try_from(u64::from(blocks) * u64::from(THREADS_PER_BLOCK) * self.scratch_per_thread).map_err(|_| ALLOC)?;
+        let need = usize::try_from(u64::from(blocks) * u64::from(THREADS_PER_BLOCK) * self.scratch_per_thread)
+            .map_err(|_| ALLOC)?;
         if need > 0 {
             self.reserve_scratch(need)?;
         }
-        let (mut p_seeds, mut p_n, mut p_digests, mut p_s, mut p_keys) = (self.seeds, n, self.digests, self.s, self.keys);
+        let (mut p_seeds, mut p_n, mut p_digests, mut p_s, mut p_keys) =
+            (self.seeds, n, self.digests, self.s, self.keys);
         let mut p_scratch: CuPtr = if need > 0 { self.scratch } else { 0 };
         let mut params: [*mut c_void; 6] = [
             (&raw mut p_seeds).cast(),
@@ -144,7 +146,8 @@ impl DeviceState {
         // SAFETY: `swn_kernel(const uint8_t* seeds, uint32_t n, uint8_t* digests, int64_t* s_out, SwnKeys keys, uint8_t* scratch)`: the buffers hold `capacity >= n`
         // attempts (32, 32 and 8 bytes each), `keys` is the 64-byte struct (sixteen `u32`) filled by `swn_keys_kernel`, `scratch` covers `blocks * 64` threads (or is null when the table needs none),
         // and `params` outlives the synchronisation just below.
-        let launched = unsafe { self.module.launch(self.kernel, blocks, THREADS_PER_BLOCK, &mut params) }.and_then(|()| self.module.synchronize());
+        let launched = unsafe { self.module.launch(self.kernel, blocks, THREADS_PER_BLOCK, &mut params) }
+            .and_then(|()| self.module.synchronize());
         if let Err(e) = launched {
             eprintln!("cuda error: {e}");
             return Err(KERNEL);

@@ -13,6 +13,7 @@ import {
   checkAmount,
   checkRecipient,
   conversionPhase,
+  LOCKED_NOTE,
   kilobytes,
   minimumFee,
   paymentCost,
@@ -99,6 +100,7 @@ export function Send({ session, go }: { session: Session; go: (v: View) => void 
       ? { chainId, sender: spender.sender, nonce: BigInt(nonce), to: recipient.bytes, amount: check.amount, memo: memoBytes }
       : null;
   const total = draft && fee !== null ? draft.amount + fee : null;
+  const immature = acct ? acct.balance - acct.spendable : 0;
   const offline = chain.error !== null;
 
   const title = useRef<HTMLHeadingElement>(null);
@@ -119,7 +121,7 @@ export function Send({ session, go }: { session: Session; go: (v: View) => void 
       const res = await broadcast(raw);
       if (res.id !== toHex(transactionId(tx))) throw new Error("the node returned another transaction id");
       pendingNonce.set(fromAddress, Number(tx.nonce) + 1);
-      outbox.add({ id: res.id, from: fromAddress, to: summary.to, amount: Number(tx.amount), fee: Number(fee), at: Date.now() });
+      outbox.add({ id: res.id, from: fromAddress, to: summary.to, amount: Number(tx.amount), fee: Number(fee), at: Date.now(), raw });
       setResult({ kind: "sent", id: res.id, at: Date.now(), summary });
       chain.refresh();
     } catch (e) {
@@ -308,6 +310,11 @@ export function Send({ session, go }: { session: Session; go: (v: View) => void 
                         : undefined
                   }
                 />
+                {immature > 0 ? (
+                  <p className="w-muted" data-testid="immature">
+                    {swnm(immature)} of your balance cannot be spent yet. {LOCKED_NOTE}
+                  </p>
+                ) : null}
                 <div className="w-avail">
                   <span className="w-muted" data-testid="available">
                     {acct ? <>Available: {swnm(acct.spendable)}</> : "Reading your balance…"}
@@ -490,10 +497,10 @@ function SendResult({ result, session, onRetry, onEdit, onDone, onActivity }: { 
           {state === "sending" ? <p className="w-muted">Signing with both keys and handing the payment to the network. Keep this page open.</p> : null}
           {state === "pending" ? (
             <p className="w-muted">
-              The network accepted your payment. It becomes final when a block includes it, usually within a few seconds. {slow ? "It is taking longer than usual; nothing is lost and you do not need to send it again. " : ""}This page updates by itself.
+              The network accepted your payment. It is confirmed when a block includes it: a block comes about every two minutes, sometimes sooner, sometimes much later. {slow ? "It is taking longer than usual; you do not need to send it again. " : ""}Keep this page open: while it is unlocked, the wallet hands the payment to the network again if it is still waiting. This page updates by itself.
             </p>
           ) : null}
-          {state === "confirmed" ? <p className="w-muted">A block includes your payment{row?.height ? ` (block ${row.height.toLocaleString("en-US")})` : ""}. It is final.</p> : null}
+          {state === "confirmed" ? <p className="w-muted">A block includes your payment{row?.height ? ` (block ${row.height.toLocaleString("en-US")})` : ""}. Each later block makes it harder to undo.</p> : null}
           {state === "failed" && result.kind === "failed" ? (
             <>
               <p className="w-muted">

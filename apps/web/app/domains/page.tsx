@@ -56,7 +56,7 @@ async function Live() {
   return (
     <>
       <Section id="families" eyebrow="The map" title="Eight science families">
-        <p className="fine">{`${lit} of the ${FAMILIES.length} domains have active tables ${tables ? "at the moment" : "at launch"}. The others are prepared and switched on later, once each table is reviewed and signed.`}</p>
+        <p className="fine">{`${lit} of the ${FAMILIES.length} domains have active tables ${tables ? "at the moment" : "at launch"}. The others would need a coordinated software upgrade, once each table is reviewed and signed.`}</p>
         {tables === null ? (
           <Callout tone="info">
             <p>The registry does not answer from here right now, so this is the launch list, not a live reading.</p>
@@ -119,7 +119,7 @@ async function Live() {
                       <span className={`fchip fam fam-${g ?? "none"}`}>{g ? GROUP_SHORT[g] : "Unknown"}</span>
                     </td>
                     <td className="wrap-cell">{fam ? <Link href={`/domains/${fam.code.toLowerCase()}`}>{fam.name}</Link> : t.family}</td>
-                    <td>{e?.cuda ? "CPU, NVIDIA GPU (in the sources)" : "CPU"}</td>
+                    <td>{e?.cuda ? "CPU, NVIDIA GPU" : "CPU"}</td>
                   </tr>
                 );
               })}
@@ -136,6 +136,7 @@ async function Live() {
         <p>
           Small open models learn modest, verified patterns on real public data, scored on held-out data, never a discovery. Each of the seven launch tables trains one small model on a file of real public
           records that is fixed when the network starts, and the model is scored on records it never trained on. It changes nothing about which blocks are valid or who is paid.
+          An eighth training task, SPA-10, belongs to no mined table: it is never drawn, and every full node trains it with every block.
         </p>
         <ul>
           {LAUNCH_TABLES.map((t) => (

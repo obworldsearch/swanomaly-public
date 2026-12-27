@@ -86,8 +86,12 @@ a { text-underline-offset: 3px; }
 .ex-search-text { display: none; white-space: nowrap; }
 .ex-search kbd { display: none; padding: 3px 6px; border: 1px solid var(--theme-hairline); border-radius: 4px; background: var(--theme-surface); color: var(--theme-text-secondary); font: 500 11px/1 var(--font-mono); }
 .ex-search { width: 36px; justify-content: center; padding: 0; }
-@media (min-width: 1240px) { .ex-search { width: 280px; justify-content: flex-start; padding: 0 8px 0 12px; } .ex-search-text { display: inline; flex: 1; text-align: left; } .ex-search kbd { display: inline-block; } }
-@media (min-width: 1300px) { .ex-search { width: 340px; } }
+@media (min-width: 1360px) { .ex-search { width: 280px; justify-content: flex-start; padding: 0 8px 0 12px; } .ex-search-text { display: inline; flex: 1; text-align: left; } .ex-search kbd { display: inline-block; } }
+@media (min-width: 1420px) { .ex-search { width: 340px; } }
+/* The search box takes only the room the navigation leaves: at its full width it pushed the last entries under the tip pill. */
+@media (min-width: 1240px) { .ex-nav { flex: none; } .ex-actions { flex: 1; min-width: 0; justify-content: flex-end; } }
+@media (min-width: 1360px) { .ex-actions .ex-search { flex: 0 1 340px; overflow: hidden; } .ex-search-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; } }
+@media (min-width: 1000px) and (max-width: 1239.98px) { .ex-tip { display: none; } }
 
 .theme-switch { display: inline-grid; width: 36px; height: 36px; flex: none; place-items: center; border: 1px solid var(--theme-control-border); border-radius: 999px; background: transparent; color: var(--theme-text); cursor: pointer; transition: background-color var(--motion-duration-120) var(--motion-easing-enter), border-color var(--motion-duration-120) var(--motion-easing-enter); }
 .theme-switch:hover { background: var(--theme-surface-hover); border-color: var(--theme-text-secondary); }
@@ -95,9 +99,9 @@ a { text-underline-offset: 3px; }
 [data-theme="paper"] .theme-switch .ts-sun { display: none; }
 [data-theme="paper"] .theme-switch .ts-moon { display: block; }
 
-/* Phones and narrow windows: the navigation takes a second row that scrolls away; the first row stays. One row needs about 980 px with the search
+/* Phones and narrow windows: the navigation takes a second row that scrolls away; the first row stays. One row needs about 1080 px with the search
    as an icon, about 1230 px with a 280 px search field and about 1290 px with the 340 px one (seven links). */
-@media (max-width: 999.98px) {
+@media (max-width: 1099.98px) {
   .ex-header { top: -49px; }
   .ex-hdr { flex-wrap: wrap; height: auto; row-gap: 0; padding-block: 0; }
   .ex-hdr .ex-brand, .ex-hdr .ex-actions { height: var(--header-h); }

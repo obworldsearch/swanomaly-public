@@ -178,9 +178,26 @@ impl Dataset {
     }
 }
 
+/// Table id of the training-only TESS light-curve table, SPA-10 (ADR 0172). Its file is the only one [`install_dir`] does not require.
+pub const TESS_TABLE: u32 = 8_010;
+
+/// Pin of the file of [`TESS_TABLE`]: the light-curve records of model version 2 (1,274 training and 733 held-out records, 515,819 bytes,
+/// SHA-256 `e229eab9aee28e6cd39a27f4087035fc5fba635b5cbab0fc0ea746e992487272`). The file is kept outside git and is never regenerated.
+pub const TESS_HASH: Hash = [
+    0x0e, 0x5f, 0x96, 0x77, 0x26, 0x0c, 0x83, 0xd0, 0x46, 0x13, 0x40, 0x6c, 0xcb, 0xea, 0x10, 0x3e, 0xcb, 0x0c, 0xf7,
+    0x17, 0x24, 0x24, 0xd7, 0x6c, 0x18, 0x83, 0xdd, 0x49, 0x4f, 0x8f, 0xb0, 0xc7,
+];
+
+/// Hash of the synthetic placeholder file that stood in for [`TESS_TABLE`]: no longer pinned, and `genesis check` refuses a mainnet file
+/// that names it.
+pub const PLACEHOLDER_TESS_HASH: Hash = [
+    0xe7, 0xcf, 0x10, 0xfd, 0x2b, 0xeb, 0xad, 0xf5, 0x26, 0x52, 0xee, 0xdc, 0x02, 0x4d, 0xbb, 0x19, 0x5f, 0x5c, 0xa5,
+    0x04, 0xf9, 0x66, 0x92, 0x1a, 0xc3, 0x82, 0x6e, 0x90, 0x94, 0x64, 0x80, 0x2c,
+];
+
 /// The real-data tasks of this build and the pinned hash of each file. A table that is not here has only its simulator task.
 /// The hashes are `tagged_hash(HASH_TAG, file bytes)`, printed by `examples/real_data_hash.rs`.
-pub const PINNED: [Pinned; 9] = [
+pub const PINNED: [Pinned; 10] = [
     Pinned {
         table_id: 1_003,
         dim: 7,
@@ -214,14 +231,23 @@ pub const PINNED: [Pinned; 9] = [
         ],
     },
     Pinned {
-        // SPA-06 (ADR 0155): the NASA TESS Objects of Interest, planet or false positive, task T of
-        // an internal working paper Not the physics of superflares; credit the NASA Exoplanet Archive.
+        // SPA-06 (ADR 0155): TESS candidates, planet or false positive, one record per star: catalogue values of the TOI list of
+        // Guerrero et al. 2021 (CC BY 4.0) and our measurements on MAST light curves, no TIC or Gaia column
+        // (an internal working paper). Not the physics of superflares.
         table_id: 8_006,
         dim: 10,
         hash: [
-            0x3a, 0xba, 0xcf, 0x1a, 0x5a, 0x4b, 0x64, 0x6f, 0x9a, 0xf4, 0x03, 0x89, 0x58, 0x42, 0xbe, 0x4c, 0x1c, 0xd3,
-            0x15, 0x26, 0x51, 0xf9, 0x7c, 0x27, 0x02, 0xcd, 0x62, 0x54, 0x5b, 0x01, 0x28, 0x4b,
+            0x3d, 0x09, 0xbe, 0x57, 0x17, 0xe0, 0x82, 0x42, 0x19, 0xdb, 0x8a, 0xa8, 0x21, 0x2a, 0xf3, 0x00, 0x21, 0x16,
+            0x3f, 0x61, 0x72, 0x6b, 0xd9, 0x07, 0x45, 0x08, 0x91, 0x6d, 0x12, 0xd9, 0x6b, 0x21,
         ],
+    },
+    Pinned {
+        // SPA-10 (ADR 0172, PROPOSED): the training-only TESS light-curve vetting table, 64 features.
+        // Model version 2 (an internal working paper of the discovery repository): NASA TESS threshold-crossing events, planet or false
+        // positive. A vetting task on public candidates; no score is a probability of being a planet.
+        table_id: TESS_TABLE,
+        dim: 64,
+        hash: TESS_HASH,
     },
     Pinned {
         table_id: 9_001,
@@ -232,14 +258,14 @@ pub const PINNED: [Pinned; 9] = [
         ],
     },
     Pinned {
-        // SWX-04 (ADR 0166): the NASA Kepler Objects of Interest cumulative table, confirmed planet or false positive, file F0 of
-        // an internal working paper built at id 9004. A vetting task on public candidates, not the
-        // physics of an ionospheric blackout; credit the NASA Exoplanet Archive.
+        // SWX-04 (ADR 0166): Kepler candidates, confirmed planet or false positive, from the catalogue table of Lissauer et al. 2024
+        // (CC BY 4.0), no column from Gaia (an internal working paper). A vetting task on public
+        // candidates, not the physics of an ionospheric blackout.
         table_id: 9_004,
         dim: 10,
         hash: [
-            0x64, 0xee, 0xc7, 0x05, 0x36, 0x42, 0x9f, 0xc1, 0x76, 0xe8, 0x74, 0xff, 0x2f, 0x6d, 0xb2, 0x45, 0x19, 0x20,
-            0x78, 0x24, 0xc8, 0x71, 0x56, 0xca, 0xf3, 0x67, 0x27, 0x43, 0x41, 0xab, 0x9c, 0x82,
+            0xb4, 0x62, 0x1e, 0x76, 0x53, 0xde, 0x82, 0xe4, 0xc0, 0xd7, 0x77, 0x2d, 0x4b, 0x6d, 0xf8, 0xe7, 0xe8, 0x34,
+            0x17, 0x02, 0xbd, 0xd7, 0x40, 0x53, 0x92, 0x12, 0xb5, 0x62, 0x9c, 0x16, 0x72, 0x3f,
         ],
     },
     Pinned {
@@ -295,15 +321,32 @@ pub fn installed(table_id: u32) -> Option<Arc<Dataset>> {
     INSTALLED[slot].get().cloned()
 }
 
-/// Reads the dataset files of a directory (`<table id>.rds` for every real-data table) and installs them.
+/// Reads the dataset files of every real-data table of this build (`<table id>.rds`) and installs them: for tools and measurements.
+/// A node uses [`install_tables`] with the tables of its genesis.
 ///
 /// # Errors
-/// The first file that is missing, unreadable or refused. A node whose genesis uses a real-data task must stop here.
+/// See [`install_tables`].
 pub fn install_dir(dir: &std::path::Path) -> Result<(), String> {
-    for p in &PINNED {
-        let path = dir.join(format!("{}.rds", p.table_id));
+    install_tables(dir, &PINNED.map(|p| p.table_id))
+}
+
+/// Reads and installs the dataset files of `tables` only (`<table id>.rds` in `dir`), each checked against its pinned hash. Other files
+/// of the directory are not read.
+///
+/// # Errors
+/// A table without a real-data task, or the first file that is missing, unreadable, for another table or refused. A node whose genesis
+/// uses a real-data task must stop here.
+pub fn install_tables(dir: &std::path::Path, tables: &[u32]) -> Result<(), String> {
+    for &table_id in tables {
+        if real_dim(table_id).is_none() {
+            return Err(format!("table {table_id}: {:?}", RealDataError::NoTask));
+        }
+        let path = dir.join(format!("{table_id}.rds"));
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let ds = Dataset::parse(&bytes).map_err(|e| format!("{}: {e:?}", path.display()))?;
+        if ds.table_id != table_id {
+            return Err(format!("{}: {:?}", path.display(), RealDataError::WrongTable));
+        }
         install(ds).map_err(|e| format!("{}: {e:?}", path.display()))?;
     }
     Ok(())

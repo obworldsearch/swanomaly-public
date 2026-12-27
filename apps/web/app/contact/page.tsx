@@ -26,13 +26,13 @@ export default function Contact() {
         {rows.length > 0 ? (
           <Facts items={rows} />
         ) : (
-          <Callout tone="info" title="Channels are being opened">
-            <p>The project’s contact channels are being published on this page. Nothing is collected from this website in the meantime: it has no form and no account.</p>
+          <Callout tone="info" title="No contact channel is published yet">
+            <p>This website has no form and no account, so nothing is collected from it.</p>
           </Callout>
         )}
         {!c.email ? (
           <p>
-            Email addresses are being published. Until then, ask your questions on the Discord server. Never post a security problem, a recovery phrase or private data there.
+            No email address is published yet. Ask your questions on the Discord server. Never post a security problem, a recovery phrase or private data there.
           </p>
         ) : null}
         <ul>

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { EarningsData } from "../src/commands.ts";
-import { DEFAULT_PREFS, detectBlock, effects, parsePrefs } from "../src/celebration.ts";
+import { CARD_EVERY_MS, DEFAULT_PREFS, detectBlock, effects, fullCard, parsePrefs } from "../src/celebration.ts";
 import type { EngineView } from "../src/engine-view.ts";
 import { GPU_MISSING, HEAT_MARGIN_C, cpuHealth, gpuHealth, threadsText } from "../src/devices-view.ts";
 import { paidSince, startOfDay, summarise } from "../src/earnings-view.ts";
@@ -119,4 +119,25 @@ test("a node's address prefix is shown as the network name, an unknown one as it
   assert.equal(networkName("swnm"), "mainnet");
   assert.equal(networkName("tswnm"), "testnet");
   assert.equal(networkName("xyz"), "xyz");
+});
+
+test("blocks that come quickly get one full card, then one line each until the delay has passed", () => {
+  assert.equal(fullCard(false, null, 5_000), true, "the first block of the session");
+  assert.equal(fullCard(false, 5_000, 9_000), false, "the next one, seconds after the card was closed");
+  assert.equal(fullCard(false, 5_000, 5_000 + CARD_EVERY_MS - 1), false);
+  assert.equal(fullCard(false, 5_000, 5_000 + CARD_EVERY_MS), true, "rare blocks keep their card");
+  assert.equal(fullCard(true, 5_000, 9_000), true, "a card still open is refreshed, not swapped under the pointer");
+});
+
+test("the four mining modes go to the two switches and back", async () => {
+  const { miningMode, withMode, withCard, cardOn, deviceRate, nvidiaIndexes } = await import("../src/devices-view.ts");
+  const base = { cpu_enabled: true, cpu_temp_limit_c: 90, gpu_enabled: false, gpu_power_limit_w: null, gpu_temp_limit_c: 83 };
+  for (const mode of ["auto", "cpu", "gpu", "cpu+gpu"] as const) assert.equal(miningMode(withMode(base, mode)), mode);
+  const one = withCard(base, 1, true, 3);
+  assert.deepEqual([cardOn(one, 0), cardOn(one, 1), cardOn(one, 2)], [false, true, false]);
+  const none = withCard(withMode(base, "gpu"), 0, false, 1);
+  assert.equal(miningMode(none), "cpu");
+  assert.equal(deviceRate([{ device: "gpu0", attempts_per_second: 5 }], "gpu0"), 5);
+  assert.equal(deviceRate([], "cpu"), null);
+  assert.deepEqual(nvidiaIndexes([{ vendor: "NVIDIA" }, { vendor: "AMD" }, { vendor: "NVIDIA" }]), [0, null, 1]);
 });

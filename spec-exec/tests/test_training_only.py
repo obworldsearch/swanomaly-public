@@ -10,6 +10,7 @@ import pytest
 
 from swanomaly_spec import consensus as c
 from swanomaly_spec import params as p
+from swanomaly_spec import schemas as s
 from swanomaly_spec.execution import TxError, _plan
 from swanomaly_spec.state import State
 
@@ -53,3 +54,36 @@ def test_a_training_only_table_cannot_be_sponsored_and_a_normal_one_can() -> Non
     ok = dict(body, table_id=1011)
     assert _plan(st, 10, bytes([6]) * 32, "SponsorTable", ok)
     assert p.TABLE_ACTIVE == 1
+
+
+def test_a_training_only_model_table_cannot_be_given_a_draw_weight() -> None:
+    st = State()
+    st.set_table(_table(1011, 100))
+    tess = _table(8010, 0)
+    tess["entry"].update(code=b"SPA-10", family=b"SPA", sigil=10)
+    st.set_table(tess)
+    model = {
+        "task_version": 2,
+        "version": 0,
+        "dim": 2,
+        "hidden": 0,
+        "params": {"k": 1, "h": 1, "lr_q16": 1, "clip": 1, "baseline_q16": 0},
+        "weights": [0, 0, 0],
+    }
+    st.put(s.KIND_MODEL, (8010).to_bytes(4, "little"), s.MODEL_RECORD, model)
+
+    def action(name: str, table_id: int, weight: int) -> dict[str, Any]:
+        if name == "Upgrade":
+            current = st.table(table_id)
+            assert current is not None
+            entry = dict(current["entry"], base_weight=weight, version=2, activation_height=100_000)
+            return {"action": (name, entry)}
+        return {"action": (name, {"table_id": table_id, "base_weight": weight, "activation_height": 100_000})}
+
+    for refused in (action("Reweight", 8010, 80), action("Upgrade", 8010, 80)):
+        with pytest.raises(TxError, match="training_only_table"):
+            _plan(st, 10, bytes([7]) * 32, "RegistryUpdate", refused)
+    # No Upgrade passes at all (ADR 0174), even one that keeps the weight at 0; a Reweight of a drawn table stands.
+    with pytest.raises(TxError, match="invalid_registry_action"):
+        _plan(st, 10, bytes([8]) * 32, "RegistryUpdate", action("Upgrade", 8010, 0))
+    assert _plan(st, 10, bytes([8]) * 32, "RegistryUpdate", action("Reweight", 1011, 80))

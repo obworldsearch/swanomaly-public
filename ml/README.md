@@ -1,7 +1,7 @@
-# ml/ (restricted)
+# ml/
 
 Swanomaly models in Python (§14): surprise scoring, early warning, cross-table embedding,
-emulators. Private company property: weights stay in the private zone (§14.6). Gate G4.
+emulators. Not part of the consensus; no trained weights are published here.
 
 Brain v1 (ADR 0035): `swanomaly_ml.linear` trains a per-table ridge model of the descriptor from
 early-checkpoint features computed in Rust (`swanomaly_catalog::brain::dataset_csv`), with seed-range and

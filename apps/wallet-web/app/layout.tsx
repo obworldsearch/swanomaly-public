@@ -1,22 +1,33 @@
 // Web wallet shell (§17.2).
+import { SCIENCE_EXPLORER_URL } from "@swanomaly/ui/links";
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import type { ReactNode } from "react";
 
 import { THEME_SCRIPT } from "@swanomaly/ui";
+import { MainnetBanner } from "@swanomaly/ui/mainnet-banner";
 import { Logo } from "@swanomaly/ui/react";
 
 import interLatin from "../../../packages/ui/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2";
 import groteskLatin from "../../../packages/ui/node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2";
 import { ThemeButton } from "../components/ThemeButton.tsx";
+import { mainnetState } from "../lib/mainnet.ts";
 import { networkLabel } from "../lib/network.ts";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  title: "Swanomaly Wallet",
-  description: "The Swanomaly web wallet: non-custodial, with hybrid quantum-resistant addresses. Keys and signing stay in this browser.",
-  robots: { index: false, follow: false },
-};
+export function generateMetadata(): Metadata {
+  // Without a base, the preview image of a shared link would point at localhost.
+  const explicit = process.env.SWANOMALY_WALLET_URL;
+  const domain = /^https:\/\/api\.([a-z0-9.-]+)\/?$/i.exec(process.env.SWANOMALY_PUBLIC_API ?? "")?.[1];
+  return {
+    metadataBase: new URL(explicit?.replace(/\/$/, "") ?? (domain ? `https://wallet.${domain}` : "http://localhost:3300")),
+    title: "Swanomaly Wallet",
+    description: "The Swanomaly web wallet: non-custodial, with hybrid quantum-resistant addresses. Keys and signing stay in this browser.",
+    robots: { index: false, follow: false },
+    openGraph: { type: "website", siteName: "Swanomaly" },
+    twitter: { card: "summary_large_image" },
+  };
+}
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -33,6 +44,7 @@ const fontUrl = (f: string | { src: string }) => (typeof f === "string" ? f : f.
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const network = process.env.SWANOMALY_NETWORK ?? "devnet";
+  const mainnet = await mainnetState();
   return (
     <html lang="en" data-theme="ink" suppressHydrationWarning>
       <head>
@@ -45,6 +57,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <a href="#main" className="w-skip">
           Skip to content
         </a>
+        <MainnetBanner initial={mainnet} />
         <header className="w-header">
           <div className="w-header__inner">
             <Logo label="Wallet" size="md" />
@@ -61,6 +74,11 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         </main>
         <footer className="w-footer">
           <p>Non-custodial: keys never leave this browser. For everyday amounts; keep savings in the desktop or mobile wallet.</p>
+          <p>
+            <a className="w-link" href={process.env.SWANOMALY_DISCOVERY_URL ?? SCIENCE_EXPLORER_URL}>
+              Science explorer: the public scientific results
+            </a>
+          </p>
         </footer>
       </body>
     </html>

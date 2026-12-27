@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS idx_tx (
     table_id INTEGER,
     memo TEXT
 );
+ALTER TABLE idx_tx ADD COLUMN IF NOT EXISTS duration_blocks INTEGER;
 CREATE INDEX IF NOT EXISTS idx_tx_sender ON idx_tx (sender, height DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_recipient ON idx_tx (recipient, height DESC);
 CREATE TABLE IF NOT EXISTS idx_share (
@@ -81,7 +82,8 @@ pub struct PgStore {
     next: AtomicUsize,
 }
 
-const TX_COLUMNS: &str = "id, height, position, sender, nonce, fee, kind, recipient, amount, table_id, memo";
+const TX_COLUMNS: &str =
+    "id, height, position, sender, nonce, fee, kind, recipient, amount, table_id, memo, duration_blocks";
 
 fn tx_row(r: &Row) -> TxRow {
     TxRow {
@@ -96,6 +98,7 @@ fn tx_row(r: &Row) -> TxRow {
         amount: r.get::<_, Option<i64>>(8).map(u64_of),
         table_id: r.get::<_, Option<i32>>(9).map(u32_of),
         memo: r.get(10),
+        duration_blocks: r.get::<_, Option<i32>>(11).map(u32_of),
     }
 }
 
@@ -182,7 +185,7 @@ impl Store for PgStore {
             .map_err(err)?;
             for tx in &x.txs {
                 t.execute(
-                    &format!("INSERT INTO idx_tx ({TX_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"),
+                    &format!("INSERT INTO idx_tx ({TX_COLUMNS}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"),
                     &[
                         &tx.id,
                         &i64_of(tx.height)?,
@@ -195,6 +198,7 @@ impl Store for PgStore {
                         &tx.amount.map(i64_of).transpose()?,
                         &tx.table_id.map(i32_of).transpose()?,
                         &tx.memo,
+                        &tx.duration_blocks.map(i32_of).transpose()?,
                     ],
                 )
                 .map_err(err)?;

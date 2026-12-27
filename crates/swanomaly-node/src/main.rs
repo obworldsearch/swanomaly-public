@@ -1,5 +1,6 @@
 //! `swanomaly-node`: the Swanomaly full node.
 
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 #[cfg(feature = "devnet")]
@@ -11,9 +12,10 @@ use clap::{Parser, Subcommand};
 #[cfg(feature = "devnet")]
 use swanomaly_node::devnet::DevnetKeys;
 use swanomaly_node::genesis_file::GenesisFile;
-use swanomaly_node::service::{self, NodeConfig};
-use swanomaly_p2p::Multiaddr;
+use swanomaly_node::service::{self, HelpNetwork, NodeConfig, SyncState, SyncStatus};
+use swanomaly_p2p::{Multiaddr, Reach};
 use swanomaly_state::genesis::{self, family_band_violations, family_shares};
+use tokio::sync::watch;
 
 #[derive(Parser)]
 #[command(name = "swanomaly-node", version, about = "Swanomaly full node")]
@@ -23,12 +25,13 @@ struct Cli {
 }
 
 #[derive(clap::Args)]
+#[allow(clippy::struct_excessive_bools, reason = "independent command line switches")]
 struct NetArgs {
     /// Data directory.
     #[arg(long)]
     data_dir: PathBuf,
     /// Directory with the real-data files (`<table id>.rds`, ADR 0146). Required when the genesis has a model on the real-data task:
-    /// every file must carry its pinned hash, or the node stops.
+    /// the file of each such model is read and must carry its pinned hash, or the node stops. Other files are not read.
     #[arg(long)]
     real_data_dir: Option<PathBuf>,
     /// JSON-RPC listen address.
@@ -47,9 +50,31 @@ struct NetArgs {
     /// P2P listen address (repeatable), e.g. /ip4/0.0.0.0/tcp/28600.
     #[arg(long = "p2p")]
     p2p: Vec<Multiaddr>,
+    /// Inbound p2p connections accepted (default 125). A public entry node raises it: a node behind NAT takes two of them on each
+    /// entry node it reaches, one by TCP and one by QUIC.
+    #[arg(long)]
+    max_inbound: Option<u32>,
+    /// Send what this node publishes to its mesh peers only instead of to every peer: less upload on an entry node with many peers,
+    /// slower and less certain delivery to the peers outside the mesh.
+    #[arg(long)]
+    mesh_publish: bool,
+    /// Ask the home router to forward the --p2p ports to this node, so that others can connect to it. Off by default; only
+    /// the peer-to-peer ports are asked for. The forwarding is removed when the node stops, and lapses within an hour if it is killed.
+    #[arg(long)]
+    upnp: bool,
+    /// The port is forwarded on the router by hand: announce the public address the peers see, with this port.
+    #[arg(long)]
+    announce_port: Option<u16>,
+    /// Ceiling on the sync answers given to peers, MB per hour (gossip is bounded by the number of connections).
+    #[arg(long)]
+    serve_limit_mb_per_hour: Option<u32>,
     /// Bootnode (repeatable), with its /p2p/<peer id> suffix.
     #[arg(long = "bootnode")]
     bootnodes: Vec<Multiaddr>,
+    /// Signed list of entry points, with its minisign signature at `<file>.minisig`: its addresses are added to the boot nodes.
+    /// A list that the mainnet release key did not sign is left aside, with an error in the log.
+    #[arg(long)]
+    entry_list: Option<PathBuf>,
     /// Deepest reorganisation accepted without operator confirmation (policy, A.3).
     #[arg(long, default_value_t = 720)]
     reorg_guard: u64,
@@ -69,6 +94,10 @@ struct NetArgs {
     /// Blocks between state snapshots (policy, A.8).
     #[arg(long, default_value_t = swanomaly_primitives::params::SNAPSHOT_INTERVAL)]
     snapshot_interval: u64,
+    /// Hand out mining work even while the peers show that this node is catching up. By default it refuses until it is in step.
+    /// This also lifts the mainnet rule that a node with peers to reach serves no work while it has none.
+    #[arg(long)]
+    mine_while_behind: bool,
 }
 
 #[derive(Subcommand)]
@@ -116,6 +145,10 @@ enum Cmd {
     Run {
         #[command(flatten)]
         net: NetArgs,
+        /// For a program that runs the node as its child (the miner): stop cleanly when the standard input is closed, write one
+        /// `sync …` line to the standard output when the sync figures change (and every 5 s), and log to the standard error.
+        #[arg(long)]
+        supervised: bool,
     },
     /// Genesis tooling.
     Genesis {
@@ -177,6 +210,27 @@ enum GenesisCmd {
         /// Starting difficulty, whole bits.
         #[arg(long)]
         bits: u32,
+        /// Output genesis file.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// ADR 0172 (PROPOSED): add the training-only TESS light-curve table SPA-10 (base weight 0, trained on every block) on its dataset file.
+    AddTessTable {
+        /// Genesis JSON file to update.
+        #[arg(long)]
+        genesis: PathBuf,
+        /// The dataset file of table 8010 (RDS1, the pinned one of this build).
+        #[arg(long)]
+        real_data_file: PathBuf,
+        /// Hidden units of the model (0: logistic, the default: a hidden layer overfits the small frozen set, ADR 0172).
+        #[arg(long, default_value_t = 0)]
+        hidden: u16,
+        /// Training records per block.
+        #[arg(long, default_value_t = 32)]
+        k: u16,
+        /// Learning rate, Q16.
+        #[arg(long, default_value_t = 32_768)]
+        lr_q16: i64,
         /// Output genesis file.
         #[arg(long)]
         out: PathBuf,
@@ -292,15 +346,11 @@ fn read_genesis(path: &PathBuf) -> anyhow::Result<genesis::GenesisConfig> {
 #[tokio::main]
 #[allow(clippy::too_many_lines, reason = "one flat arm per subcommand")]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,libp2p=warn".into()),
-        )
-        .init();
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    init_logs(matches!(cli.command, Cmd::Run { supervised: true, .. }));
+    match cli.command {
         #[cfg(feature = "devnet")]
         Cmd::Devnet { net, block_time, block_time_ms, no_produce, leave_to_miners, schedule_time, genesis: file } => {
-            load_real_data(net.real_data_dir.as_deref())?;
             let keys = DevnetKeys::derive()?;
             let config = match &file {
                 Some(path) => {
@@ -330,8 +380,15 @@ async fn main() -> anyhow::Result<()> {
                 fast_sync: net.fast_sync,
                 snapshot_interval: net.snapshot_interval,
                 p2p_listen: net.p2p,
-                bootnodes: net.bootnodes,
+                max_inbound: net.max_inbound,
+                single_link: false,
+                mesh_publish: net.mesh_publish,
+                help: help_of(net.upnp, net.announce_port, None),
+                serve_limit_mb_per_hour: net.serve_limit_mb_per_hour,
+                bootnodes: with_entry_list(net.bootnodes, net.entry_list.as_deref()),
                 reorg_guard: net.reorg_guard,
+                real_data_dir: net.real_data_dir,
+                mine_while_behind: net.mine_while_behind,
                 prune: net.prune,
                 devnet: Some(std::sync::Arc::new(keys)),
                 produce_every,
@@ -347,9 +404,8 @@ async fn main() -> anyhow::Result<()> {
             println!("initialised {} at genesis {}", data_dir.display(), hex::encode(node.chain.genesis_hash()));
             Ok(())
         }
-        Cmd::Run { net } => {
-            load_real_data(net.real_data_dir.as_deref())?;
-            service::run(NodeConfig {
+        Cmd::Run { net, supervised } => {
+            let config = NodeConfig {
                 data_dir: net.data_dir,
                 genesis: None,
                 rpc: net.rpc,
@@ -361,15 +417,22 @@ async fn main() -> anyhow::Result<()> {
                 fast_sync: net.fast_sync,
                 snapshot_interval: net.snapshot_interval,
                 p2p_listen: net.p2p,
-                bootnodes: net.bootnodes,
+                max_inbound: net.max_inbound,
+                single_link: supervised,
+                mesh_publish: net.mesh_publish,
+                help: help_of(net.upnp, net.announce_port, supervised.then(reach_to_standard_output)),
+                serve_limit_mb_per_hour: net.serve_limit_mb_per_hour,
+                bootnodes: with_entry_list(net.bootnodes, net.entry_list.as_deref()),
                 reorg_guard: net.reorg_guard,
+                real_data_dir: net.real_data_dir,
+                mine_while_behind: net.mine_while_behind,
                 prune: net.prune,
                 devnet: None,
                 produce_every: None,
                 leave_to_miners: Vec::new(),
                 schedule_time: false,
-            })
-            .await
+            };
+            if supervised { run_supervised(config).await } else { service::run(config).await }
         }
         Cmd::SnapshotVerify { file } => {
             let snap = swanomaly_node::snapshot::Snapshot::read(&file)?;
@@ -386,13 +449,78 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Installs the real-data files of `dir`, if given (ADR 0146): a file with another hash than the pinned one stops the node.
-fn load_real_data(dir: Option<&std::path::Path>) -> anyhow::Result<()> {
-    if let Some(dir) = dir {
-        swanomaly_mined_train::real::install_dir(dir).map_err(|e| anyhow::anyhow!("real-data files: {e}"))?;
-        tracing::info!(dir = %dir.display(), "real-data files installed");
+/// The boot nodes of the command line followed by those of the signed list, if it verifies. A bad list does not stop the node:
+/// the DNS names and the peers it kept still serve.
+fn with_entry_list(mut bootnodes: Vec<Multiaddr>, list: Option<&std::path::Path>) -> Vec<Multiaddr> {
+    let Some(path) = list else { return bootnodes };
+    match swanomaly_node::entry_list::read(path, swanomaly_node::entry_list::MAINNET_KEY) {
+        Ok(entries) => {
+            tracing::info!(entries = entries.len(), list = %path.display(), "signed list of entry points read");
+            bootnodes.extend(entries);
+        }
+        Err(e) => {
+            tracing::error!(list = %path.display(), error = %format!("{e:#}"), "list of entry points refused: not used");
+        }
     }
-    Ok(())
+    bootnodes
+}
+
+/// Logs go to the standard output, or to the standard error when the standard output carries the status of a supervised node.
+fn init_logs(to_stderr: bool) {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,libp2p=warn".into());
+    let logs = tracing_subscriber::fmt().with_env_filter(filter);
+    if to_stderr {
+        logs.with_writer(std::io::stderr).with_ansi(false).init();
+    } else {
+        logs.init();
+    }
+}
+
+/// The request to be reachable, when one of its two ways was asked for.
+fn help_of(upnp: bool, announce_port: Option<u16>, reach: Option<watch::Sender<Reach>>) -> Option<HelpNetwork> {
+    (upnp || announce_port.is_some()).then_some(HelpNetwork { upnp, announce_port, reach })
+}
+
+/// Writes a `reach state=…` line to the standard output whenever it changes: the supervising program shows it.
+fn reach_to_standard_output() -> watch::Sender<Reach> {
+    let (reach, mut changes) = watch::channel(Reach::Off);
+    tokio::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let state = changes.borrow_and_update().name();
+            let _ = writeln!(std::io::stdout().lock(), "reach state={state}");
+        }
+    });
+    reach
+}
+
+/// `run --supervised`: the node stops when its standard input closes, which also happens when the parent dies, so no node is
+/// left behind. A closed pipe needs no signal and works the same on every system.
+async fn run_supervised(config: NodeConfig) -> anyhow::Result<()> {
+    let (closed_tx, closed) = tokio::sync::oneshot::channel::<()>();
+    // A plain thread: a blocking read on the runtime would hold the process at exit.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        let _ = closed_tx.send(());
+    });
+    let first = SyncStatus { state: SyncState::Syncing, height: 0, best_height: 0, peers: 0 };
+    let (status, mut changes) = tokio::sync::watch::channel(first);
+    tokio::spawn(async move {
+        loop {
+            let line = changes.borrow_and_update().line();
+            // The parent may be gone: a failed write is not an error here (`println!` would panic).
+            let _ = writeln!(std::io::stdout().lock(), "{line}");
+            if let Ok(Err(_)) = tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await {
+                break;
+            }
+        }
+    });
+    let stop = async {
+        tokio::select! {
+            _ = closed => tracing::info!("the parent closed the standard input: stopping"),
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    };
+    service::run_until(config, stop, Some(status)).await
 }
 
 /// `genesis set-launch`: the genesis time and the anchoring Bitcoin block (SPEC §6.21).
@@ -455,6 +583,18 @@ fn genesis_command(command: GenesisCmd) -> anyhow::Result<()> {
             Ok(())
         }
         GenesisCmd::SetDifficulty { genesis: path, bits, out } => set_difficulty(&path, bits, &out),
+        GenesisCmd::AddTessTable { genesis: path, real_data_file, hidden, k, lr_q16, out } => {
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            let mut file: GenesisFile = serde_json::from_str(&text).context("parsing the genesis file")?;
+            let data =
+                std::fs::read(&real_data_file).with_context(|| format!("reading {}", real_data_file.display()))?;
+            file.add_tess_table(&data, hidden, k, lr_q16)?;
+            std::fs::write(&out, serde_json::to_string_pretty(&file)?)?;
+            println!("wrote {}", out.display());
+            println!("table 8010 (SPA-10) added: base weight 0, never drawn, its model trains on every block");
+            println!("every node of this genesis must run with --real-data-dir holding 8010.rds");
+            Ok(())
+        }
         GenesisCmd::SetRealData { genesis: path, real_data_dir, profile, out } => {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             let mut file: GenesisFile = serde_json::from_str(&text).context("parsing the genesis file")?;
@@ -498,7 +638,8 @@ fn genesis_command(command: GenesisCmd) -> anyhow::Result<()> {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             let mut file: GenesisFile = serde_json::from_str(&text).context("parsing the genesis file")?;
             let mut missing = Vec::new();
-            for t in &mut file.tables {
+            // ADR 0172: a table that is never drawn has no curve.
+            for t in file.tables.iter_mut().filter(|t| t.base_weight > 0) {
                 if let Some(end) = swanomaly_node::calibration::reference_curve_max(t.table_id, t.version)
                     && t.cal_max > end
                 {
@@ -619,13 +760,23 @@ fn genesis_command(command: GenesisCmd) -> anyhow::Result<()> {
                 println!("family {} holds {}.{:02}% of base weight{flag}", f.family.code(), f.bps / 100, f.bps % 100);
             }
             if !full {
-                // ADR 0135: a launch set gives every table the same weight; say so, or say where it differs.
-                if genesis::weights_are_equal(&config.tables) {
-                    println!("launch set: {} tables, all with the same base weight", config.tables.len());
+                // ADR 0135: a launch set gives every table the same weight; say so, or say where it differs. ADR 0172: a training-only
+                // model table is not drawn, so it is listed apart.
+                let (apart, drawn): (Vec<_>, Vec<_>) =
+                    config.tables.iter().cloned().partition(|t| genesis::is_training_only(t, &config.training));
+                if genesis::weights_are_equal(&drawn) {
+                    println!("launch set: {} tables, all with the same base weight", drawn.len());
                 } else {
                     println!(
                         "launch set: {} tables, base weights DIFFER (ADR 0135 asks for equal weights)",
-                        config.tables.len()
+                        drawn.len()
+                    );
+                }
+                for t in apart {
+                    println!(
+                        "training-only table {} ({}): base weight 0, never drawn, trained on every block (ADR 0172)",
+                        String::from_utf8_lossy(&t.code),
+                        t.public_name
                     );
                 }
             }

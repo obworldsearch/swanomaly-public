@@ -25,6 +25,8 @@ pub mod transition;
 mod view;
 
 #[cfg(test)]
+mod council_tests;
+#[cfg(test)]
 mod tests;
 
 pub use error::{BlockError, StateError, TxError};

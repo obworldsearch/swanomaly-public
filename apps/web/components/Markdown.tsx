@@ -32,7 +32,7 @@ export function Markdown({ blocks }: { blocks: Block[] }) {
           }
           case "table":
             return (
-              <div key={i} className="wp-table">
+              <div key={i} className="wp-table" tabIndex={0} role="group" aria-label="Table, scrolls sideways on a small screen">
                 <table>
                   <thead>
                     <tr>{b.head.map((c, j) => <th key={j}>{runs(c)}</th>)}</tr>

@@ -8,9 +8,9 @@
 //! A line cut short by a crash is ignored when it is the last one; a bad line anywhere else is an error, never skipped silently. The
 //! files only grow (no compaction in this reference implementation; a busy pool rotates them between rounds).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -115,6 +115,54 @@ pub enum Entry {
         /// Transaction id (hex).
         tx: String,
     },
+    /// A block the booking read, so that a later run can tell that a reorganisation replaced it, whether it paid the pool or not.
+    Seen {
+        /// Height.
+        height: u64,
+        /// Its hash (hex).
+        hash: String,
+    },
+    /// The pool account's transactions under this nonce are accounted for: 0 when the pool starts the books, more when the operator
+    /// states that he made transactions by hand.
+    NonceAccepted {
+        /// The account nonce at the time.
+        up_to: u64,
+    },
+}
+
+/// The blocks read and still below the cursor, as (height, hash): a cursor that moves back forgets the ones above it.
+#[must_use]
+pub fn checkpoints(entries: &[Entry]) -> BTreeMap<u64, String> {
+    let mut seen = BTreeMap::new();
+    for entry in entries {
+        match entry {
+            Entry::Seen { height, hash } => {
+                seen.insert(*height, hash.clone());
+            }
+            Entry::Cursor { height } => {
+                seen.split_off(&height.saturating_add(1));
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
+/// The lowest nonce of the pool account that these books know nothing about: above every payment that stands. A payment written and then
+/// lost or voided does not count its nonce as used (a voided one can still be mined elsewhere, and must then be noticed). `None` when the
+/// books hold no record of the account at all (books the pool never started).
+#[must_use]
+pub fn next_nonce(entries: &[Entry]) -> Option<u64> {
+    let lost: std::collections::HashSet<&str> =
+        entries.iter().filter_map(|e| if let Entry::Lost { tx } = e { Some(tx.as_str()) } else { None }).collect();
+    entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Paid(p) => Some(p.nonce.saturating_add(u64::from(!lost.contains(p.tx.as_str())))),
+            Entry::NonceAccepted { up_to } => Some(*up_to),
+            _ => None,
+        })
+        .max()
 }
 
 /// One line of `shares.jsonl`.
@@ -128,24 +176,61 @@ pub struct ShareEntry {
     pub worker: String,
     /// The attempt key (hex): unique per template and nonce, so a share counts once.
     pub key: String,
+    /// True for a line that only records who sent the attempt and counts for nothing: a block the node has not (or not yet) put on its
+    /// chain. The solo scheme needs the sender if the block ends up on the chain after all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncounted: bool,
 }
 
 /// An append-only JSON-lines file.
 #[derive(Debug)]
 pub struct Journal {
     file: Mutex<File>,
+    path: PathBuf,
+}
+
+/// A crash, or a full disk, can leave a last line cut short. It was never acknowledged, but a line appended after it would be glued to it
+/// and make the whole file unreadable: it is cut off first. A whole line that only lacks its newline is kept and ended. Returns what to
+/// write before the new lines. The caller holds the file lock.
+fn end_last_line(file: &mut File, path: &Path) -> io::Result<&'static [u8]> {
+    let len = file.metadata()?.len();
+    let mut start = len;
+    let mut chunk = [0u8; 4096];
+    let mut tail = Vec::new();
+    while start > 0 {
+        let n = usize::try_from(start.min(4096)).unwrap_or(4096);
+        start -= n as u64;
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut chunk[..n])?;
+        let newline = chunk[..n].iter().rposition(|b| *b == b'\n');
+        tail.splice(0..0, chunk[newline.map_or(0, |i| i + 1)..n].iter().copied());
+        if let Some(i) = newline {
+            start += i as u64 + 1;
+            break;
+        }
+    }
+    if tail.is_empty() {
+        return Ok(b"");
+    }
+    if serde_json::from_slice::<serde_json::Value>(&tail).is_ok() {
+        return Ok(b"\n");
+    }
+    tracing::warn!(file = %path.display(), bytes = tail.len(), "cutting off a last line left short by a crash");
+    OpenOptions::new().write(true).open(path)?.set_len(start)?;
+    Ok(b"")
 }
 
 impl Journal {
     /// Opens (or creates) the file for appending.
     pub fn open(path: &Path) -> io::Result<Journal> {
-        Ok(Journal { file: Mutex::new(OpenOptions::new().create(true).append(true).open(path)?) })
+        let file = OpenOptions::new().create(true).read(true).append(true).open(path)?;
+        Ok(Journal { file: Mutex::new(file), path: path.to_path_buf() })
     }
 
     /// A journal that cannot be written to (the file is opened for reading only), to test what the pool does when its disk refuses a line.
     #[doc(hidden)]
     pub fn unwritable(path: &Path) -> io::Result<Journal> {
-        Ok(Journal { file: Mutex::new(OpenOptions::new().read(true).open(path)?) })
+        Ok(Journal { file: Mutex::new(OpenOptions::new().read(true).open(path)?), path: path.to_path_buf() })
     }
 
     /// Appends the items as lines in one write, under an exclusive file lock (the server and the payout command both append to the money
@@ -158,7 +243,10 @@ impl Journal {
         }
         let mut file = self.file.lock().map_err(|_| io::Error::other("journal lock poisoned"))?;
         file.lock()?;
-        let written = file.write_all(&buf).and_then(|()| if sync { file.sync_data() } else { Ok(()) });
+        let written = end_last_line(&mut file, &self.path)
+            .and_then(|before| file.write_all(before))
+            .and_then(|()| file.write_all(&buf))
+            .and_then(|()| if sync { file.sync_data() } else { Ok(()) });
         let unlocked = file.unlock();
         written.and(unlocked)
     }
@@ -272,6 +360,7 @@ impl Books {
                 self.confirmed.insert(tx);
             }
             Entry::Lost { tx } => self.paid.retain(|p| p.tx != tx),
+            Entry::Seen { .. } | Entry::NonceAccepted { .. } => {}
         }
     }
 
@@ -318,7 +407,7 @@ impl Books {
     }
 }
 
-/// The pool shares of the rounds in memory: how many each worker has per round, and the attempt keys already seen.
+/// The pool shares of the rounds in memory: how many each worker has per round, and the attempts already seen with their sender.
 #[derive(Debug, Default)]
 pub struct ShareBook {
     rounds: BTreeMap<RoundKey, RoundShares>,
@@ -327,7 +416,13 @@ pub struct ShareBook {
 #[derive(Debug, Default)]
 struct RoundShares {
     counts: Counts,
-    keys: HashSet<[u8; 32]>,
+    keys: HashMap<[u8; 32], Attempt>,
+}
+
+#[derive(Debug, Default)]
+struct Attempt {
+    worker: Option<String>,
+    counted: bool,
 }
 
 impl ShareBook {
@@ -339,22 +434,73 @@ impl ShareBook {
             let round = (e.h, e.prev);
             if let Some(key) = hex::decode(&e.key).ok().and_then(|k| <[u8; 32]>::try_from(k).ok()) {
                 book.reserve(&round, key);
+                book.assign(&round, &key, &e.worker);
+                if !e.uncounted {
+                    book.mark_counted(&round, &key);
+                }
             }
-            book.credit(&round, &e.worker);
+            if !e.uncounted {
+                book.credit(&round, &e.worker);
+            }
         }
         book
     }
 
     /// Notes an attempt key of a round. False when it was already there: the share is a duplicate and counts once.
     pub fn reserve(&mut self, round: &RoundKey, key: [u8; 32]) -> bool {
-        self.rounds.entry(round.clone()).or_default().keys.insert(key)
+        match self.rounds.entry(round.clone()).or_default().keys.entry(key) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(Attempt::default());
+                true
+            }
+        }
     }
 
-    /// Forgets a key that was reserved for a share that then failed its replay.
+    /// Records who sent a reserved attempt. The first sender stays.
+    pub fn assign(&mut self, round: &RoundKey, key: &[u8; 32], worker: &str) {
+        if let Some(a) = self.rounds.get_mut(round).and_then(|r| r.keys.get_mut(key))
+            && a.worker.is_none()
+        {
+            a.worker = Some(worker.to_string());
+        }
+    }
+
+    /// The sender of an attempt, when the pool recorded one.
+    #[must_use]
+    pub fn owner(&self, round: &RoundKey, key: &[u8; 32]) -> Option<String> {
+        self.rounds.get(round).and_then(|r| r.keys.get(key)).and_then(|a| a.worker.clone())
+    }
+
+    /// Marks an attempt as counted as a pool share. False when it was already counted, or is not reserved.
+    pub fn mark_counted(&mut self, round: &RoundKey, key: &[u8; 32]) -> bool {
+        match self.rounds.get_mut(round).and_then(|r| r.keys.get_mut(key)) {
+            Some(a) if !a.counted => {
+                a.counted = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Forgets a key that was reserved for a share that then failed its replay, or for a block the node refused.
     pub fn release(&mut self, round: &RoundKey, key: &[u8; 32]) {
         if let Some(r) = self.rounds.get_mut(round) {
             r.keys.remove(key);
+            // Nothing left: a client that sends refused blocks of invented rounds leaves nothing behind.
+            if r.keys.is_empty() && r.counts.is_empty() {
+                self.rounds.remove(round);
+            }
         }
+    }
+
+    /// Whether the attempt is on record for `worker` and not yet counted as a pool share.
+    #[must_use]
+    pub fn awaits_count(&self, round: &RoundKey, key: &[u8; 32], worker: &str) -> bool {
+        self.rounds
+            .get(round)
+            .and_then(|r| r.keys.get(key))
+            .is_some_and(|a| !a.counted && a.worker.as_deref() == Some(worker))
     }
 
     /// Counts one verified share for the worker.
@@ -366,6 +512,18 @@ impl ShareBook {
     #[must_use]
     pub fn counts(&self, round: &RoundKey) -> Counts {
         self.rounds.get(round).map_or_else(Counts::new, |r| r.counts.clone())
+    }
+
+    /// The worker counts of every round of the heights `from..=to` (the loyalty window of the solo scheme).
+    #[must_use]
+    pub fn counts_between(&self, from: u64, to: u64) -> Counts {
+        let mut total = Counts::new();
+        for (_, round) in self.rounds.iter().filter(|((h, _), _)| (from..=to).contains(h)) {
+            for (worker, count) in &round.counts {
+                *total.entry(worker.clone()).or_insert(0) += count;
+            }
+        }
+        total
     }
 
     /// Drops the rounds under `height`: they are booked and no longer needed in memory.
@@ -414,6 +572,11 @@ impl Ledger {
     /// The books, read from disk now.
     pub fn books(&self) -> io::Result<Books> {
         Ok(Books::from_entries(read_entries(&self.money_path())?))
+    }
+
+    /// Every entry of the money file, in order.
+    pub fn entries(&self) -> io::Result<Vec<Entry>> {
+        read_entries(&self.money_path())
     }
 
     /// The money file, for appending.
@@ -526,7 +689,12 @@ mod tests {
     #[test]
     fn unconfirmed_payments_are_the_ones_whose_nonce_is_not_consumed() {
         let p = |n| Paid { worker: "a".into(), amount: 1, nonce: n, tx: String::new(), raw: String::new(), tip: 0 };
-        let books = Books { cursor: None, settled: vec![], paid: vec![p(0), p(1), p(2)], confirmed: std::collections::BTreeSet::default() };
+        let books = Books {
+            cursor: None,
+            settled: vec![],
+            paid: vec![p(0), p(1), p(2)],
+            confirmed: std::collections::BTreeSet::default(),
+        };
         assert_eq!(books.unconfirmed(2).len(), 1);
         assert_eq!(books.unconfirmed(3).len(), 0);
         assert_eq!(books.unconfirmed(0).len(), 3);
@@ -555,13 +723,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ledger = Ledger::open(dir.path()).unwrap();
         let j = ledger.shares().unwrap();
-        let e =
-            |h: u64, w: &str, k: u8| ShareEntry { h, prev: "p".into(), worker: w.into(), key: hex::encode([k; 32]) };
+        let e = |h: u64, w: &str, k: u8| ShareEntry {
+            h,
+            prev: "p".into(),
+            worker: w.into(),
+            key: hex::encode([k; 32]),
+            uncounted: false,
+        };
         j.append(&[e(4, "a", 1), e(5, "a", 2), e(5, "b", 3)], false).unwrap();
         j.sync().unwrap();
         let book = ledger.load_shares(5).unwrap();
         assert_eq!(book.counts(&(5, "p".into())).len(), 2);
         assert!(book.counts(&(4, "p".into())).is_empty());
+        assert_eq!(book.owner(&(5, "p".into()), &[3; 32]).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn the_counts_of_a_window_add_the_rounds_of_its_heights_only() {
+        let mut book = ShareBook::default();
+        for (h, prev, worker) in [(4, "p", "a"), (5, "p", "a"), (5, "q", "b"), (6, "p", "a"), (7, "p", "c")] {
+            book.credit(&(h, prev.into()), worker);
+        }
+        let window = book.counts_between(5, 6);
+        assert_eq!(window, Counts::from([("a".into(), 2), ("b".into(), 1)]));
+        assert!(book.counts_between(8, 9).is_empty());
+    }
+
+    #[test]
+    fn a_line_that_only_records_a_sender_counts_for_nothing_and_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(dir.path()).unwrap();
+        let entry =
+            ShareEntry { h: 5, prev: "p".into(), worker: "a".into(), key: hex::encode([1u8; 32]), uncounted: true };
+        ledger.shares().unwrap().append(&[entry], true).unwrap();
+        let book = ledger.load_shares(0).unwrap();
+        let round: RoundKey = (5, "p".into());
+        assert!(book.counts(&round).is_empty());
+        assert_eq!(book.owner(&round, &[1; 32]).as_deref(), Some("a"));
+        // A line written before the field existed is a counted share.
+        let old: ShareEntry = serde_json::from_str("{\"h\":1,\"prev\":\"p\",\"worker\":\"a\",\"key\":\"00\"}").unwrap();
+        assert!(!old.uncounted);
     }
 
     #[test]

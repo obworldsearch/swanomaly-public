@@ -46,7 +46,7 @@ export default async function Family({ params }: { params: Promise<{ family: str
           </Callout>
         ) : null}
         {tables.length === 0 ? (
-          <p>No table of this domain is active yet. It is prepared and switched on once it is reviewed and signed.</p>
+          <p>No table of this domain is active. Adding one takes a coordinated software upgrade, once the table is reviewed and signed.</p>
         ) : (
           <ul className="cards cards-2" role="list">
             {tables.map((t) => (

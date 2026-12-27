@@ -20,7 +20,7 @@ import {
   stepsText,
   windowProgress,
 } from "../src/ai-view.ts";
-import { tableSet } from "../src/table-set.ts";
+import { modelSet, tableSet } from "../src/table-set.ts";
 
 const win = (window: number, skill: string | null) => ({ window, first_version: 1, model_version: 9, scored_runs: skill ? 40 : 0, brier: skill ? "0.100000" : null, baseline_brier: skill ? "0.200000" : null, skill });
 const model = (table_id: number, version: number, frozen: ReturnType<typeof win> | null) => ({ table_id, code: "", version, task_version: 1, k: 4, h: 2, model_hash: "ab".repeat(32), open_window: win(1, null), last_frozen: frozen });
@@ -115,4 +115,17 @@ test("the tables shown are the seven launch tables on the mainnet and the API's 
   assert.equal(tableSet("testnet", null).length, 0, "no mainnet list over a testnet");
   const test12 = tableSet("testnet", data(10, [model(3011, 1, null), model(1002, 1, null)]));
   assert.deepEqual(test12.map((t) => t.id), [1002, 3011]);
+});
+
+test("the training-only task is listed as a model only when the API reports it, and is never among the drawn tables", () => {
+  const seven = data(10, [model(1003, 1, null)]);
+  assert.equal(modelSet("mainnet", seven).length, 7);
+  assert.equal(modelSet("mainnet", null).length, 7);
+  const eight = data(10, [model(1003, 1, null), { ...model(8010, 10, null), code: "SPA-10", training_only: true }]);
+  const all = modelSet("mainnet", eight);
+  assert.equal(all.length, 8);
+  assert.deepEqual([all[7]!.code, all[7]!.name, all[7]!.trainingOnly], ["SPA-10", "TESS light-curve vetting", true]);
+  assert.equal(tableSet("mainnet", eight).length, 7, "the ribbon keeps the mined tables");
+  assert.deepEqual(tableSet("devnet", eight).map((t) => t.id), [1003], "a task that is never drawn is not on the ribbon");
+  assert.deepEqual(modelSet("devnet", eight).map((t) => t.id), [1003, 8010]);
 });

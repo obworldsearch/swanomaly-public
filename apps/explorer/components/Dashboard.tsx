@@ -6,9 +6,10 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef } from "react";
 
 import type { Supply } from "@swanomaly/sdk";
-import { Amount, Badge, Button, EmptyState, ErrorState, Hash, LiveIndicator, StatTile } from "@swanomaly/ui/components";
+import { Amount, Badge, Button, EmptyState, Hash, LiveIndicator, StatTile } from "@swanomaly/ui/components";
+import { NO_DATA } from "@swanomaly/ui/phase";
 
-import { activeTables, equalWeights, familyOfTable, famClass, type RegistryTable } from "@/lib/activity";
+import { activeTables, drawnTables, equalWeights, familyOfTable, famClass, type RegistryTable } from "@/lib/activity";
 import { figure } from "@/lib/format";
 import type { NetworkHistory } from "@/lib/net-history";
 import { networkOfAddress, type NetworkName } from "@/lib/net-name";
@@ -22,6 +23,7 @@ import { MiniConstellation } from "./MiniConstellation";
 import { NetAddresses } from "./net-addresses";
 import { TableActivity } from "./TableActivity";
 import { Tick } from "./Tick";
+import { LoadError, useWaiting } from "@/components/Phase";
 
 const LINK_LABEL = { live: "Live", polling: "Live, refreshed every 10 s", connecting: "Connecting", offline: "Offline: showing the last known state" } as const;
 
@@ -103,6 +105,7 @@ export interface DashboardProps {
 }
 
 export function Dashboard({ initial, tables, history, wallets, supply, network, apiBase }: DashboardProps) {
+  const waiting = useWaiting();
   const chain = useChain();
   const blocks = chain.blocks.length > 0 ? chain.blocks : (initial ?? []);
   const tip = blocks[0];
@@ -181,13 +184,13 @@ export function Dashboard({ initial, tables, history, wallets, supply, network, 
               <div className="ex-tipcard ex-tipcard--unknown">
                 <div className="ex-tipcard__label">
                   <span className="t-h3">Chain height</span>
-                  <LiveIndicator state={link === "offline" ? "offline" : "connecting"} label={link === "offline" ? "Offline" : "Connecting"} />
+                  <LiveIndicator state={!waiting && link === "offline" ? "offline" : "connecting"} label={waiting ? "Unavailable" : link === "offline" ? "Offline" : "Connecting"} />
                 </div>
                 <p className="ex-height ex-height--unknown">
                   <span aria-hidden="true">—</span>
                   <span className="sr-only">Unknown</span>
                 </p>
-                <p className="ex-tipcard__meta">The chain has not answered yet. Nothing is guessed: figures stay unknown until a block arrives.</p>
+                <p className="ex-tipcard__meta">{waiting ? NO_DATA.body : "The chain has not answered yet. Nothing is guessed: figures stay unknown until a block arrives."}</p>
               </div>
             )}
             <div className="ex-actions-row">
@@ -236,7 +239,7 @@ export function Dashboard({ initial, tables, history, wallets, supply, network, 
         <NetAddresses initial={history} fallbackTotal={wallets} apiBase={apiBase} network={net} variant="band" />
         {blocks.length === 0 ? (
           initial === null && link !== "connecting" ? (
-            <ErrorState
+            <LoadError
               title="The chain data did not answer"
               icon="alert"
               headingLevel={2}
@@ -247,7 +250,7 @@ export function Dashboard({ initial, tables, history, wallets, supply, network, 
               }
             >
               The explorer could not reach the public API. The page keeps trying in the background and fills in as soon as it answers.
-            </ErrorState>
+            </LoadError>
           ) : (
             <EmptyState title="No block yet" icon="cube" headingLevel={2}>
               New blocks appear here as soon as the chain moves.
@@ -275,7 +278,7 @@ export function Dashboard({ initial, tables, history, wallets, supply, network, 
                   <h2 id="act-h" className="t-h2">
                     Table activity
                   </h2>
-                  <p className="card-note">{net?.id === "mainnet" && tableCount === 7 && tables && equalWeights(tables) ? "Seven launch tables, one in seven each: which one won each block." : "Which table won each block."}</p>
+                  <p className="card-note">{net?.id === "mainnet" && tables && drawnTables(tables).length === 7 && equalWeights(tables) ? "Seven launch tables, one in seven each: which one won each block." : "Which table won each block."}</p>
                 </div>
                 <Link href="/tables" className="ex-link">
                   All tables

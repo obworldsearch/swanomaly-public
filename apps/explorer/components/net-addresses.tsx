@@ -7,7 +7,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
-import { Badge, EmptyState, ErrorState, Hash } from "@swanomaly/ui/components";
+import { Badge, EmptyState, Hash } from "@swanomaly/ui/components";
 
 import { figure } from "@/lib/format";
 import { ROLE_KEYS, ROLE_TEXT, ofTotal, type NetworkHistory } from "@/lib/net-history";
@@ -18,6 +18,7 @@ import { Chart } from "./Chart";
 import { NetField } from "./net-field";
 import { RelTime } from "./RelTime";
 import { Tick } from "./Tick";
+import { LoadError } from "@/components/Phase";
 
 /** The history, kept current: asked again when a block arrives, every 30 s otherwise, every 4 s while the first count is unfinished. */
 function useHistory(initial: NetworkHistory | null, apiBase: string): NetworkHistory | null {
@@ -240,9 +241,9 @@ export function NetAddresses({ initial, fallbackTotal, apiBase, network, variant
         <h2 id={title} className="t-h3">
           Distinct addresses seen on chain
         </h2>
-        <ErrorState title="The address count did not load" headingLevel={3}>
+        <LoadError title="The address count did not load" headingLevel={3}>
           The explorer could not reach the public API. Nothing is shown rather than a guess. Reload the page to try again.
-        </ErrorState>
+        </LoadError>
       </section>
     );
   }
@@ -259,7 +260,7 @@ export function NetAddresses({ initial, fallbackTotal, apiBase, network, variant
               </h2>
               {net}
             </div>
-            <p className="net-count" aria-live="off">
+            <p className={typeof total === "number" ? "net-count" : "net-count net-count--unknown"} aria-live="off">
               <Tick value={total} />
             </p>
             <p className="net-count__label">

@@ -2,6 +2,8 @@
 // nonce, nothing loads from a third party, and the page cannot be framed.
 import { type NextRequest, NextResponse } from "next/server";
 
+import { isMalformedRecord } from "./lib/missing";
+
 export function proxy(request: NextRequest): NextResponse {
   const nonce = btoa(crypto.randomUUID());
   const api = process.env.SWANOMALY_PUBLIC_API ?? "";
@@ -23,7 +25,13 @@ export function proxy(request: NextRequest): NextResponse {
   const headers = new Headers(request.headers);
   headers.set("x-nonce", nonce);
   headers.set("Content-Security-Policy", csp);
-  const response = NextResponse.next({ request: { headers } });
+  // The rewrite keeps the protocol the server really listens on: behind the reverse proxy the request says https, and a
+  // destination built from it is taken for an external site (seen on the website, 500 instead of 404).
+  const missing = new URL("/_missing", request.url);
+  missing.protocol = "http:";
+  const response = isMalformedRecord(request.nextUrl.pathname)
+    ? NextResponse.rewrite(missing, { request: { headers } })
+    : NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", csp);
   return response;
 }

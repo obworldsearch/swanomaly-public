@@ -17,7 +17,7 @@ export interface LegalPage {
   body: () => ReactNode;
 }
 
-export const LEGAL_UPDATED = "10 December 2026";
+export const LEGAL_UPDATED = "24 December 2026";
 
 function Mail({ kind }: { kind: "security" | "privacy" | "general" }): ReactNode {
   const to = reach(kind);
@@ -48,14 +48,14 @@ const TERMS = (): ReactNode => (
       <li>Holding or mining SWNM gives you no right to profits, revenue, assets, shares, dividends or votes, no claim on the project, and no right to any discovery, result or dataset.</li>
       <li>Nothing in the Services is investment, financial, legal or tax advice, or an offer or solicitation to buy or sell any crypto-asset or financial instrument.</li>
       <li>We do not sell SWNM through the Services, do not operate an exchange, and do not hold your coins.</li>
-      <li>On the public testnet the coin is tSWNM. It has no value and is not traded anywhere.</li>
+      <li>The public testnet is closed. Its coin, tSWNM, had no value and was not traded anywhere.</li>
     </ul>
 
     <h2>2. Wallets: you keep your keys</h2>
     <ul>
       <li>Swanomaly wallets are non-custodial. Your recovery phrase and private keys are created and kept on your device. We never receive them and cannot recover them.</li>
       <li>If you lose your recovery phrase, nobody, including us, can restore access to your coins.</li>
-      <li>A transaction is final once it is included in a block. We cannot reverse, cancel or refund it.</li>
+      <li>We cannot reverse, cancel or refund a transaction. A recent block can still be replaced by another branch of the chain, so a payment becomes more certain with each block added after it.</li>
     </ul>
 
     <h2>3. Mining</h2>
@@ -106,7 +106,7 @@ const TERMS = (): ReactNode => (
     <h2>8. Availability and changes</h2>
     <p>
       The Services are provided “as is” and “as available”. We may change, suspend or stop any part of them, including table packages and supported platforms.
-      The testnet can be reset at any time. We may update these terms; for a material change we give notice on this website, and continued use after the notice
+      We may update these terms; for a material change we give notice on this website, and continued use after the notice
       means acceptance.
     </p>
 
@@ -183,19 +183,13 @@ const PRIVACY = (): ReactNode => {
               <td>Connection logs for a limited period; shares and blocks are public once a block includes them</td>
             </tr>
             <tr>
-              <td>Mining: the /24 range of the connecting IP address, per payout address</td>
-              <td>Count independent miners for the mainnet launch condition; used for nothing else</td>
-              <td>Legitimate interest</td>
-              <td>14 days</td>
-            </tr>
-            <tr>
-              <td>Phone and mining-computer pairing (mobile app): a relay key and encrypted messages we cannot read</td>
+              <td>Phone and mining-computer pairing (mobile app, not offered in the current version): a relay key and encrypted messages we cannot read</td>
               <td>Carry messages between your phone and your rig</td>
               <td>Performance of the terms</td>
               <td>Undelivered messages: 24 hours</td>
             </tr>
             <tr>
-              <td>Payment notifications (mobile app, only if you turn them on): a push token and up to 20 addresses you choose to watch</td>
+              <td>Payment notifications (mobile app, not offered in the current version; only if you turn them on): a push token and up to 20 addresses you choose to watch</td>
               <td>Tell you when a watched address is paid</td>
               <td>Your request when you turn it on</td>
               <td>30 days unless renewed; deleted when you turn it off</td>
@@ -227,7 +221,7 @@ const PRIVACY = (): ReactNode => {
       <h2>Who receives data, and where</h2>
       <ul>
         <li>Our servers are rented from a hosting provider (Contabo) and are located in the United Kingdom, the United States and Japan. The website is served from the United States. Hosting providers act as processors.</li>
-        <li>Google’s push service (Firebase Cloud Messaging) is used only if you turn on payment notifications on Android; the notification text contains no amount and no address.</li>
+        <li>Google’s push service (Firebase Cloud Messaging) would be used only if payment notifications were offered on Android and you turned them on; they are not offered in the current version. The notification text would contain no amount and no address.</li>
         <li>Authorities, where the law requires it.</li>
       </ul>
       <p>We never sell personal data and never share it for advertising. Where data leaves the European Economic Area, we rely on an adequacy decision or on standard contractual clauses; ask us for a copy of the safeguards.</p>
@@ -301,7 +295,7 @@ const RISK = (): ReactNode => (
     <h2>Value</h2>
     <ul>
       <li><strong>SWNM may lose its value in part or in full.</strong> We make no promise of price, liquidity, listing, or that a market will ever exist.</li>
-      <li>On the public testnet the coin, tSWNM, has no value and is not traded anywhere. The testnet can be reset at any time, and nothing promises that a mainnet will launch, or when.</li>
+      <li>The public testnet is closed. Its coin, tSWNM, had no value and was not traded anywhere. Nothing promises that a mainnet will launch, or when.</li>
       <li>SWNM gives no right to profits, revenue, assets, votes or results of the project. Nothing here is investment, financial, legal or tax advice.</li>
     </ul>
     <h2>Mining</h2>
@@ -313,14 +307,18 @@ const RISK = (): ReactNode => (
     <h2>Keys and transactions</h2>
     <ul>
       <li>Wallets are non-custodial. If you lose your recovery phrase, nobody can restore your coins. If someone else gets it, they can take them.</li>
-      <li>Transactions are final. We cannot reverse them. Check the address before you send.</li>
+      <li>We cannot reverse a transaction. Check the address before you send.</li>
       <li>Scammers pretend to be us. We never ask for your recovery phrase, your password, or a payment to “unlock” coins.</li>
     </ul>
     <h2>Technology</h2>
     <ul>
       <li>The network is new and has not had an external audit yet. Bugs, forks, outages and consensus failures can happen, and can cost money.</li>
       <li>Every full node replays each winning attempt and each paid share. A bug that makes two nodes disagree on a result can split the network, and replaying costs every node computing time. The replay rules are new and have not had an external review.</li>
-      <li>The consensus rules are fixed at genesis. A fix to a rule would mean a new network with a new genesis.</li>
+      <li>The consensus rules can change after the launch by announced protocol upgrades. An upgrade is meant to keep the history and the balances, but a new rule can contain a bug, and if some operators do not install it the network can split into two chains.</li>
+      <li>An ordinary upgrade is meant to be announced at least 30 days ahead. A critical security flaw may be fixed on much shorter notice, leaving little time to check the fix or to react.</li>
+      <li>Today the founder holds all the keys of the Table Council and of the Development Fund. This is control by one person. Bringing in independent holders is an intention, not a feature.</li>
+      <li>With two Council keys, table weights can be changed so that one table is drawn almost every time, and every table but one can be switched off for good without a software upgrade. The code does not let these keys remove the last table that can be drawn, nor add or upgrade a table.</li>
+      <li>The project commits not to change the monetary rules (supply cap, emission, split, burns, balances) by an upgrade. That is a commitment backed by the code, not a technical impossibility.</li>
       <li>Cryptography ages. Accounts can add post-quantum signatures, a recent feature that is not widely tried.</li>
     </ul>
     <h2>Simulations are not forecasts</h2>
@@ -437,17 +435,17 @@ const NOTICE = (): ReactNode => {
 
 const TESTNET_RULES = (): ReactNode => (
   <>
-    <p>These rules apply to everyone who takes part in the Swanomaly public testnet. They come with the <Link href="/legal/terms">terms of use</Link> and the <Link href="/legal/miner-licence">miner licence</Link>.</p>
+    <p>The Swanomaly public testnet closed at block 6,138. These rules still govern the testnet program: how testnet work is counted, how addresses are linked, and abuse review. They come with the <Link href="/legal/terms">terms of use</Link> and the <Link href="/legal/miner-licence">miner licence</Link>.</p>
 
-    <h2>1. What the testnet is</h2>
+    <h2>1. What the testnet was</h2>
     <p>
-      The testnet is a test network of Swanomaly (chain id 2, addresses starting with <code>tswnm1</code>). It exists to test the software, measure performance
-      and measure simulation tables.
+      The testnet was a test network of Swanomaly. It ran an earlier design, to test the software, measure performance and measure simulation tables. It is closed, and its
+      final ledger is frozen.
     </p>
 
     <h2>2. No promise of value</h2>
     <ul>
-      <li><strong>Testnet coins (tSWNM) have no value</strong>, cannot be sold or exchanged for SWNM, and may be reset at any time.</li>
+      <li><strong>Testnet coins (tSWNM) have no value</strong>, and cannot be sold or exchanged for SWNM.</li>
       <li>We do not promise that a mainnet will launch, when, or with what features, or that SWNM will have any value, liquidity or market. Taking part is not an investment.</li>
       <li>The testnet program that rewards testnet participants has its own published rules (the testnet page). They promise no value and no market, and nothing is paid if the mainnet does not launch.</li>
     </ul>
@@ -459,93 +457,73 @@ const TESTNET_RULES = (): ReactNode => (
       <li>Use only hardware you own or are allowed to use.</li>
     </ul>
 
-    <h2>4. How to take part</h2>
-    <p>
-      Run the official Swanomaly Miner or a node on the testnet. No registration is needed to mine. Shares and blocks count when the nodes accept them
-      under the testnet protocol rules, after replaying them, and the protocol’s verdict is final for testnet rewards.
-    </p>
-
-    <h2>5. Anti-abuse</h2>
+    <h2>4. Anti-abuse</h2>
     <p>We may disqualify a participant and cancel their testnet rewards if we reasonably find:</p>
     <ul>
       <li>forged, replayed or manipulated shares or blocks, or any attempt to tamper with the engines, the table packages or the replay;</li>
       <li>use of compromised machines, botnets, or cloud or employer resources without authorisation;</li>
       <li>attacks on the testnet, other participants or our infrastructure outside responsible disclosure;</li>
       <li>collusion to manipulate difficulty or rewards;</li>
-      <li>breach of the miner licence, including extraction of outcomes.</li>
+      <li>tampering with attempts, nonces or shares, or any other breach of the miner licence page.</li>
     </ul>
     <p>Exploiting a bug instead of reporting it can cost you your testnet rewards. Report it through <Link href="/security">Security</Link>.</p>
 
-    <h2>6. Results</h2>
+    <h2>5. Results</h2>
     <p>Winning attempts and replayed shares on the testnet are public. Participants receive no right in any discovery or other result and are never named on one (terms of use, section 4).</p>
 
-    <h2>7. Data</h2>
+    <h2>6. Data</h2>
     <p>What we process about testnet participants is described in the <Link href="/legal/privacy">privacy notice</Link>.</p>
 
-    <h2>8. Changes</h2>
-    <p>We may change or end the testnet or these rules, with notice on the <Link href="/testnet">testnet page</Link>.</p>
+    <h2>7. Changes</h2>
+    <p>We may change these rules, with notice on the <Link href="/testnet">testnet page</Link>.</p>
   </>
 );
 
 const MINER_LICENCE = (): ReactNode => (
   <>
     <p>
-      This page summarises the licence of the Swanomaly Miner, the desktop app, the mining engines (CPU and GPU) and the signed table packages they load (the
-      “Software”). The terms of use apply in addition; this licence prevails for the software.
+      This page summarises how the Swanomaly Miner, the desktop app, the mining engines (CPU and GPU), the table simulators and the signed table packages (the
+      “Software”) are licensed. The terms of use apply in addition; this page prevails for the Software.
     </p>
 
-    <h2>1. What you may do</h2>
+    <h2>1. Open source</h2>
     <p>
-      You may install and run the Software, in object-code form, on devices you own or control, for the sole purpose of mining on the Swanomaly networks under
-      the protocol rules. The licence is personal, worldwide, non-exclusive, non-transferable and revocable. The Software is licensed, not sold.
+      The source code of the Software is published in the project&apos;s source repository under the <strong>Apache License, Version 2.0</strong>. That licence, and not
+      this page, governs your rights to use, copy, modify and distribute the source code, and it comes with its own notice and warranty terms. It does not grant any right
+      to the Swanomaly name or logo, or to the project&apos;s signing keys.
     </p>
 
+    <h2>2. Official builds</h2>
     <p>
-      <strong>Pools.</strong> You may run a mining pool, or join one, with the unmodified Software and without asking us. A pool is an operator whose own address is the miner
-      address of the templates it hands out, so the protocol pays the pool, and the pool pays its members by its own accounting. Each pool member installs the Software from
-      our download page and accepts this licence; a pool operator does not distribute, modify or resell the Software.
+      The signed packages on the <Link href="/download">download page</Link> are the official builds of that source. Check their signature before you run them. You may
+      also build the Software yourself. A modified build is not an official build: do not distribute it as one, and do not sign it with a key that looks like the project&apos;s.
+    </p>
+    <p>
+      <strong>Pools.</strong> You may run a mining pool, or join one, and you do not need to ask us. A pool is an operator whose own address is the miner address of the
+      templates it hands out, so the protocol pays the pool, and the pool pays its members by its own accounting.
     </p>
 
-    <h2>2. What you may not do</h2>
-    <p>Except where the law gives you the right, you must not:</p>
+    <h2>3. What the network expects of you</h2>
     <ul>
-      <li>copy the Software beyond what is needed to install and run it, plus one back-up copy;</li>
-      <li>modify, decompile or reverse engineer the Software, the engines or the table packages, or try to derive their models, equations or parameters;</li>
-      <li>remove or weaken signature checks or package verification;</li>
-      <li>tamper with the attempts, nonces or shares the Software sends to the network;</li>
-      <li>use the packages or engines for anything other than mining, including research, publication benchmarks, building a competing network or training models;</li>
-      <li>distribute, rent, sell or sublicense the Software, or use it to run a fork or copy of the network.</li>
+      <li>Do not tamper with the attempts, nonces or shares you send to the network, and do not weaken the checks that verify them.</li>
+      <li>Use the official signed table packages on the official network: a network that uses other packages is another network.</li>
     </ul>
 
-    <h2>3. Results</h2>
+    <h2>4. Results</h2>
     <p>
       Winning attempts and the shares that nodes replay are public, as the protocol requires. As the terms of use set out, you receive the SWNM rewards the
       protocol pays you and nothing else: no right in any discovery or other result.
     </p>
 
-    <h2>4. Rights you keep</h2>
-    <p>
-      Nothing in this licence takes away what the law gives a lawful user of software, including the right to a back-up copy, to observe, study and test how
-      the Software works, and to decompile it where that is indispensable for interoperability and the information is not otherwise available. Before you
-      decompile, ask us: the interface information you need is documented. Error correction is reserved to the project: report errors to us and we will fix them in an update.
-    </p>
-
-    <h2>5. Open-source components</h2>
-    <p>
-      The Software includes open-source components under their own licences, and nothing here restricts your rights under them. See{" "}
-      <Link href="/legal/third-party">third-party software</Link>.
-    </p>
-
-    <h2>6. Updates, confidentiality, warranty</h2>
+    <h2>5. Updates and warranty</h2>
     <ul>
-      <li>The Software may download signed updates and table packages and verify them. Updates may be required to keep mining. Do not use unofficial or tampered packages.</li>
-      <li>The Software and the packages embody the project’s trade secrets. Keep confidential anything you learn about them beyond what is publicly documented.</li>
+      <li>The Software may download signed updates and table packages and verify them. Updates may be required to keep mining. Do not use tampered packages.</li>
       <li>To the extent the law allows, the Software is provided “as is”, without warranty of any level of rewards or uninterrupted operation. Mining uses your hardware intensively.</li>
       <li>The project is not liable for damage to hardware run outside its manufacturer’s limits, electricity costs, lost rewards or indirect loss, except where the law does not allow it.</li>
     </ul>
 
-    <h2>7. Ending</h2>
-    <p>The licence ends automatically if you breach it. Then stop using the Software and delete it. Rewards already credited on-chain are yours.</p>
+    <h2>6. Ending</h2>
+    <p>Rewards already credited on-chain are yours. If you breach the rules of the network or of this page, the project may stop supporting your builds and may exclude you from the testnet program.</p>
   </>
 );
 
@@ -578,8 +556,8 @@ export const LEGAL_PAGES: readonly LegalPage[] = [
   { slug: "risk", title: "Risk disclosure", summary: "The risks of mining and holding SWNM, in plain words.", updated: LEGAL_UPDATED, body: RISK },
   { slug: "safety", title: "Safety policy", summary: "What Swanomaly never builds, what is allowed, and how it is reviewed.", updated: LEGAL_UPDATED, body: SAFETY },
   { slug: "notice", title: "Legal notice", summary: "Who publishes the site, where it is hosted, and its regulatory status.", updated: LEGAL_UPDATED, body: NOTICE },
-  { slug: "testnet", title: "Testnet rules", summary: "Who may take part in the public testnet, what we ask and what we promise.", updated: LEGAL_UPDATED, body: TESTNET_RULES },
-  { slug: "miner-licence", title: "Miner licence", summary: "What you may and may not do with the Swanomaly Miner and its table packages.", updated: LEGAL_UPDATED, body: MINER_LICENCE },
+  { slug: "testnet", title: "Testnet rules", summary: "The rules that still govern the testnet program: who may take part, what we ask and what we promise.", updated: LEGAL_UPDATED, body: TESTNET_RULES },
+  { slug: "miner-licence", title: "Miner licence", summary: "How the Swanomaly Miner and its table packages are licensed: Apache-2.0 source, official signed builds.", updated: LEGAL_UPDATED, body: MINER_LICENCE },
   { slug: "third-party", title: "Third-party software", summary: "The open-source components we build on, and our licence policy.", updated: LEGAL_UPDATED, body: THIRD_PARTY },
 ];
 

@@ -25,7 +25,7 @@ use swanomaly_state::genesis::Genesis;
 use swanomaly_state::replay::AttemptReplay;
 use swanomaly_state::train::ModelTrainer;
 use swanomaly_state::transition::{self, Assembled, ChainView, TemplateRequest};
-use swanomaly_state::{BlockError, ChangeSet, Overlay, StateError, StateKey, Store};
+use swanomaly_state::{BlockError, ChangeSet, Overlay, StateError, StateKey, Store, TxError};
 
 use crate::db::{ChainDb, ChainStore, DbError};
 
@@ -41,6 +41,15 @@ const MAX_SIDE_BLOCKS: usize = 4096;
 const MAX_SIDE_BYTES: usize = 256 * 1024 * 1024;
 /// Fork-point states kept in memory (each is the undo of the blocks above the fork point, read once per tip).
 const MAX_FORK_STATES: usize = 8;
+/// Scratch states of side-branch blocks kept in memory (each is a whole copy of the state; see `scratch_state`).
+const MAX_SCRATCH_STATES: usize = 4;
+/// Side blocks executed on a scratch copy to reach the state of a side parent; a longer side branch is not checked early.
+const MAX_SCRATCH_FORWARD: usize = 8;
+/// Blocks of undo records read from the tip to reach the state of a best-chain parent on a scratch copy; a deeper fork point is not checked
+/// early. Twice the reorganisation guard, as for the balance history.
+const MAX_SCRATCH_REVERT: u64 = 2 * DEEP_REORG_GUARD;
+/// Hashes of blocks the scratch check refused, so that sending one again costs no second execution. Oldest out first.
+const MAX_REFUSED: usize = 1024;
 
 /// Chain failures.
 #[derive(Debug, thiserror::Error)]
@@ -158,6 +167,16 @@ pub struct Chain<S: ChainStore = ChainDb> {
     /// State of a fork point on the best chain, as the writes that turn the tip state into it, by fork-point hash; valid for `fork_states_tip`.
     fork_states: BTreeMap<Hash, BTreeMap<StateKey, Option<Vec<u8>>>>,
     fork_states_tip: Hash,
+    /// State after a block of a side branch (or of a best-chain block deeper than the guard), as a whole scratch copy, by block hash: it
+    /// depends only on the blocks up to that block, so a change of the tip does not invalidate it. At most `MAX_SCRATCH_STATES`, oldest out first.
+    scratch: BTreeMap<Hash, std::sync::Arc<Store>>,
+    scratch_order: VecDeque<Hash>,
+    /// Side blocks the scratch check refused (see `MAX_REFUSED`), and the order they came in.
+    refused: BTreeSet<Hash>,
+    refused_order: VecDeque<Hash>,
+    /// Tests only: switches the scratch check of side blocks off, to exercise what happens when it skips a block (a pruned node, a long branch).
+    #[cfg(test)]
+    scratch_check: bool,
     /// A heavier branch refused by the 720-block guard, waiting for the operator (§6.9).
     pending_reorg: Option<(Hash, u64)>,
     /// Deepest reorganisation accepted without the operator (policy, A.3; 720 by default).
@@ -176,6 +195,18 @@ pub struct Chain<S: ChainStore = ChainDb> {
     asert_half_life: i64,
     /// First height at which the unlocked vesting founder coins move to `DEV_FUND` (ADR 0158).
     founder_release_from: u64,
+}
+
+/// Whether a refusal of the scratch execution of a side block is a verdict the connection would reach too: a function of the block and the state of
+/// its parent alone. The time rules (a clock), a missing engine for a share, the trainer, the storage and the encoding are not: they are left to
+/// the connection.
+fn scratch_verdict_is_final(e: &BlockError) -> bool {
+    match e {
+        BlockError::Transaction { error, .. } => !matches!(error, TxError::State(_)),
+        BlockError::Header(_) | BlockError::StateRoot => true,
+        BlockError::Shares(why) => *why != "share replay",
+        _ => false,
+    }
 }
 
 /// The ASERT half-life (seconds) and the first height of the stall relief of the network with this chain id (ADR 0151, ADR 0153): 1,200 s and
@@ -310,6 +341,12 @@ impl<S: ChainStore> Chain<S> {
             side_limits: (MAX_SIDE_BLOCKS, MAX_SIDE_BYTES),
             fork_states: BTreeMap::new(),
             fork_states_tip: tip,
+            scratch: BTreeMap::new(),
+            scratch_order: VecDeque::new(),
+            refused: BTreeSet::new(),
+            refused_order: VecDeque::new(),
+            #[cfg(test)]
+            scratch_check: true,
             pending_reorg: None,
             reorg_guard: DEEP_REORG_GUARD,
             balance_window: BALANCE_WINDOW,
@@ -354,6 +391,22 @@ impl<S: ChainStore> Chain<S> {
     /// Sets the limits of the blocks kept off the best chain, count and bytes (tests and tools only).
     pub fn set_side_limits(&mut self, count: usize, bytes: usize) {
         self.side_limits = (count, bytes);
+    }
+
+    /// Switches the scratch check of side blocks on or off (tests only: with it off the chain behaves as before it existed).
+    #[cfg(test)]
+    pub fn set_scratch_check(&mut self, on: bool) {
+        self.scratch_check = on;
+        if !on {
+            self.refused.clear();
+            self.refused_order.clear();
+        }
+    }
+
+    /// Scratch states of side blocks kept in memory (tests and tools only).
+    #[must_use]
+    pub fn scratch_states(&self) -> usize {
+        self.scratch.len()
     }
 
     /// Chain id.
@@ -437,26 +490,37 @@ impl<S: ChainStore> Chain<S> {
         address: &swanomaly_primitives::Address,
         height: u64,
     ) -> Result<Option<u64>, ChainError> {
+        let key = swanomaly_state::StateKey::account(address);
+        let Some(value) = self.value_after(&key, height)? else { return Ok(None) };
+        Ok(Some(match value {
+            Some(bytes) => {
+                borsh::from_slice::<swanomaly_primitives::state::Account>(&bytes)
+                    .map_err(|_| DbError::Corrupt("undo account"))?
+                    .balance
+            }
+            None => 0,
+        }))
+    }
+
+    /// The bytes of state entry `key` after the best-chain block at `height` (`Some(None)`: the entry did not exist), read from the
+    /// undo record of the first later block that wrote it, or from the tip state. `None` above the tip, further back than the node
+    /// reads, or once an undo record needed was pruned (§6.18).
+    pub fn value_after(
+        &self,
+        key: &swanomaly_state::StateKey,
+        height: u64,
+    ) -> Result<Option<Option<Vec<u8>>>, ChainError> {
         if height > self.height() || self.height() - height > self.balance_window {
             return Ok(None);
         }
-        let key = swanomaly_state::StateKey::account(address);
         for h in height + 1..=self.height() {
             let Some(hash) = self.hash_at(h) else { return Ok(None) };
             let Some(undo) = self.db.undo(&hash)? else { return Ok(None) };
-            if let Some((_, previous)) = undo.previous.iter().find(|(k, _)| *k == key) {
-                return Ok(Some(match previous {
-                    Some(bytes) => {
-                        borsh::from_slice::<swanomaly_primitives::state::Account>(bytes)
-                            .map_err(|_| DbError::Corrupt("undo account"))?
-                            .balance
-                    }
-                    None => 0,
-                }));
+            if let Some((_, previous)) = undo.previous.iter().find(|(k, _)| k == key) {
+                return Ok(Some(previous.clone()));
             }
         }
-        let account = swanomaly_state::Overlay::new(&self.store).account(address).map_err(ChainError::from)?;
-        Ok(Some(account.balance))
+        Ok(Some(self.store.get_raw(key).map(<[u8]>::to_vec)))
     }
 
     /// A stored block.
@@ -699,8 +763,20 @@ impl<S: ChainStore> Chain<S> {
         }
     }
 
-    /// Submits a block. `now` is the node clock (Unix seconds), used only by the future-time rule.
+    /// Whether the genesis time has arrived for a node whose clock reads `now`. Until then nothing is taken for the chain: without this the
+    /// future-time rule alone would let block 1 in up to `MAX_FUTURE_DRIFT` seconds early. Only the first block is held back:
+    /// once a chain exists, a wrong clock is left to the future-time rule.
+    pub fn has_started(&self, now: u64) -> bool {
+        self.height() > 0 || self.metas.get(&self.genesis_hash).is_none_or(|g| now >= g.header.timestamp)
+    }
+
+    /// Submits a block. `now` is the node clock (Unix seconds), used only by the start rule and the future-time rule.
     pub fn submit(&mut self, block: Block, now: u64) -> Result<Accepted, ChainError> {
+        // A node's own rule, not a consensus rule: a block refused here is not marked invalid and may be submitted again. The same error
+        // as a block ahead of the clock, so that it is treated the same way everywhere (retried later, never held against the chain).
+        if !self.has_started(now) {
+            return Err(BlockError::Timestamp(swanomaly_consensus::error::ConsensusError::TimestampTooFarAhead).into());
+        }
         self.expire_orphans(now);
         let first = self.submit_one(block, now)?;
         // Connect orphans that were waiting for this block.
@@ -739,6 +815,9 @@ impl<S: ChainStore> Chain<S> {
             if self.orphans.iter().any(|o| o.hash == hash) {
                 return Ok(Accepted::Orphan { parent: header.prev_hash });
             }
+            if self.refused.contains(&header.prev_hash) {
+                return Err(ChainError::InvalidAncestor);
+            }
             // The proof first: a block is kept, and reported valid to the network, only when it carries the work it claims (review F3).
             transition::check_block_cheap(self.network_id, &block)?;
             transition::check_winning_attempt(&block, self.replay.as_ref())?;
@@ -774,8 +853,17 @@ impl<S: ChainStore> Chain<S> {
         // dictates (when the state of the parent can be read without executing anything), then the replay of its winning attempt. A
         // block that claims more work than it did is refused here, before the node disconnects anything (review F1).
         transition::check_block_cheap(self.network_id, &block)?;
+        // A block the scratch check refused is not executed again when it is sent again: its header commits to the body (checked just above),
+        // and the verdict is a function of the block and of the state after its parent, so it cannot change.
+        if self.refused.contains(&hash) {
+            return Err(ChainError::InvalidAncestor);
+        }
         self.check_fork_fields(&block.header)?;
         transition::check_winning_attempt(&block, self.replay.as_ref())?;
+        if let Err(e) = self.check_side_execution(&block) {
+            self.remember_refused(hash);
+            return Err(e);
+        }
         self.db.put_block(&hash, &block)?;
         self.metas.insert(hash, Meta { header: block.header.clone(), total_work, invalid: false });
         self.keep_side(hash, &block);
@@ -818,6 +906,161 @@ impl<S: ChainStore> Chain<S> {
             return Err(BlockError::Header(name).into());
         }
         Ok(())
+    }
+
+    /// Keeps the hash of a refused side block, the oldest going out first beyond `MAX_REFUSED`.
+    fn remember_refused(&mut self, hash: Hash) {
+        if self.refused.insert(hash) {
+            self.refused_order.push_back(hash);
+        }
+        while self.refused_order.len() > MAX_REFUSED {
+            if let Some(old) = self.refused_order.pop_front() {
+                self.refused.remove(&old);
+            }
+        }
+    }
+
+    /// Checks a block of a side branch that [`Chain::check_fork_fields`] cannot read the parent state for: its parent is itself a side block, or a
+    /// best-chain block deeper than the reorganisation guard. The state of the parent is rebuilt on a scratch copy (never the chain's own state),
+    /// the fields the parent dictates are compared, and the whole block is executed on it, state root included. Run after the proof of work, since
+    /// it costs a copy of the state and an execution.
+    ///
+    /// It refuses a block only for a reason that is a pure function of the block and the state of its parent, the same function the connection
+    /// path runs, and only where the whole result is known: a wrong field, a transaction that does not execute, a payout list that is not valid,
+    /// a state root that does not match. Everything else is skipped and left to the connection, as before: a missing undo record (pruned node),
+    /// a side branch longer than `MAX_SCRATCH_FORWARD`, a deep fork point beyond `MAX_SCRATCH_REVERT`, a scratch state whose root is not the
+    /// header's, a missing engine or trainer, a storage failure. The node clock is not applied (the future-time rule stays with the connection).
+    fn check_side_execution(&mut self, block: &Block) -> Result<(), ChainError> {
+        #[cfg(test)]
+        if !self.scratch_check {
+            return Ok(());
+        }
+        let header = &block.header;
+        let parent = header.prev_hash;
+        let Some(parent_height) = self.metas.get(&parent).map(|m| m.header.height) else { return Ok(()) };
+        if self.on_best(&parent, parent_height) && self.height().saturating_sub(parent_height) <= self.reorg_guard {
+            // `check_fork_fields` reads this parent (or skipped it because an undo record is gone: the same here).
+            return Ok(());
+        }
+        let Some(parent_state) = self.scratch_state(&parent) else { return Ok(()) };
+        let Some(Ok(expected)) = self.with_view(&parent, |v| {
+            transition::expected_fields_over(&Overlay::new(&parent_state), v, header.timestamp)
+        }) else {
+            return Ok(());
+        };
+        let fields = [
+            (header.table_id == expected.table_id, "table_id"),
+            (header.table_version == expected.table_version, "table_version"),
+            (header.difficulty_bits == expected.difficulty_bits, "difficulty_bits"),
+            (header.rarity_bits == expected.rarity_bits, "rarity_bits"),
+        ];
+        if let Some((_, name)) = fields.iter().find(|(ok, _)| !ok) {
+            return Err(BlockError::Header(name).into());
+        }
+        let outcome = self.with_view(&parent, |v| {
+            transition::validate_block(&parent_state, v, block, u64::MAX, self.replay.as_ref(), self.trainer.as_ref())
+        });
+        match outcome {
+            Some(Ok(executed)) => {
+                // The state after this block, for its children.
+                let mut child = (*parent_state).clone();
+                if child.commit(executed.changes).is_ok()
+                    && child.root() == header.state_root
+                    && let Ok(hash) = header.hash()
+                {
+                    // Only the tree nodes of this version: a long branch must not pile up every version in memory.
+                    if let Some(v) = child.version() {
+                        child.prune(v);
+                    }
+                    self.keep_scratch(hash, std::sync::Arc::new(child));
+                }
+                Ok(())
+            }
+            Some(Err(e)) if scratch_verdict_is_final(&e) => Err(ChainError::Invalid(e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The state after `target` (a side block, or a best-chain block deeper than the guard) as a scratch copy, or `None` when it cannot be
+    /// built within the bounds or checked against the headers. Built from the nearest kept scratch state or best-chain block below it, then the
+    /// side blocks above it are executed in order; every state is compared with the state root of its header before it is used.
+    fn scratch_state(&mut self, target: &Hash) -> Option<std::sync::Arc<Store>> {
+        if let Some(s) = self.scratch.get(target) {
+            return Some(std::sync::Arc::clone(s));
+        }
+        let mut path = Vec::new();
+        let mut cur = *target;
+        let mut state = loop {
+            if let Some(s) = self.scratch.get(&cur) {
+                break (**s).clone();
+            }
+            let m = self.metas.get(&cur)?;
+            if m.invalid {
+                return None;
+            }
+            if self.on_best(&cur, m.header.height) {
+                break self.best_chain_state(&cur, m.header.height)?;
+            }
+            if path.len() >= MAX_SCRATCH_FORWARD {
+                return None;
+            }
+            path.push(cur);
+            cur = m.header.prev_hash;
+        };
+        for hash in path.iter().rev() {
+            let block = self.db.block(hash).ok()??;
+            let executed = self
+                .with_view(&block.header.prev_hash, |v| {
+                    transition::validate_block(&state, v, &block, u64::MAX, self.replay.as_ref(), self.trainer.as_ref())
+                })?
+                .ok()?;
+            state.commit(executed.changes).ok()?;
+            if state.root() != block.header.state_root {
+                return None;
+            }
+            if let Some(v) = state.version() {
+                state.prune(v);
+            }
+        }
+        let state = std::sync::Arc::new(state);
+        self.keep_scratch(*target, std::sync::Arc::clone(&state));
+        Some(state)
+    }
+
+    /// The state after the best-chain block `hash` at `height`, as a scratch copy: the tip state with the undo records of the blocks above it
+    /// applied to a copy of its values, then a tree built from them (the node's own state is not touched). `None` when an undo record is gone,
+    /// the block is more than `MAX_SCRATCH_REVERT` blocks below the tip, or the root does not come out as the header's.
+    fn best_chain_state(&self, hash: &Hash, height: u64) -> Option<Store> {
+        let tip_height = self.height();
+        if tip_height.checked_sub(height)? > MAX_SCRATCH_REVERT {
+            return None;
+        }
+        let mut values: BTreeMap<StateKey, Vec<u8>> =
+            self.store.entries().map(|(k, v)| (k.clone(), v.clone())).collect();
+        // Newest block first, so that the oldest previous value of a key is the one left.
+        for h in (height + 1..=tip_height).rev() {
+            let undo = self.db.undo(&self.hash_at(h)?).ok()??;
+            for (key, old) in undo.previous {
+                match old {
+                    Some(bytes) => values.insert(key, bytes),
+                    None => values.remove(&key),
+                };
+            }
+        }
+        let store = Store::from_values(values).ok()?;
+        (store.root() == self.metas.get(hash)?.header.state_root).then_some(store)
+    }
+
+    /// Keeps a scratch state, the oldest going out first beyond `MAX_SCRATCH_STATES`.
+    fn keep_scratch(&mut self, hash: Hash, state: std::sync::Arc<Store>) {
+        if self.scratch.insert(hash, state).is_none() {
+            self.scratch_order.push_back(hash);
+        }
+        while self.scratch_order.len() > MAX_SCRATCH_STATES {
+            if let Some(old) = self.scratch_order.pop_front() {
+                self.scratch.remove(&old);
+            }
+        }
     }
 
     /// Makes sure the state of the best-chain block `fork` is in `fork_states`; false when an undo record needed is gone (pruned mode).
@@ -922,6 +1165,9 @@ impl<S: ChainStore> Chain<S> {
             if let Some(info) = self.side.remove(&h) {
                 self.side_bytes = self.side_bytes.saturating_sub(info.bytes);
                 self.metas.remove(&h);
+                if self.scratch.remove(&h).is_some() {
+                    self.scratch_order.retain(|x| *x != h);
+                }
                 if let Err(e) = self.db.delete_block(&h) {
                     tracing::warn!(error = %e, "side block not removed from the database");
                 }

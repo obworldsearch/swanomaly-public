@@ -58,7 +58,7 @@ export function TableGallery({ ai }: { ai: Ai | null }) {
         <p className="tg-code">Equal weight</p>
         <h3 className="tg-name">One block in {LAUNCH_TABLES.length}, for each</h3>
         <p className="tg-sim">
-          No table is favoured: each is drawn {share} % of the time, and every miner works on the same table for a block. Sponsored weight is closed at launch.
+          Every table starts at the same weight: each is drawn {share} % of the time, and every miner works on the same table for a block. A sponsor can add at most 5 % of the draw to one table, and 40 % in total.
         </p>
       </li>
     </ul>

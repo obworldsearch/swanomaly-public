@@ -1,5 +1,5 @@
-// "AI trained by your mining": the small model of each table, trained one step by every block won on it and scored every 720 blocks on
-// simulation runs it never trained on, against a constant guess. The screen says what is measured and nothing more: a model that has no
+// "The AI the chain trains": the small model of each table, trained one step by every block won on it and scored every 720 blocks on
+// held-out records it never trained on, against a constant guess. The screen says what is measured and nothing more: a model that has no
 // closed window yet says "waiting for the first window", and a number is never shown for something the API did not give.
 import { useState } from "react";
 
@@ -9,10 +9,10 @@ import { BrierBars, ModelLattice, SkillGauge, SkillTrend, StepsFigure, WindowBar
 import { type AiData, type AiModel, type Contribution, contributionByTable, contributionText, formatScore, gaugePosition, modelOf, scoreValue, phaseOf, phaseSentence, scoredCount, skillSeries, skillVerdict, windowProgress } from "./ai-view.ts";
 import { Glyph } from "./glyphs.tsx";
 import { usePulse } from "./hooks.ts";
-import { TASK_LABEL, launchTable } from "./launch-tables.ts";
+import { MINED_COUNT, TASK_LABEL, countWord, launchTable, trainingTask } from "./launch-tables.ts";
 import { useLive } from "./live.tsx";
 import { type Screen } from "./status.ts";
-import { type TableEntry, tableSet } from "./table-set.ts";
+import { type TableEntry, modelSet, tableSet } from "./table-set.ts";
 import { familyColor } from "./table-view.ts";
 import { Card, Loading, Page } from "./ui.tsx";
 
@@ -59,7 +59,7 @@ function ModelCard({ entry, model, data, mined, contribution, loadedRewards, sel
         </span>
         <SkillLine model={model} />
         <MiniGauge skill={model?.last_frozen?.skill ?? null} />
-        <span className="dk-mc__yours">{!loadedRewards ? "\u00a0" : contribution && contribution.blocks > 0 ? `${contribution.blocks.toLocaleString("en-US")}${contribution.atLeast ? "+" : ""} from you` : "none from you yet"}</span>
+        <span className="dk-mc__yours">{entry.trainingOnly ? "training only, never mined" : !loadedRewards ? "\u00a0" : contribution && contribution.blocks > 0 ? `${contribution.blocks.toLocaleString("en-US")}${contribution.atLeast ? "+" : ""} from you` : "none from you yet"}</span>
         <span className="swn-sr">{data && phaseOf(data, model) === "waiting-first-window" ? ", waiting for the first window" : ""}</span>
       </button>
     </li>
@@ -74,7 +74,7 @@ function ModelHero({ net, entry, model, data, mined, contribution, loadedRewards
   const frozen = model?.last_frozen ?? null;
   const series = skillSeries(data, entry.id);
   // The real-data task of a launch table belongs to the mainnet: the testnet has its own tables, even where an id is shared.
-  const launch = net === "mainnet" ? launchTable(entry.id) : null;
+  const launch = net !== "mainnet" ? null : entry.trainingOnly ? trainingTask(entry.id) : launchTable(entry.id);
   return (
     <section className="dk-model" aria-labelledby="dk-model-title" style={famStyle(entry)} data-testid="ai-model">
       <div className="dk-model__head">
@@ -88,7 +88,7 @@ function ModelHero({ net, entry, model, data, mined, contribution, loadedRewards
             {model ? ` · task set ${model.task_version}` : ""}
           </p>
         </div>
-        {mined ? <Badge tone="live" dot>You are mining this table</Badge> : <Badge>Another table</Badge>}
+        {entry.trainingOnly ? <Badge>Training only</Badge> : mined ? <Badge tone="live" dot>You are mining this table</Badge> : <Badge>Another table</Badge>}
       </div>
       <div className="dk-model__grid">
         <div className="dk-model__train">
@@ -97,10 +97,12 @@ function ModelHero({ net, entry, model, data, mined, contribution, loadedRewards
             <ModelLattice pulse={pulse} group={entry.group} />
           </div>
           {model ? <StepsFigure steps={model.version} /> : <p className="dk-steps-fig"><span className="dk-steps-fig__unit">No model reported for this table yet.</span></p>}
-          <p className="dk-model__lead">One step for every block won on this table. Every node recomputes each step, so the model is the same everywhere.</p>
-          <p className="dk-model__yours" data-testid="ai-yours">
-            <Glyph name="ai" size={16} /> <span>{contributionText(contribution, loadedRewards)}</span>
-          </p>
+          <p className="dk-model__lead">{entry.trainingOnly ? "One step for every block of the chain. No block is mined on this task." : "One step for every block won on this table."} Every node recomputes each step, so the model is the same everywhere.</p>
+          {entry.trainingOnly ? null : (
+            <p className="dk-model__yours" data-testid="ai-yours">
+              <Glyph name="ai" size={16} /> <span>{contributionText(contribution, loadedRewards)}</span>
+            </p>
+          )}
           {model ? (
             <dl className="dk-model__facts">
               <div>
@@ -111,13 +113,13 @@ function ModelHero({ net, entry, model, data, mined, contribution, loadedRewards
               </div>
               <div>
                 <dt>Per block</dt>
-                <dd>{model.k.toLocaleString("en-US")} training runs, {model.h.toLocaleString("en-US")} held-out</dd>
+                <dd>{model.k.toLocaleString("en-US")} training records, {model.h.toLocaleString("en-US")} held-out</dd>
               </div>
             </dl>
           ) : null}
         </div>
         <div className="dk-model__score">
-          <h3 className="dk-model__h">Score on runs it never trained on</h3>
+          <h3 className="dk-model__h">Score on records it never trained on</h3>
           <SkillGauge skill={frozen?.skill ?? null} />
           <p className="dk-model__say">
             <strong>{say.title}.</strong> {say.body}
@@ -154,10 +156,10 @@ function ModelHero({ net, entry, model, data, mined, contribution, loadedRewards
   );
 }
 
-function Explainer() {
+function Explainer({ only }: { only: readonly TableEntry[] }) {
   const items = [
-    { icon: "cube" as const, title: "One block, one training step", body: "When a block is won on a table, the small model of that table learns from runs of that table's simulation. Nodes recompute the step, so nobody has to be trusted." },
-    { icon: "shield-check" as const, title: "Scored on runs it never saw", body: "Every 720 blocks the model is tested on simulation runs it did not train on, and compared with a constant guess. Above 0 beats the guess; 0 is level with it; 1 is perfect." },
+    { icon: "cube" as const, title: "One block, one training step", body: `When a block is won on a table, the small model of that table takes one step on records of a real public data file. Full nodes compute the step, not your miner, so more miners do not train it faster.${only.length ? ` A training-only task (${only.map((t) => t.code).join(", ")}) is never mined: its model takes a step with every block.` : ""}` },
+    { icon: "shield-check" as const, title: "Scored on records it never trained on", body: "Every 720 blocks the model is tested on records kept out of training, and compared with a constant guess. Above 0 beats the guess; 0 is level with it; 1 is perfect." },
     { icon: "info" as const, title: "A measurement, nothing more", body: "The score changes nothing that is accepted or paid. It says how much the model has learned from its table, not what the world will do." },
   ];
   return (
@@ -179,24 +181,27 @@ export function AIScreen() {
   const L = useLive();
   const net = L.state.config.network;
   const data = L.ai;
-  const tables = tableSet(net, data);
+  const tables = modelSet(net, data);
+  const only = tables.filter((t) => t.trainingOnly);
+  const title = only.length ? "AI models of the chain" : "AI models of the mined tables";
   const minedId = L.miner.running && L.miner.table ? L.miner.table[0] : null;
   const [picked, setPicked] = useState<number | null>(null);
   const selectedId = picked ?? minedId ?? tables[0]?.id ?? null;
   const entry = tables.find((t) => t.id === selectedId) ?? tables[0];
   const contributions = contributionByTable(L.earnings?.rewards.blocks ?? null);
   const loadedRewards = L.earnings !== null;
-  const sub = "Every block you win trains the small AI model of its table, and every node recomputes it. This is the model of the table you mine, and how well it predicts runs it never saw.";
+  const sub = "Every block advances the small AI model of its table by one step, computed by every full node, not by your miner. This is the model of the table you mine, and how well it predicts records it never trained on.";
+  // The loading and error views come before the API has said whether a training-only task exists: they keep the title of the mined tables.
   if (!data && !L.aiError) {
     return (
-      <Page title="AI trained by your mining" subtitle={sub}>
+      <Page title="AI models of the mined tables" subtitle={sub}>
         <Loading label="Reading the models" height={320} />
       </Page>
     );
   }
   if (!data) {
     return (
-      <Page title="AI trained by your mining" subtitle={sub}>
+      <Page title="AI models of the mined tables" subtitle={sub}>
         <ErrorState
           headingLevel={2}
           title="The models are not available right now"
@@ -207,14 +212,14 @@ export function AIScreen() {
             </Button>
           }
         >
-          The public API of this network did not give the AI models. Mining is not affected: every block still trains its model. Check the connection in Network and pool, then try again.
+          The public API of this network did not give the AI models. Mining is not affected: every block still advances its model. Check the connection in Network and pool, then try again.
         </ErrorState>
       </Page>
     );
   }
   if (!entry) {
     return (
-      <Page title="AI trained by your mining" subtitle={sub}>
+      <Page title="AI models of the mined tables" subtitle={sub}>
         <EmptyState title="No model reported yet" icon="info">
           This network has not reported any model yet. They appear here as soon as the public API lists them.
         </EmptyState>
@@ -223,12 +228,12 @@ export function AIScreen() {
   }
   const scored = scoredCount(data, tables.map((t) => t.id));
   return (
-    <Page title="AI trained by your mining" subtitle={sub}>
+    <Page title={title} subtitle={only.length ? "Every block advances the model of its table and of each training-only task by one step, computed by every full node, not by your miner. Each model shows how well it predicts records it never trained on." : sub}>
       <ModelHero net={net} entry={entry} model={modelOf(data, entry.id)} data={data} mined={minedId === entry.id} contribution={contributions?.get(entry.id)} loadedRewards={loadedRewards} />
       <section aria-labelledby="dk-models-title" className="dk-models">
         <div className="dk-section-head">
           <h2 className="dk-section-title" id="dk-models-title">
-            {net === "mainnet" ? "The seven launch tables" : `The ${tables.length} models of this ${net}`}
+            {net !== "mainnet" ? `The ${tables.length} models of this ${net}` : only.length ? `The ${countWord(tables.length)} models of the mainnet` : `The ${MINED_COUNT} launch tables`}
           </h2>
           <span className="dk-muted" data-testid="ai-scored">
             {scored === 0 ? "No window has closed yet" : `${scored} of ${tables.length} scored`}
@@ -238,16 +243,19 @@ export function AIScreen() {
           {tables.map((t) => (
             <ModelCard key={t.id} entry={t} model={modelOf(data, t.id)} data={data} mined={minedId === t.id} contribution={contributions?.get(t.id)} loadedRewards={loadedRewards} selected={t.id === entry.id} onPick={() => setPicked(t.id)} />
           ))}
-          {net === "mainnet" && tables.length === 7 ? (
+          {net === "mainnet" ? (
             <li className="dk-mcs__legend">
               <Icon name="layers" size={20} />
               <p className="dk-mcs__legend-title">Equal weight</p>
-              <p>Each of the seven tables is drawn one block in seven, so on average each model gets the same number of training steps.</p>
+              <p>
+                Each of the {MINED_COUNT} mined tables is drawn one block in {MINED_COUNT}, so on average each of their models gets the same number of training steps.
+                {only.map((t) => ` ${t.code} is training only: it is never drawn and its model takes a step with every block.`).join("")}
+              </p>
             </li>
           ) : null}
         </ul>
       </section>
-      <Explainer />
+      <Explainer only={only} />
       <Card as="div" className="dk-ai-foot">
         <p className="dk-muted">
           The figures come from the public API of the network this app is connected to ({net}). A skill is shown only when a window has closed; until then the model says it is waiting.
@@ -275,9 +283,9 @@ export function AiTeaser({ go }: { go: (s: Screen) => void }) {
       <div className="dk-card__head">
         <div className="dk-card__titles">
           <h2 className="dk-card__title" id="dk-ai-title">
-            AI trained by your mining
+            AI model of this table
           </h2>
-          <p className="dk-card__desc">Each block you win trains the small model of its table.</p>
+          <p className="dk-card__desc">Each block won on the table, by you or by others, trains its small model by one step. Full nodes compute it.</p>
         </div>
       </div>
       {!data ? (

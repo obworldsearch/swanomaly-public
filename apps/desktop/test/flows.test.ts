@@ -1,10 +1,11 @@
 // The send flow, onboarding steps, network settings checks and the diagnostics report.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { endpointProblem, addressProblem, usesPreset, withNetwork, networkClosed, addressPrefix, PRESETS } from "../src/network-view.ts";
 import { diagnosticsReport, countByLevel, filterLines, levelOf, REPORT_LINES } from "../src/diagnostics.ts";
-import { ONBOARDING_STEPS, firstStep, modeOf, modeReady, nextStep, previousStep, stepIndex } from "../src/onboarding-steps.ts";
+import { ONBOARDING_STEPS, firstStep, modeConfig, modeOf, modeReady, nextStep, previousStep, skipsWalletStep, stepIndex, walletPanel } from "../src/onboarding-steps.ts";
 import { MEMO_MAX_BYTES, checkDraft, reviewRows, stepNumber } from "../src/send-flow.ts";
 import type { Config } from "../src/commands.ts";
 
@@ -62,7 +63,7 @@ test("pool or solo: a pool address means pool, and each mode says when it can be
   assert.equal(modeReady("pool", { hasPayout: true, poolAddress: "dswnm1pool", poolNode: "http://pool:28556" }), true);
 });
 
-const CONFIG: Config = { network: "devnet", node: PRESETS.devnet.node, api: PRESETS.devnet.api, wallet_address: null, classical_address: null, payout_address: null, pool: null, power: "balanced", theme: "ink", onboarded: true, benchmark: null };
+const CONFIG: Config = { network: "devnet", node: PRESETS.devnet.node, api: PRESETS.devnet.api, wallet_address: null, classical_address: null, payout_address: null, pool: null, local_node: false, mine_at_sign_in: false, help_network: false, help_manual: false, help_port: 18600, help_max_peers: 16, help_upload_mb: 200, power: "balanced", theme: "ink", onboarded: true, benchmark: null };
 
 test("endpoints and addresses are checked in plain words", () => {
   assert.equal(endpointProblem("https://node.example.org:28546", "node address"), null);
@@ -129,4 +130,34 @@ test("the diagnostics report is complete, short about addresses and holds no sec
   assert.match(text, new RegExp(`last ${REPORT_LINES} lines`));
   assert.ok(text.includes("line 299") && !text.includes("line 100\n"), "only the newest lines");
   assert.doesNotMatch(text, /password|phrase|secret/i);
+});
+
+test("a stored phrase without an address is unlocked, and a stored phrase is never replaced", () => {
+  const lost = { exists: true, address: null, payout_only: null }; // settings lost, keychain kept
+  assert.equal(skipsWalletStep(lost), false);
+  assert.equal(walletPanel(lost), "unlock");
+  assert.equal(walletPanel({ exists: true, address: "swnm1x" }), "stored");
+  assert.equal(walletPanel({ exists: true, address: null, payout_only: "swnm1p" }), "unlock");
+  assert.equal(skipsWalletStep({ exists: true, address: null, payout_only: "swnm1p" }), true);
+  assert.equal(skipsWalletStep({ exists: true, address: "swnm1x" }), true);
+  assert.equal(skipsWalletStep({ exists: false, payout_only: "swnm1p" }), true);
+  assert.equal(skipsWalletStep({ exists: false }), false);
+  assert.equal(skipsWalletStep({ exists: false, address: "swnm1x" }), false); // keychain entry gone: offer a wallet again
+  assert.equal(walletPanel({ exists: false }), "choose");
+});
+
+test("the onboarding screen offers Create only when no phrase is stored", () => {
+  const screen = readFileSync(new URL("../src/Onboarding.tsx", import.meta.url), "utf8");
+  const create = screen.indexOf("commands.newPhrase()");
+  assert.ok(create > 0 && screen.lastIndexOf('panel === "choose" ? (', create) > screen.lastIndexOf("function WalletStep", create));
+  assert.equal(screen.indexOf("commands.newPhrase()", create + 1), -1, "a second way to create a wallet must be guarded too");
+});
+
+// The app mines on its own node by default; a pool gives the work itself, so choosing one must turn the own node off.
+test("choosing a pool turns the node on this computer off, solo keeps the choice", () => {
+  const config = { network: "mainnet", node: "https://node.example.invalid", pool: null, local_node: true } as Config;
+  const pooled = modeConfig(config, "pool", { address: " swnm1pool ", node: " https://pool.example.invalid " });
+  assert.deepEqual([pooled.pool, pooled.node, pooled.local_node], ["swnm1pool", "https://pool.example.invalid", false]);
+  const solo = modeConfig(config, "solo", { address: "", node: "" });
+  assert.deepEqual([solo.pool, solo.node, solo.local_node], [null, "https://node.example.invalid", true]);
 });

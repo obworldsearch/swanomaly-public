@@ -4,12 +4,19 @@
 //!
 //! - every transaction passes the stateless consensus checks (signatures, fee floor of
 //!   10 cygnets per serialised byte) and the policy relay floor before it enters;
+//! - its signatures must be the sender's: the account's own key, or its multisignature policy.
+//!   A valid signature by anybody else never takes a sender's nonce;
+//! - the fees one sender has pooled never exceed its balance, whatever the order of arrival;
+//! - a transaction over 200 KB, a kind its sender may not send, and a sponsorship no block could take are
+//!   refused: none would ever be mined, and each would take template room from payments;
+//! - transactions waiting for a missing nonce are admitted only while the pool is under a tenth of its
+//!   capacity, and a block evicts what its senders can no longer pay;
 //! - a transaction with the same sender and nonce replaces another only with a fee at least 10%
 //!   higher (replace-by-fee);
 //! - the pool holds at most 300 MB; above that the lowest fee rate leaves first, together with
 //!   the same sender's later nonces, which could no longer execute;
 //! - templates take the best fee rate among each sender's next executable nonce, so a sender's
-//!   transactions always appear in nonce order.
+//!   transactions always appear in nonce order, and stop where its balance does.
 //!
 //! Fee rates are compared exactly by cross-multiplication; ties go to the earlier arrival, then
 //! to the lower transaction id, so the pool is deterministic. The pool never decides validity:
@@ -21,14 +28,23 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
+use swanomaly_consensus::ConsensusError;
 use swanomaly_consensus::emission::spendable;
 use swanomaly_primitives::Address;
 use swanomaly_primitives::hash::Hash;
 use swanomaly_primitives::params::{MEMPOOL_MAX_BYTES, MIN_RELAY_FEE_PER_BYTE, RBF_MIN_INCREASE_PERCENT};
 use swanomaly_primitives::state::Account;
-use swanomaly_primitives::transaction::{SignedTransaction, TxKind};
-use swanomaly_state::exec::{check_stateless, encoded_len};
+use swanomaly_primitives::transaction::{MultisigPolicy, SignedTransaction, TxKind};
+use swanomaly_state::exec::{TxContext, authorise, check_sender, check_sponsorship, check_stateless, encoded_len};
 use swanomaly_state::{Overlay, Store, TxError};
+
+/// Largest transaction the pool takes, in serialised bytes (node policy). The largest one in normal use, a founder
+/// replacement to 16 hybrid keys signed by all 16 current ones with its 16 proofs, is under 180 KB; a block holds 2 MB.
+pub const MAX_POOLED_TX_BYTES: usize = 200_000;
+
+/// Transactions waiting for a missing nonce are admitted only while the pool holds less than one part in this many of
+/// its capacity: a template never takes them, so they cost their sender nothing while they stay.
+const GAPPED_SHARE: usize = 10;
 
 /// Pool settings. Defaults are the policy values of Appendix A.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +102,9 @@ pub enum MempoolError {
     /// The pool is full of transactions paying a higher fee rate.
     #[error("pool full")]
     Full,
+    /// Over [`MAX_POOLED_TX_BYTES`].
+    #[error("transaction too large")]
+    TooLarge,
 }
 
 /// Read access to accounts at the current tip.
@@ -99,6 +118,10 @@ pub trait AccountView {
     /// the founder's vesting coins.
     fn spendable(&self, _address: &Address, account: &Account, _sponsor: bool) -> u64 {
         spendable(account.balance, account.vesting.as_ref(), self.next_height())
+    }
+    /// Whether the state can take this sponsorship (nothing to check without a state).
+    fn sponsorship(&self, _table_id: u32, _amount: u64, _duration: u32) -> Result<(), TxError> {
+        Ok(())
     }
 }
 
@@ -120,6 +143,11 @@ impl AccountView for StoreView<'_> {
     }
     fn spendable(&self, address: &Address, account: &Account, sponsor: bool) -> u64 {
         Overlay::new(self.store).spendable(address, account, self.next_height, sponsor).unwrap_or(0)
+    }
+    fn sponsorship(&self, table_id: u32, amount: u64, duration: u32) -> Result<(), TxError> {
+        // The chain id is not read by a sponsorship.
+        let ctx = TxContext { chain_id: 0, height: self.next_height };
+        check_sponsorship(&Overlay::new(self.store), &ctx, table_id, amount, duration)
     }
 }
 
@@ -231,6 +259,25 @@ impl Mempool {
         self.entries.contains_key(id)
     }
 
+    /// The multisignature policy that will hold for `sender` at `nonce`: the one on the chain, then every change
+    /// pooled before that nonce (an account may send its new policy and the next transaction together).
+    fn policy_at(&self, sender: &Address, account: &Account, nonce: u64) -> Option<MultisigPolicy> {
+        let mut policy = account.multisig.clone();
+        let pooled = self.by_sender.get(sender).map(|m| m.range(account.nonce..nonce));
+        for entry in pooled.into_iter().flatten().filter_map(|(_, id)| self.entries.get(id)) {
+            // Exhaustive on purpose: a new kind that changes the policy must be named here.
+            match &entry.stx.tx.kind {
+                TxKind::MultisigCreate { policy: new }
+                | TxKind::MultisigUpdate { policy: new }
+                | TxKind::MultisigRotate { policy: new, .. } => {
+                    policy = Some(new.clone());
+                }
+                TxKind::Transfer { .. } | TxKind::SponsorTable { .. } | TxKind::RegistryUpdate { .. } => {}
+            }
+        }
+        policy
+    }
+
     /// Adds a transaction. Returns its id and the ids it replaced or evicted.
     pub fn insert(
         &mut self,
@@ -242,6 +289,9 @@ impl Mempool {
             return Err(MempoolError::Duplicate);
         }
         let size = encoded_len(&stx).map_err(MempoolError::Invalid)?;
+        if size > MAX_POOLED_TX_BYTES {
+            return Err(MempoolError::TooLarge);
+        }
         let size64 = u64::try_from(size).unwrap_or(u64::MAX);
         if u128::from(stx.tx.fee) < u128::from(size64) * u128::from(self.config.min_fee_per_byte) {
             return Err(MempoolError::BelowRelayFee);
@@ -255,11 +305,30 @@ impl Mempool {
         if nonce > account.nonce.saturating_add(self.config.max_nonce_gap) {
             return Err(MempoolError::NonceGap);
         }
+        check_sender(&sender, &stx.tx.kind).map_err(MempoolError::Invalid)?;
+        let waiting = self.by_sender.get(&sender).map_or(0, |m| m.range(account.nonce..nonce).count());
+        let gapped = u64::try_from(waiting).ok() != Some(nonce.saturating_sub(account.nonce));
+        if gapped && self.bytes.saturating_add(size) > self.config.max_bytes / GAPPED_SHARE {
+            return Err(MempoolError::NonceGap);
+        }
+        let policy = self.policy_at(&sender, &account, nonce);
+        authorise(&sender, policy.as_ref(), &stx.tx.kind, &stx.signatures).map_err(MempoolError::Invalid)?;
         let replaced = self.by_sender.get(&sender).and_then(|m| m.get(&nonce)).copied();
-        if let Some(old) = replaced.and_then(|r| self.entries.get(&r)) {
+        // A pooled transaction whose signers lost the account (its policy changed on the chain) sets no fee floor.
+        let still_signed = |e: &&Entry| authorise(&sender, policy.as_ref(), &e.stx.tx.kind, &e.stx.signatures).is_ok();
+        if let Some(old) = replaced.and_then(|r| self.entries.get(&r)).filter(still_signed) {
             let needed = u128::from(old.stx.tx.fee) * u128::from(100 + self.config.rbf_percent);
             if u128::from(stx.tx.fee) * 100 < needed {
                 return Err(MempoolError::Underpriced);
+            }
+        }
+        // A sponsorship that can never be mined is refused. One over a cap is taken: the cap moves with the other
+        // sponsorships, and block assembly refuses it (it then leaves the pool).
+        if let TxKind::SponsorTable { table_id, amount, duration_blocks } = stx.tx.kind {
+            match view.sponsorship(table_id, amount, duration_blocks) {
+                Ok(()) | Err(TxError::Consensus(ConsensusError::SponsorCapTable | ConsensusError::SponsorCapTotal)) => {
+                }
+                Err(e) => return Err(MempoolError::Invalid(e)),
             }
         }
         // Pending spending of this sender up to this nonce must fit its spendable balance.
@@ -277,6 +346,21 @@ impl Mempool {
         if let Some(r) = replaced {
             self.remove(&r);
             removed.push(r);
+        }
+        // What one sender has pooled in fees stays payable: a lower nonce pushes out the highest ones.
+        let higher: Vec<(Hash, u64)> = self.by_sender.get(&sender).map_or_else(Vec::new, |m| {
+            m.range(nonce..).filter_map(|(_, h)| self.entries.get(h).map(|e| (*h, e.stx.tx.fee))).collect()
+        });
+        let mut fees = self.by_sender.get(&sender).map_or(0u64, |m| {
+            m.values().filter_map(|h| self.entries.get(h)).fold(stx.tx.fee, |s, e| s.saturating_add(e.stx.tx.fee))
+        });
+        for (h, fee) in higher.into_iter().rev() {
+            if fees <= free {
+                break;
+            }
+            self.remove(&h);
+            removed.push(h);
+            fees = fees.saturating_sub(fee);
         }
         let priority = Priority { fee: stx.tx.fee, size: size64, seq: self.seq, id };
         self.seq += 1;
@@ -343,6 +427,7 @@ impl Mempool {
         }
         let mut out = Vec::new();
         let mut used = 0usize;
+        let mut spent: BTreeMap<Address, u64> = BTreeMap::new();
         while let Some((p, sender)) = heap.pop() {
             let Some(entry) = self.entries.get(&p.id) else { continue };
             let size = usize::try_from(p.size).unwrap_or(usize::MAX);
@@ -350,6 +435,13 @@ impl Mempool {
                 // Later nonces of this sender cannot be included without this one.
                 continue;
             }
+            let total = spent.get(&sender).copied().unwrap_or(0).saturating_add(entry.spend);
+            let account = view.account(&sender);
+            if total > view.spendable(&sender, &account, matches!(entry.stx.tx.kind, TxKind::SponsorTable { .. })) {
+                // It cannot execute: it must not take the room of one that can.
+                continue;
+            }
+            spent.insert(sender, total);
             used += size;
             out.push(entry.stx.clone());
             let n = entry.nonce() + 1;
@@ -380,13 +472,32 @@ impl Mempool {
                 self.remove(&h);
                 removed.push(h);
             }
+            if let Some(h) = self.first_unpayable(&sender, view) {
+                removed.extend(self.remove_with_descendants(&h));
+            }
         }
         removed
+    }
+
+    /// The first pooled transaction of `sender` that its balance can no longer pay, after the ones before it.
+    fn first_unpayable(&self, sender: &Address, view: &impl AccountView) -> Option<Hash> {
+        let pooled = self.by_sender.get(sender)?;
+        let account = view.account(sender);
+        let mut spent = 0u64;
+        pooled.values().copied().find(|h| {
+            self.entries.get(h).is_some_and(|e| {
+                spent = spent.saturating_add(e.spend);
+                spent > view.spendable(sender, &account, matches!(e.stx.tx.kind, TxKind::SponsorTable { .. }))
+            })
+        })
     }
 
     /// Returns the transactions of disconnected blocks to the pool after a reorganisation.
     /// Transactions that no longer fit are dropped silently.
     pub fn readd(&mut self, transactions: Vec<SignedTransaction>, view: &impl AccountView) {
+        // By nonce: a change of policy goes back before the transactions its new keys signed.
+        let mut transactions = transactions;
+        transactions.sort_by_key(|stx| stx.tx.nonce);
         for stx in transactions {
             let _ = self.insert(stx, view);
         }
@@ -538,5 +649,219 @@ mod tests {
         assert_eq!(pool.len(), 1);
         pool.readd(vec![b], &v);
         assert_eq!(pool.len(), 1, "stale transactions are not re-added");
+    }
+
+    use swanomaly_primitives::transaction::{AuthKey, AuthSig, RegistryAction};
+
+    /// A transaction of `sender` signed by the given keys, each at its index, with `tip` above the minimum fee.
+    fn signed(sender: Address, nonce: u64, kind: &TxKind, tip: u64, signers: &[(u8, u8)]) -> SignedTransaction {
+        let make = |fee: u64| {
+            let t = Transaction { chain_id: CHAIN, sender, nonce, fee, kind: kind.clone() };
+            let id = t.id().unwrap();
+            let signatures = signers
+                .iter()
+                .map(|(index, k)| KeySignature::ed25519(*index, key(*k).public_key(), key(*k).sign(&id)))
+                .collect();
+            SignedTransaction { tx: t, signatures }
+        };
+        let fee = minimum_fee(encode(&make(0)).unwrap().len());
+        make(fee + tip)
+    }
+
+    fn pay() -> TxKind {
+        TxKind::Transfer { to: key(99).address(), amount: 1, memo: vec![] }
+    }
+
+    fn two_of_three(keys: [u8; 3]) -> MultisigPolicy {
+        MultisigPolicy {
+            threshold: 2,
+            keys: keys.iter().map(|k| AuthKey::Ed25519(key(*k).public_key())).collect(),
+            required: vec![],
+        }
+    }
+
+    fn one_account(address: Address, balance: u64, multisig: Option<MultisigPolicy>) -> View {
+        View(BTreeMap::from([(address, Account { balance, multisig, ..Account::default() })]))
+    }
+
+    const REFUSED: Result<(Hash, Vec<Hash>), MempoolError> = Err(MempoolError::Invalid(TxError::Unauthorised));
+
+    #[test]
+    fn a_stranger_cannot_take_a_senders_nonce() {
+        let v = view(&[(1, 10_000_000, 0)]);
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        // A valid signature, not the sender's, with a fee close to the whole balance.
+        assert_eq!(pool.insert(signed(key(1).address(), 0, &pay(), 9_000_000, &[(0, 9)]), &v), REFUSED);
+        assert!(pool.is_empty());
+        pool.insert(tx(1, 0, 10, 0), &v).expect("the owner sends at the floor");
+    }
+
+    #[test]
+    fn a_multisignature_account_takes_only_its_own_policy() {
+        let owner = key(1).address();
+        let v = one_account(owner, 10_000_000, Some(two_of_three([2, 3, 4])));
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        for signers in [&[(0, 9), (1, 8)][..], &[(0, 1)], &[(0, 2)], &[(0, 2), (1, 9)], &[(0, 3), (1, 2)]] {
+            assert_eq!(pool.insert(signed(owner, 0, &pay(), 0, signers), &v), REFUSED, "{signers:?}");
+        }
+        // A copy of the real transaction with one signature removed keeps its id: refused, so it cannot shadow it.
+        pool.insert(signed(owner, 0, &pay(), 0, &[(0, 2), (1, 3)]), &v).expect("two of three");
+    }
+
+    #[test]
+    fn a_conversion_and_what_follows_it_are_judged_by_the_new_policy() {
+        let owner = key(1).address();
+        let v = one_account(owner, 10_000_000, None);
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        let create = TxKind::MultisigCreate { policy: two_of_three([1, 2, 3]) };
+        assert_eq!(pool.insert(signed(owner, 0, &create, 0, &[(1, 2), (2, 3)]), &v), REFUSED, "without the owner");
+        pool.insert(signed(owner, 0, &create, 0, &[(0, 1), (1, 2)]), &v).expect("the owner converts");
+        assert_eq!(
+            pool.insert(signed(owner, 1, &pay(), 0, &[(0, 1)]), &v),
+            REFUSED,
+            "the single key no longer suffices"
+        );
+        pool.insert(signed(owner, 1, &pay(), 0, &[(1, 2), (2, 3)]), &v).expect("signed under the pending policy");
+    }
+
+    #[test]
+    fn signers_who_lost_the_account_set_no_fee_floor() {
+        let owner = key(1).address();
+        let before = one_account(owner, 10_000_000, Some(two_of_three([2, 3, 4])));
+        let after = one_account(owner, 10_000_000, Some(two_of_three([5, 6, 7])));
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        let (old, _) = pool.insert(signed(owner, 0, &pay(), 9_000_000, &[(0, 2), (1, 3)]), &before).unwrap();
+        let (_, removed) = pool.insert(signed(owner, 0, &pay(), 0, &[(0, 5), (1, 6)]), &after).expect("at the floor");
+        assert_eq!(removed, vec![old]);
+        // Back on the first branch of a reorganisation, the second set of signers is the stranger.
+        assert_eq!(pool.insert(signed(owner, 0, &pay(), 1, &[(0, 6), (1, 7)]), &before), REFUSED);
+    }
+
+    #[test]
+    fn a_reorganisation_returns_the_policy_change_before_what_it_allows() {
+        let owner = key(1).address();
+        let v = one_account(owner, 10_000_000, Some(two_of_three([2, 3, 4])));
+        let change =
+            signed(owner, 0, &TxKind::MultisigUpdate { policy: two_of_three([5, 6, 7]) }, 0, &[(0, 2), (1, 3)]);
+        let next = signed(owner, 1, &pay(), 0, &[(0, 5), (1, 6)]);
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        pool.readd(vec![next, change], &v);
+        assert_eq!(pool.len(), 2);
+    }
+
+    #[test]
+    fn what_follows_a_pooled_key_replacement_is_judged_by_the_new_keys() {
+        // Only a founder account may replace its policy this way: the pool says so before anything else.
+        let owner = Address::protocol_account(swanomaly_primitives::address::protocol_accounts::TABLE_COUNCIL);
+        let v = one_account(owner, 10_000_000, Some(two_of_three([2, 3, 4])));
+        let new = two_of_three([5, 6, 7]);
+        let proof = swanomaly_primitives::transaction::key_rotation_message(CHAIN, &owner, 0, &new).unwrap();
+        let proofs = [5, 6, 7].iter().map(|k| AuthSig::Ed25519(key(*k).sign(&proof))).collect();
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        let rotate = TxKind::MultisigRotate { policy: new, proofs };
+        pool.insert(signed(owner, 0, &rotate, 0, &[(0, 2), (1, 3)]), &v)
+            .expect("signed by the keys that hold the account");
+        assert_eq!(pool.insert(signed(owner, 1, &pay(), 0, &[(0, 2), (1, 3)]), &v), REFUSED, "the replaced keys");
+        pool.insert(signed(owner, 1, &pay(), 0, &[(0, 5), (1, 6)]), &v).expect("the new keys");
+    }
+
+    #[test]
+    fn the_pooled_fees_of_a_sender_never_exceed_its_balance() {
+        let owner = key(1).address();
+        let fee = signed(owner, 0, &pay(), 0, &[(0, 1)]).tx.fee;
+        let v = one_account(owner, 3 * fee + 2, None);
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        // Highest nonce first: before this rule every one of them was accepted against the same coins.
+        for nonce in (1..=20).rev() {
+            pool.insert(signed(owner, nonce, &pay(), 0, &[(0, 1)]), &v).unwrap();
+        }
+        assert_eq!(pool.len(), 3);
+        assert!(pool.by_sender[&owner].keys().eq([1, 2, 3].iter()), "the lowest nonces stay");
+    }
+
+    /// The size limit must leave room for the largest transaction in normal use.
+    #[test]
+    fn the_largest_multisignature_change_is_under_the_size_limit() {
+        use swanomaly_primitives::transaction::{ML_DSA_65_PUBLIC_KEY_LEN, ML_DSA_65_SIGNATURE_LEN};
+        let hybrid = || AuthKey::Hybrid { ed25519: [0; 32], ml_dsa_65: Box::new([0; ML_DSA_65_PUBLIC_KEY_LEN]) };
+        let policy =
+            MultisigPolicy { threshold: 16, keys: (0..16).map(|_| hybrid()).collect(), required: (0..16).collect() };
+        let signatures = (0..16)
+            .map(|key_index| KeySignature {
+                key_index,
+                key: hybrid(),
+                signature: AuthSig::Hybrid { ed25519: [0; 64], ml_dsa_65: Box::new([0; ML_DSA_65_SIGNATURE_LEN]) },
+            })
+            .collect();
+        let tx = Transaction {
+            chain_id: CHAIN,
+            sender: key(1).address(),
+            nonce: 0,
+            fee: 0,
+            kind: TxKind::MultisigUpdate { policy },
+        };
+        let mut stx = SignedTransaction { tx, signatures };
+        let size = encoded_len(&stx).unwrap();
+        assert!(size < MAX_POOLED_TX_BYTES, "{size}");
+        // A founder replacement to 16 hybrid keys also carries one proof per new key (ADR 0176).
+        let TxKind::MultisigUpdate { mut policy } = stx.tx.kind.clone() else { unreachable!() };
+        (policy.threshold, policy.required) = (15, vec![]);
+        let proof = || AuthSig::Hybrid { ed25519: [0; 64], ml_dsa_65: Box::new([0; ML_DSA_65_SIGNATURE_LEN]) };
+        stx.tx.kind = TxKind::MultisigRotate { policy, proofs: (0..16).map(|_| proof()).collect() };
+        let size = encoded_len(&stx).unwrap();
+        assert!(size < MAX_POOLED_TX_BYTES, "{size}");
+    }
+
+    /// A balance that pays the first transaction and not the second: the second must not take the template room of another payment.
+    #[test]
+    fn a_template_leaves_out_what_the_sender_cannot_pay() {
+        let v = view(&[(1, 10_000_000, 0), (2, 10_000_000, 0)]);
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        pool.insert(tx(1, 1, 9_000_000, 90_000), &v).unwrap(); // best fee rate, waits for nonce 0
+        pool.insert(tx(1, 0, 9_000_000, 0), &v).unwrap();
+        pool.insert(tx(2, 0, 1, 0), &v).unwrap();
+        let one = encoded_len(&tx(1, 0, 1, 0)).unwrap();
+        let picked: Vec<Address> = pool.select(&v, one * 2 + 20).iter().map(|s| s.tx.sender).collect();
+        assert_eq!(picked, vec![key(1).address(), key(2).address()]);
+    }
+
+    #[test]
+    fn a_kind_the_sender_may_not_send_is_refused() {
+        let v = view(&[(1, 10_000_000, 0)]);
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        let council_only = TxKind::RegistryUpdate { action: RegistryAction::Retire { table_id: 1 } };
+        assert!(pool.insert(signed(key(1).address(), 0, &council_only, 0, &[(0, 1)]), &v).is_err());
+        assert!(pool.is_empty());
+    }
+
+    /// Gapped nonces are never selected, so they cost their sender nothing: they must not be able to fill the pool.
+    #[test]
+    fn transactions_waiting_for_a_missing_nonce_cannot_fill_the_pool() {
+        let accounts: Vec<(u8, u64, u64)> = (1..=40).map(|k| (k, 10_000_000, 0)).collect();
+        let v = view(&accounts);
+        let size = encoded_len(&tx(1, 1, 1, 0)).unwrap();
+        let mut cfg = MempoolConfig::new(CHAIN);
+        cfg.max_bytes = size * 30;
+        let mut pool = Mempool::new(cfg);
+        let pooled = (1..=39).filter(|k| pool.insert(tx(*k, 1, 1, 0), &v).is_ok()).count();
+        assert!(pooled <= 3, "{pooled} gapped transactions pooled out of a capacity of 30");
+        // A payment that can be mined, at the same floor fee, still gets in and is selected.
+        pool.insert(tx(40, 0, 1, 0), &v).expect("an honest payment");
+        assert_eq!(pool.select(&v, usize::MAX).len(), 1);
+    }
+
+    /// Once a block has spent the coins, what the sender had queued behind it can never execute: it must leave the pool.
+    #[test]
+    fn what_the_chain_can_no_longer_pay_leaves_the_pool() {
+        let mut v = view(&[(1, 10_000_000, 0)]);
+        let mut pool = Mempool::new(MempoolConfig::new(CHAIN));
+        // Highest nonce first: each one alone fits the balance, so both are accepted.
+        pool.insert(tx(1, 1, 9_000_000, 0), &v).unwrap();
+        pool.insert(tx(1, 0, 9_000_000, 0), &v).unwrap();
+        let account = v.0.get_mut(&key(1).address()).unwrap();
+        account.nonce = 1;
+        account.balance = 900_000;
+        pool.on_block(&[], &v);
+        assert!(pool.is_empty(), "{} left that no block can take", pool.len());
     }
 }

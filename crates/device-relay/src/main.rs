@@ -191,7 +191,10 @@ async fn pair_check(relay: &str, watch: Option<String>) -> anyhow::Result<()> {
     let got = exchange(&mut rig, &mut rs, &mut phone, &mut ps, &stats).await?;
     anyhow::ensure!(got == stats, "stats changed in transit");
     phone.peer.admit_confirmed(&mut ps)?;
-    anyhow::ensure!(phone.peer.pinned == Some(rig.noise.public), "the rig's key was not pinned after its first message");
+    anyhow::ensure!(
+        phone.peer.pinned == Some(rig.noise.public),
+        "the rig's key was not pinned after its first message"
+    );
     println!("rig -> phone: {}", serde_json::to_string(&got)?);
     let cmd = RigMessage::Command { id: 1, action: Action::Stop };
     let got = exchange(&mut phone, &mut ps, &mut rig, &mut rs, &cmd).await?;

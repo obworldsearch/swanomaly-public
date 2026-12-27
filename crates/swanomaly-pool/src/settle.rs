@@ -4,8 +4,8 @@
 //! round of a block is closed) it looks at the block through the node:
 //!
 //! * the pool address is the miner of the block: the winner reward is in the credit, split by the pool shares of that block's round;
-//! * the block pays the pool's paid shares of the previous round (`share_payouts` whose miner is the pool): that pay is in the credit,
-//!   split by the pool shares of the previous round;
+//! * the block pays paid shares of the pool (`share_payouts` whose miner is the pool), which are shares of its own round (ADR 0177): that
+//!   pay is in the credit, split by the pool shares of that round;
 //! * the credit is the change of the pool balance in that block (`GetBalanceAt`), with the pool's own transfers and the transfers other
 //!   accounts made to it taken out (read from the block body). When one block holds both a winner reward and share pay, the winner reward
 //!   is computed with the consensus formulas of the emission schedule and the rest is the share pay; a credit that does not reconcile is
@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use swanomaly_consensus::emission::{Ramp, allocate, subsidy_at};
+use swanomaly_consensus::lottery::attempt_seed;
 use swanomaly_primitives::block::Block;
 use swanomaly_primitives::params::REWARD_MATURITY_BLOCKS;
 use swanomaly_primitives::state::TokenomicsParams;
@@ -29,8 +30,8 @@ use swanomaly_rpc::grpc::pb;
 use swanomaly_rpc::grpc::pb::node_client::NodeClient;
 use tonic::transport::Channel;
 
-use crate::ledger::{Entry, Ledger, ShareBook};
-use crate::split::{BlockObservation, Fee, settle_block};
+use crate::ledger::{Books, Entry, Ledger, ShareBook, checkpoints};
+use crate::split::{BlockObservation, Fee, Scheme, settle_block};
 
 /// A channel to the node.
 pub type Upstream = NodeClient<Channel>;
@@ -82,7 +83,10 @@ pub struct Settler {
     pub network: Network,
     /// The fee.
     pub fee: Fee,
-    /// Where to start when the books have no cursor yet; the tip when `None` (rewards before the pool ran are not its workers').
+    /// The accounting scheme.
+    pub scheme: Scheme,
+    /// Booking starts above this height, when the books have no cursor yet or one below it; with `None` a first run starts at the tip
+    /// (rewards before the pool ran are not its workers').
     pub start_height: Option<u64>,
     /// Heights of booked credits found on the chain at least `REWARD_MATURITY_BLOCKS` after their block: they are not looked at again by this
     /// process (review 2026-12-19, P-5). Start it empty (`Default::default()`).
@@ -158,20 +162,8 @@ impl Settler {
         }
     }
 
-    async fn parent_hash(&self, height: u64) -> anyhow::Result<String> {
-        let node = self.upstream.clone();
-        let reply = retry(|| {
-            let mut node = node.clone();
-            let req = pb::BlockRequest { selector: Some(pb::block_request::Selector::Height(height)) };
-            async move { node.get_header(req).await }
-        })
-        .await
-        .with_context(|| format!("get_header {height}"))?;
-        Ok(hex::encode(reply.header.context("header missing")?.prev_hash))
-    }
-
-    /// Books one block; the entries are empty when the block paid the pool nothing.
-    async fn book_block(&self, height: u64) -> anyhow::Result<Vec<Entry>> {
+    /// Books one block; returns its hash (hex) and the entries, empty when the block paid the pool nothing.
+    async fn book_block(&self, height: u64) -> anyhow::Result<(String, Vec<Entry>)> {
         let node = self.upstream.clone();
         let reply = retry(|| {
             let mut node = node.clone();
@@ -184,8 +176,9 @@ impl Settler {
         let winner_is_pool = block.header.miner == self.pool;
         let pool_leaves = u32::try_from(block.body.share_payouts.iter().filter(|l| l.miner() == self.pool).count())
             .unwrap_or(u32::MAX);
+        let hash = hex::encode(&reply.hash);
         if !winner_is_pool && pool_leaves == 0 {
-            return Ok(Vec::new());
+            return Ok((hash, Vec::new()));
         }
         let after = self.balance_at(height).await?;
         let before = self.balance_at(height.saturating_sub(1)).await?;
@@ -195,25 +188,50 @@ impl Settler {
                 tracing::error!(height, credit = %credit, "the pool balance went down in a block that paid it: not booking it, look at the books");
             0
         });
-        let hash = hex::encode(reply.hash);
-        let winner_round = (height, hex::encode(block.header.prev_hash));
-        let share_round = if pool_leaves > 0 {
-            (height - 1, self.parent_hash(height - 1).await?)
-        } else {
-            (height.saturating_sub(1), String::new())
+        // The balances are read by height: they must be those of this very block.
+        if self.header_hash(height).await?.as_deref() != Some(hash.as_str()) {
+            bail!("the chain changed while block {height} was read; it is read again");
+        }
+        let round = (height, hex::encode(block.header.prev_hash));
+        // Who sent the winning attempt and each of the pool's paid shares, as the pool recorded it (the solo scheme pays them).
+        let winner_key = winner_is_pool
+            .then(|| block.header.template().hash().map(|t| attempt_seed(&t, &block.header.nonce)))
+            .transpose()?;
+        let leaf_keys = block
+            .body
+            .share_payouts
+            .iter()
+            .filter(|l| l.miner() == self.pool)
+            .map(|l| l.template.hash().map(|t| attempt_seed(&t, &l.nonce)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (finder, leaf_owners, loyalty) = {
+            let book = self.shares.lock().map_err(|_| anyhow::anyhow!("share book lock poisoned"))?;
+            (
+                winner_key.and_then(|k| book.owner(&round, &k)),
+                leaf_keys.iter().map(|k| book.owner(&round, k)).collect(),
+                match self.scheme {
+                    Scheme::Solo { loyalty_rounds: n @ 2.., .. } if winner_is_pool => {
+                        Some(book.counts_between(height.saturating_sub(u64::from(n) - 1), height))
+                    }
+                    _ => None,
+                },
+            )
         };
         let obs = BlockObservation {
+            finder,
+            leaf_owners,
+            loyalty,
             height,
-            hash,
+            hash: hash.clone(),
             winner_is_pool,
             pool_leaves,
+            listed_leaves: u32::try_from(block.body.share_payouts.len()).unwrap_or(u32::MAX),
             credit,
             winner_expected: (winner_is_pool && pool_leaves > 0).then(|| expected_winner(self.network, height, fees)),
-            winner_round,
-            share_round,
+            round,
         };
         let book = self.shares.lock().map_err(|_| anyhow::anyhow!("share book lock poisoned"))?;
-        let booked = settle_block(&obs, self.fee, &|round| book.counts(round));
+        let booked = settle_block(&obs, self.fee, self.scheme, &|round| book.counts(round));
         drop(book);
         for s in &booked {
             tracing::info!(
@@ -238,10 +256,11 @@ impl Settler {
                 );
             }
         }
-        Ok(booked.into_iter().map(Entry::Settled).collect())
+        Ok((hash, booked.into_iter().map(Entry::Settled).collect()))
     }
 
     /// One pass: check the unmatured bookings against the chain, then book every new block below the tip.
+    #[allow(clippy::too_many_lines)]
     pub async fn run_once(&self) -> anyhow::Result<Report> {
         let node = self.upstream.clone();
         let info = retry(|| {
@@ -255,7 +274,9 @@ impl Settler {
         let mut report = Report { tip, ..Report::default() };
 
         // A reorganisation before maturity removes the block that credited the pool: its booking is void and its height is read again.
-        let books = self.ledger.books()?;
+        let entries = self.ledger.entries()?;
+        let seen = checkpoints(&entries);
+        let books = Books::from_entries(entries);
         let mut checked: BTreeMap<u64, Option<String>> = BTreeMap::new();
         let mut voids: Vec<Entry> = Vec::new();
         let mut rewind: Option<u64> = None;
@@ -276,9 +297,15 @@ impl Settler {
                 checked.insert(s.height, c.clone());
                 c
             };
-            if canonical.as_deref() == Some(s.hash.as_str()) {
+            // A node that does not hold the block (behind, or synchronised again) says nothing about it. A chain that replaced it has
+            // another block at its height, at the latest before the credit matures.
+            let Some(canonical) = canonical else { continue };
+            if canonical == s.hash {
                 if s.height.saturating_add(REWARD_MATURITY_BLOCKS) <= tip {
-                    self.final_heights.lock().map_err(|_| anyhow::anyhow!("final heights lock poisoned"))?.insert(s.height);
+                    self.final_heights
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("final heights lock poisoned"))?
+                        .insert(s.height);
                 }
             } else {
                 tracing::warn!(
@@ -293,29 +320,68 @@ impl Settler {
                 rewind = Some(rewind.map_or(s.height, |r| r.min(s.height)));
             }
         }
-        if let Some(r) = rewind {
-            voids.push(Entry::Cursor { height: r.saturating_sub(1) });
+        // The same for blocks that paid the pool nothing: the branch that replaced them may pay it. Walk down the blocks read until one is
+        // still on the chain, and read again from there.
+        let mut back = rewind.map(|r| r.saturating_sub(1));
+        if let Some(cursor) = books.cursor {
+            let mut replaced = None;
+            for (&height, hash) in seen.range(..=cursor.min(tip)).rev() {
+                match self.header_hash(height).await? {
+                    Some(c) if c == *hash => {
+                        replaced = replaced.map(|_| height);
+                        break;
+                    }
+                    Some(_) => replaced = Some(height.saturating_sub(1)),
+                    None => {}
+                }
+            }
+            if let Some(to) = replaced {
+                tracing::warn!(from = to, "the chain was reorganised: reading the blocks above this height again");
+                back = Some(back.map_or(to, |b| b.min(to)));
+            }
+        }
+        if let Some(height) = back {
+            voids.push(Entry::Cursor { height });
             journal.append(&voids, true)?;
         }
 
-        let mut cursor = if let Some(c) = self.ledger.books()?.cursor {
-            c
-        } else {
-            let c = self.start_height.unwrap_or(tip).min(tip);
-            journal.append(&[Entry::Cursor { height: c }], true)?;
-            c
+        // `start_height` says where a first run begins, and moves a later one forward: past blocks the node can no longer read.
+        let booked = self.ledger.books()?.cursor;
+        let from = self.start_height.map(|h| h.min(tip));
+        let mut cursor = match booked {
+            Some(c) if from.is_none_or(|f| f <= c) => c,
+            _ => {
+                let c = from.unwrap_or(tip);
+                let mut first = vec![Entry::Cursor { height: c }];
+                // New books: from here on they know every transaction of the pool account (see `payout`).
+                if booked.is_none() {
+                    first.push(Entry::NonceAccepted { up_to: 0 });
+                }
+                first.extend(self.header_hash(c).await?.map(|hash| Entry::Seen { height: c, hash }));
+                journal.append(&first, true)?;
+                if let Some(before) = booked {
+                    tracing::warn!(
+                        from = before,
+                        to = c,
+                        "booking moves forward to --start-height: the blocks between are not booked"
+                    );
+                }
+                c
+            }
         };
-        // One block of lag: the round of block h closes when block h exists, and the share pay of block h concerns round h - 1.
+        // One block of lag: the tip is not booked yet. The share pay of block h concerns the round of block h itself (ADR 0177).
         let limit = tip.saturating_sub(1);
         let mut written = cursor;
+        let mut last = None;
         while cursor < limit {
             let height = cursor + 1;
-            let mut entries = self.book_block(height).await?;
+            let (hash, mut entries) = self.book_block(height).await?;
             if !entries.is_empty() {
                 report.credited +=
                     entries.iter().map(|e| if let Entry::Settled(s) = e { s.amount } else { 0 }).sum::<u64>();
                 // A booked credit is on disk, with the cursor, before the next block is read.
                 entries.push(Entry::Cursor { height });
+                entries.push(Entry::Seen { height, hash: hash.clone() });
                 journal.append(&entries, true)?;
                 written = height;
             }
@@ -324,11 +390,14 @@ impl Settler {
                 .map_err(|_| anyhow::anyhow!("share book lock poisoned"))?
                 .prune_before(height.saturating_sub(SHARE_RETENTION));
             cursor = height;
+            last = Some(hash);
             report.blocks += 1;
         }
         // Blocks that paid the pool nothing only move the cursor, once per run: a crash reads them again, which books nothing.
-        if written < cursor {
-            journal.append(&[Entry::Cursor { height: cursor }], true)?;
+        if written < cursor
+            && let Some(hash) = last
+        {
+            journal.append(&[Entry::Cursor { height: cursor }, Entry::Seen { height: cursor, hash }], true)?;
         }
         Ok(report)
     }

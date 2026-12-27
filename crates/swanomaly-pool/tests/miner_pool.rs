@@ -24,8 +24,9 @@ fn settings(endpoint: &str, payout: String, pool: Option<String>, cache: &std::p
         local_packages: vec![],
         release_key: None,
         builtin: true,
-        gpu: None,
+        gpus: Vec::new(),
         gpu_only: false,
+        simultaneous: false,
         pool,
     }
 }

@@ -102,9 +102,13 @@ export function describeTrace(samples: readonly Sample[], running: boolean): str
   return `Hashrate trace over the last ${Math.round(Math.min(WINDOW_MS, last.t - samples[0]!.t) / 1000)} seconds: ${t === "steady" ? "steady at" : t === "rising" ? "rising to" : "falling to"} ${now}.`;
 }
 
-/** The figure shown beside the trace: the rate while mining, `null` (shown as unknown, never 0) while it is not. */
-export function currentRate(running: boolean, rate: number | undefined): number | null {
-  return running && rate !== undefined && Number.isFinite(rate) ? rate : null;
+/**
+ * The figure shown beside the trace: the rate while mining, `null` (shown as unknown, never 0) while it is not. While a table is
+ * mined (`mining`), 0 means that no batch of it has finished yet: unknown too.
+ */
+export function currentRate(running: boolean, rate: number | undefined, mining = false): number | null {
+  if (!running || rate === undefined || !Number.isFinite(rate)) return null;
+  return mining && rate === 0 ? null : rate;
 }
 
 /** Splits "48.2 kH/s" into its figure and unit, so the unit can be set in a lighter weight. */

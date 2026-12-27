@@ -1,4 +1,4 @@
-// The white paper (version 0.1). The text lives in an internal working paper and is bundled through lib/whitepaper-text.ts.
+// The white paper (version 0.1). The text lives in docs/whitepaper/WHITEPAPER.md and is bundled through lib/whitepaper-text.ts.
 import type { Metadata } from "next";
 
 import { Markdown } from "@/components/Markdown";

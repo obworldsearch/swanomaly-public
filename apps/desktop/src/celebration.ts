@@ -10,6 +10,8 @@ export interface BlockEvent {
   unix: number | null;
   /** How many blocks this session has found, this one included. */
   count: number;
+  /** Told in one line that closes by itself, not with the full card: blocks are coming quickly. */
+  quiet?: boolean;
 }
 
 /**
@@ -20,6 +22,14 @@ export function detectBlock(previous: number | null, m: Pick<MinerStatus, "block
   if (previous === null || m.blocks <= previous) return null;
   if (m.last_block_height === null || !m.last_block_hash || m.last_block_table === null) return null;
   return { height: m.last_block_height, hash: m.last_block_hash, tableId: m.last_block_table, unix: m.last_block_unix, count: m.blocks };
+}
+
+/** The full card covers the window, so it is not put up again for this long after the last one: the blocks in between get one line. */
+export const CARD_EVERY_MS = 10 * 60_000;
+
+/** Whether a new block gets the full card. A card still open is refreshed; after it, the next one waits for `CARD_EVERY_MS`. */
+export function fullCard(cardOpen: boolean, lastCardAt: number | null, now: number): boolean {
+  return cardOpen || lastCardAt === null || now - lastCardAt >= CARD_EVERY_MS;
 }
 
 export interface Prefs {

@@ -1,8 +1,9 @@
 // What the miner is doing, in one answer: running, paused, or needs attention (premium direction, desktop miner).
 // Pure, so every state is unit-tested; the screens only draw the result. Every "needs attention" state carries a
 // plain sentence that says what to do, never a raw error.
-import type { Health, MinerStatus } from "./commands.ts";
+import type { Health, LocalNode, MinerStatus } from "./commands.ts";
 import { explainError } from "./advice.ts";
+import { MINED_COUNT } from "./launch-tables.ts";
 
 export type StatusKind =
   | "no-payout"
@@ -20,7 +21,7 @@ export type StatusKind =
 /** The tone maps to the Badge and Banner tones of the component library. */
 export type StatusTone = "live" | "success" | "warning" | "danger" | "neutral" | "info";
 
-export type Screen = "Dashboard" | "AI" | "Devices" | "Earnings" | "Seals" | "Wallet" | "Network" | "Settings" | "Diagnostics" | "Updates";
+export type Screen = "Dashboard" | "AI" | "Science" | "Devices" | "Earnings" | "Seals" | "Wallet" | "Network" | "Settings" | "Diagnostics" | "Updates";
 
 export type StatusAction = { kind: "start"; label: string } | { kind: "stop"; label: string } | { kind: "open"; label: string; screen: Screen };
 
@@ -49,6 +50,10 @@ export interface StatusInput {
   /** Human name of the table being mined, when known. */
   tableName?: string | null;
   network: string;
+  /** The node on this computer, while mining runs on one. */
+  localNode?: LocalNode | null;
+  /** "On this computer" is the chosen node: the remote node's health says nothing about mining, unless it stands in. */
+  localSelected?: boolean;
 }
 
 const make = (kind: StatusKind, tone: StatusTone, label: string, headline: string, detail: string, action: StatusAction | null): Status => ({
@@ -68,6 +73,37 @@ const NETWORK_NAME: Record<string, string> = { dswnm: "devnet", tswnm: "testnet"
 /** The name of the network a node reports by its address prefix ("swnm" is the mainnet); a name this app does not know is shown as it came. */
 export function networkName(raw: string): string {
   return NETWORK_NAME[raw] ?? raw;
+}
+
+/** Where the node on this computer stands, in one sentence. */
+export function localNodeText(n: LocalNode): string {
+  const at = (h: number) => h.toLocaleString("en-US");
+  if (n.state === "synced") return `The local node is in step at block ${at(n.height)}, ${n.peers} peer(s).${n.fallback ? " Mining still goes through the remote node." : ""}`;
+  const meanwhile = n.fallback ? " Mining goes through the remote node meanwhile." : "";
+  if (n.state === "no_peers") return n.fallback ? `The local node has no peer yet.${meanwhile}` : "The local node has no peer yet: mining waits.";
+  if (n.state === "syncing") return `The local node is syncing: block ${at(n.height)} of ${at(n.best_height)}.${meanwhile || " Mining waits."}`;
+  if (n.state === "stopped") return `The local node stopped: see Diagnostics.${meanwhile}`;
+  return `The local node is starting.${meanwhile}`;
+}
+
+/** Whether other nodes can connect to the node on this computer, in one sentence; `null` when it said nothing. */
+export function reachText(reach: string | undefined, port: number): string | null {
+  if (!reach || reach === "off") return null;
+  if (reach === "searching") return "Not reachable yet: waiting for the router and for other nodes.";
+  if (reach === "no_router") return "Not reachable: no router accepted the request (UPnP is off or not supported). Mining is not affected.";
+  if (reach === "shared_address") return "Not reachable: your provider shares one public address between subscribers. Mining is not affected.";
+  if (reach === "opened") return `Port ${port} is opened or announced, but no node from outside has connected yet: not proven reachable.`;
+  if (reach === "confirmed") return "Reachable: a node from outside has connected to yours.";
+  return "Not reachable: the router stopped forwarding the port. Mining is not affected.";
+}
+
+/** What is added to a running state while the remote node stands in for the node on this computer. */
+function fallbackNote(n: LocalNode | null | undefined): string {
+  if (!n?.fallback) return "";
+  if (n.state === "stopped") return " The node on this computer is not running (see Diagnostics): mining goes through the remote node.";
+  const at = (h: number) => h.toLocaleString("en-US");
+  const where = n.state === "syncing" ? ` (block ${at(n.height)} of ${at(n.best_height)})` : "";
+  return ` Mining goes through the remote node while the node on this computer catches up${where}.`;
 }
 
 /** The network a node answers for when it is not the one the app is set to, or `null` (same network, or a name this app does not know). */
@@ -98,21 +134,29 @@ export function deriveStatus(i: StatusInput): Status {
     return make("error", "danger", "Needs attention", e.title, e.todo, { kind: "open", label: "Open diagnostics", screen: "Diagnostics" });
   }
   if (!i.online) {
-    return make("no-network", "warning", "Offline", "This computer is offline", "Check your internet connection. Mining picks up again by itself as soon as it is back.", null);
+    const then = m.running ? "Mining picks up again by itself as soon as it is back." : "Press Start once it is back.";
+    return make("no-network", "warning", "Offline", "This computer is offline", `Check your internet connection. ${then}`, null);
   }
-  if (i.health && !i.health.node.ok) {
-    return make("node-unreachable", "warning", "Needs attention", "The node is not answering", "Check the node address in Network settings, or try again in a minute. Mining resumes by itself once the node answers.", { kind: "open", label: "Open network settings", screen: "Network" });
+  if (m.running && i.localNode && !i.localNode.fallback && i.localNode.state !== "synced" && i.localNode.state !== "stopped") {
+    return make("connecting", "info", "Syncing", "Waiting for the local node", localNodeText(i.localNode), { kind: "stop", label: "Stop mining" });
+  }
+  if (i.health && !i.health.node.ok && (!i.localSelected || i.localNode?.fallback)) {
+    // Only a miner that is on comes back by itself: a stopped one waits for Start.
+    const then = m.running ? "Mining resumes by itself once the node answers." : "Press Start once the node answers.";
+    return make("node-unreachable", "warning", "Needs attention", "The node is not answering", `Check your internet connection and the node address in Network settings. ${then}`, { kind: "open", label: "Open network settings", screen: "Network" });
   }
   if (i.pausedForHeat) {
     return make("paused-heat", "warning", "Paused", "Paused: the processor is too hot", "Mining resumes by itself when the processor has cooled by 5 °C. Check the fans and the airflow, or choose a lighter power profile.", { kind: "open", label: "Open devices", screen: "Devices" });
   }
   if (m.running) {
-    if (m.network === null) return make("connecting", "info", "Connecting", "Connecting to the node", "This takes a few seconds. Mining starts as soon as the node hands out work.", { kind: "stop", label: "Stop mining" });
-    if (m.table === null) return make("waiting", "info", "Waiting for work", "Waiting for the next table", "The node draws a science table for every block. Mining starts when the draw arrives.", { kind: "stop", label: "Stop mining" });
+    const via = fallbackNote(i.localNode);
+    if (m.network === null) return make("connecting", "info", "Connecting", "Connecting to the node", `Mining starts as soon as the node hands out work. If the node cannot be reached, the app keeps trying by itself.${via}`, { kind: "stop", label: "Stop mining" });
+    if (m.table === null) return make("waiting", "info", "Waiting for work", "Waiting for the next table", `The node draws a science table for every block. Mining starts when the draw arrives.${via}`, { kind: "stop", label: "Stop mining" });
+    if (m.loading_engine) return make("waiting", "info", "Loading", "Loading the engine for this table", `The engine is downloaded if this computer does not have it yet, then checked before it mines.${via}`, { kind: "stop", label: "Stop mining" });
     if (!m.mining_table) {
-      return make("running", "live", "Running", "Waiting for a table it can mine", `This computer has no engine for the table drawn for this block, so it leaves the block to other miners and carries on at the next draw.${i.network === "mainnet" ? " Each of the seven launch tables is drawn one block in seven." : ""}`, { kind: "stop", label: "Stop mining" });
+      return make("running", "live", "Running", "Waiting for a table it can mine", `This computer has no engine for the table drawn for this block, so it leaves the block to other miners and carries on at the next draw.${i.network === "mainnet" ? ` Each of the ${MINED_COUNT} launch tables is drawn one block in ${MINED_COUNT}.` : ""}${via}`, { kind: "stop", label: "Stop mining" });
     }
-    return make("running", "live", "Mining", i.tableName ? `Mining ${i.tableName}` : "Mining", `Searching for blocks and shares on ${i.network}. Each block you win trains the AI of this table.`, { kind: "stop", label: "Stop mining" });
+    return make("running", "live", "Mining", i.tableName ? `Mining ${i.tableName}` : "Mining", `Searching for blocks and shares on ${i.network}. Each block won here adds one training step to this table's AI, computed by full nodes.${via}`, { kind: "stop", label: "Stop mining" });
   }
   if (m.attempts === 0 && m.blocks === 0) {
     return make("ready", "neutral", "Ready", "Ready to mine", "Press Start. The first figures appear within a few seconds.", { kind: "start", label: "Start mining" });

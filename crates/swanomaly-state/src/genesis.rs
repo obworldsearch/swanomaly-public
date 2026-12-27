@@ -26,7 +26,7 @@ use swanomaly_primitives::state::{
 use swanomaly_primitives::transaction::{MultisigPolicy, TableEntry};
 use swanomaly_primitives::{Address, Network};
 
-use crate::exec::{protocol, validate_policy};
+use crate::exec::{founder_policy_floor, protocol, validate_policy};
 use crate::store::{Overlay, StateKey, Store};
 
 /// Everything genesis needs (§6.21).
@@ -143,6 +143,11 @@ pub enum GenesisError {
     /// A multisig policy is malformed.
     #[error("invalid multisig policy")]
     InvalidPolicy,
+    /// A founder policy of a mainnet genesis is below the floor of ADR 0176.
+    #[error(
+        "a mainnet founder policy needs a threshold of at least 2, a spare key, no required key and no shared key half"
+    )]
+    WeakFounderPolicy,
     /// A model of the genesis is malformed: unknown table, bad shape, wrong number of weights or an out-of-range parameter.
     #[error("table {0}: invalid model")]
     InvalidModel(u32),
@@ -204,6 +209,12 @@ pub const LAUNCH_BASE_WEIGHT: u32 = 100;
 #[must_use]
 pub fn weights_are_equal(tables: &[TableEntry]) -> bool {
     tables.windows(2).all(|w| w[0].base_weight == w[1].base_weight)
+}
+
+/// Whether `entry` is a training-only model table of a genesis (ADR 0172): a base weight of 0 and a model that trains it.
+#[must_use]
+pub fn is_training_only(entry: &TableEntry, training: &TrainingGenesis) -> bool {
+    entry.base_weight == 0 && training.models.iter().any(|m| m.table_id == entry.table_id)
 }
 
 /// Whether `tables` is the whole catalogue, the only genesis the family band applies to (ADR 0132).
@@ -278,6 +289,9 @@ fn check(config: &GenesisConfig) -> Result<(), GenesisError> {
         return Err(GenesisError::Difficulty);
     }
     let strict = config.network != Network::Devnet;
+    // ADR 0172: a training-only model table (base weight 0 and a model) is never mined, so it has no engine: no catalogue row, no
+    // package and no calibration to name.
+    let training_only = |t: &TableEntry| is_training_only(t, &config.training);
     let mut ids = BTreeSet::new();
     for t in &config.tables {
         validate_entry(t).map_err(|_| GenesisError::InvalidTable(t.table_id))?;
@@ -285,6 +299,7 @@ fn check(config: &GenesisConfig) -> Result<(), GenesisError> {
             return Err(GenesisError::DuplicateTable(t.table_id));
         }
         if strict
+            && !training_only(t)
             && !CATALOG.iter().any(|r| {
                 r.table_code().is_ok_and(|c| c.table_id() == t.table_id && c.code_bytes().is_ok_and(|b| b == t.code))
             })
@@ -292,6 +307,7 @@ fn check(config: &GenesisConfig) -> Result<(), GenesisError> {
             return Err(GenesisError::NotInCatalog(t.table_id));
         }
         if strict
+            && !training_only(t)
             && (t.manifest_hash == ZERO_HASH || t.package_hash == ZERO_HASH || t.calibration_commitment == ZERO_HASH)
         {
             return Err(GenesisError::UnfilledHashes(t.table_id));
@@ -358,6 +374,10 @@ fn check(config: &GenesisConfig) -> Result<(), GenesisError> {
     }
     for p in [&config.dev_fund_policy, &config.table_council_policy] {
         validate_policy(p).map_err(|_| GenesisError::InvalidPolicy)?;
+        // ADR 0176: a mainnet never starts with a founder policy that one lost or stolen key can freeze or take.
+        if config.network == Network::Mainnet && !founder_policy_floor(p) {
+            return Err(GenesisError::WeakFounderPolicy);
+        }
     }
     Ok(())
 }

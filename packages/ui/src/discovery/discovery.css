@@ -226,7 +226,6 @@
 .dsc-counts > div { padding-left: 18px; border-left: 1px solid var(--theme-control-border); }
 .dsc-counts dt { font-size: 13px; color: var(--theme-text-secondary); }
 .dsc-counts dd { margin: 4px 0 0; font: 500 1.75rem/1.1 var(--font-display); font-variant-numeric: tabular-nums; }
-.dsc-counts .dsc-fine { grid-column: 1 / -1; }
 
 .dsc-never { display: grid; margin: 0; padding: 0; list-style: none; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 @media (min-width: 800px) { .dsc-never { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; } }

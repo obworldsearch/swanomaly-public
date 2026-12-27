@@ -35,6 +35,10 @@ spec-vectors seeds="10" blocks="150":
     # A sequence with the release active and a founder payout address in the genesis (ADR 0164, the mainnet rule when the founder sets one).
     cargo run -q --release -p swanomaly-node --bin spec-vectors -- 103 {{blocks}} "${CARGO_TARGET_DIR:-target}/spec-vectors/payout-103.json" 1 payout
     cargo run -q --release -p swanomaly-node --bin spec-vectors -- 104 {{blocks}} "${CARGO_TARGET_DIR:-target}/spec-vectors/mainnet-104.json" 1 payout mainnet-rules
+    # A sequence with a training-only table (base weight 0, SPA-10), trained on every block (draft of ADR 0172).
+    cargo run -q --release -p swanomaly-node --bin spec-vectors -- 105 {{blocks}} "${CARGO_TARGET_DIR:-target}/spec-vectors/training-only-105.json" 1 payout mainnet-rules training-only
+    # Three tables only, past the activation delay: the Council's delayed deprecations meet the last table (ADR 0174).
+    cargo run -q --release -p swanomaly-node --bin spec-vectors -- 105 2300 "${CARGO_TARGET_DIR:-target}/spec-vectors/council-105.json" 18446744073709551615 - council
     # One long sequence so sponsorship campaigns (720 blocks at least) reach their end. 1,500 blocks also cover a held-out window of the model training (ADR 0142), frozen at block 1439.
     cargo run -q --release -p swanomaly-node --bin spec-vectors -- 101 1500 "${CARGO_TARGET_DIR:-target}/spec-vectors/long-101.json"
 
@@ -133,6 +137,19 @@ fast-sync-devnet:
     cargo build -q --release -p swanomaly-node
     tools/fast-sync-devnet.sh
 
+# Enterprise pilot kit (ADR 0063-0066): one private study end to end, tenant zone and Private Compute Cluster as separate
+# processes, synthetic input, development settings (no confidential hardware). Needs node next to cargo.
+enterprise-pilot dir="":
+    tools/enterprise-pilot.sh {{dir}}
+
+# Enterprise service: its own cargo workspace (enterprise/), never part of the public copy.
+enterprise-lint:
+    cargo fmt --manifest-path enterprise/Cargo.toml -p swanomaly-enterprise -p swanomaly-enterprise-proto -p swanomaly-pcc -p swanomaly-attestation --check
+    cargo clippy --manifest-path enterprise/Cargo.toml --workspace --all-targets -- -D warnings
+
+enterprise-test:
+    cargo test --manifest-path enterprise/Cargo.toml --workspace
+
 # Postgres tests against a throw-away cluster (ADR 0033).
 test-pg:
     tools/test-pg.sh
@@ -192,6 +209,7 @@ lint-rust:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo build -p swanomaly-primitives --no-default-features
     tools/release-deps-check.sh
+    if [ -f enterprise/Cargo.toml ]; then tools/zone-deps-check.sh && python3 tools/enterprise-workspace-check.py && just enterprise-lint; fi
     tools/float-scan.sh
     tools/pqc-gates.sh --gate 1
     just deny

@@ -56,6 +56,16 @@ pub struct Chain {
     pub share_status: String,
     pub block_status: String,
     pub other_miner: Option<Address>,
+    /// `GetNetworkInfo` and `GetTableRegistry` calls that reached the node.
+    pub info_calls: u64,
+    pub registry_calls: u64,
+    /// The node keeps the balance history from this height on.
+    pub history_from: u64,
+    /// When set to (height, nonce), a block holding every transaction sent so far arrives at the next `GetAccount`, between it
+    /// and whatever was read before.
+    pub arrives_at_account: Option<(u64, u64)>,
+    /// `SendTransaction` cannot reach the node.
+    pub send_down: bool,
 }
 
 pub struct Fake {
@@ -75,12 +85,13 @@ pub fn template_reply(t: &Template) -> pb::TemplateReply {
         template: encode(t).unwrap(),
         transactions: borsh::to_vec(&Vec::<SignedTransaction>::new()).unwrap(),
         share_payouts: borsh::to_vec(&Vec::<ShareLeaf>::new()).unwrap(),
+        ..Default::default()
     }
 }
 
 pub fn template(pool: Address, height: u64, prev: [u8; 32], l: i64, b: i64) -> Template {
     Template {
-        version: 1,
+        version: swanomaly_primitives::params::PROTOCOL_VERSION,
         chain_id: NET.chain_id(),
         height,
         prev_hash: prev,
@@ -167,7 +178,17 @@ impl Node for Fake {
         Ok(Response::new(pb::HeaderReply { hash: hash.to_vec(), header: Some(header_pb(&b)), raw: vec![] }))
     }
     async fn get_account(&self, r: Request<pb::AccountRequest>) -> Result<Response<pb::AccountReply>, Status> {
-        let c = self.chain.lock().unwrap();
+        let mut c = self.chain.lock().unwrap();
+        if let Some((height, nonce)) = c.arrives_at_account.take() {
+            let txs: std::collections::BTreeSet<Vec<u8>> = c.sent.iter().cloned().collect();
+            let mut block = block_of(address(200), height, [0; 32], vec![]);
+            block.body.transactions = txs.iter().map(|r| borsh::from_slice(r).unwrap()).collect();
+            let mut hash = [0xc7u8; 32];
+            hash[..8].copy_from_slice(&height.to_le_bytes());
+            c.blocks.insert(height, (block, hash));
+            c.tip = height;
+            c.nonce = nonce;
+        }
         Ok(Response::new(pb::AccountReply {
             address: r.into_inner().address,
             balance: c.spendable,
@@ -181,15 +202,26 @@ impl Node for Fake {
     async fn get_balance_at(&self, r: Request<pb::BalanceAtRequest>) -> Result<Response<pb::BalanceAtReply>, Status> {
         let h = r.into_inner().height;
         let c = self.chain.lock().unwrap();
+        if h < c.history_from {
+            return Err(Status::not_found("not found"));
+        }
         let balance = c.balances.range(..=h).next_back().map_or(0, |(_, b)| *b);
         Ok(Response::new(pb::BalanceAtReply { balance }))
     }
     async fn send_transaction(&self, r: Request<pb::RawRequest>) -> Result<Response<pb::TransactionReply>, Status> {
         let mut c = self.chain.lock().unwrap();
+        if c.send_down {
+            return Err(Status::unavailable("connection lost"));
+        }
         if let Some(why) = &c.refuse_send {
             return Err(Status::invalid_argument(why.clone()));
         }
-        c.sent.push(r.into_inner().raw);
+        let raw = r.into_inner().raw;
+        // As the node's mempool does: no more than 64 nonces above the account's.
+        if borsh::from_slice::<SignedTransaction>(&raw).is_ok_and(|s| s.tx.nonce > c.nonce + 64) {
+            return Err(Status::invalid_argument("nonce gap too large"));
+        }
+        c.sent.push(raw);
         Ok(Response::new(pb::TransactionReply { id: vec![0; 32] }))
     }
     async fn get_template(&self, _: Request<pb::TemplateRequest>) -> Result<Response<pb::TemplateReply>, Status> {
@@ -215,6 +247,7 @@ impl Node for Fake {
         Ok(Response::new(pb::SubmitReply { hash: vec![2; 32], status }))
     }
     async fn get_table_registry(&self, _: Request<pb::Empty>) -> Result<Response<pb::RegistryReply>, Status> {
+        self.chain.lock().unwrap().registry_calls += 1;
         Ok(Response::new(pb::RegistryReply { tables: vec![], sponsorships: vec![] }))
     }
     async fn get_difficulty(&self, _: Request<pb::Empty>) -> Result<Response<pb::DifficultyReply>, Status> {
@@ -224,6 +257,7 @@ impl Node for Fake {
         no()
     }
     async fn get_network_info(&self, _: Request<pb::Empty>) -> Result<Response<pb::NetworkInfoReply>, Status> {
+        self.chain.lock().unwrap().info_calls += 1;
         Ok(Response::new(pb::NetworkInfoReply {
             chain_id: NET.chain_id(),
             network: NET.hrp().into(),
@@ -233,7 +267,7 @@ impl Node for Fake {
             peers: 0,
             mempool_transactions: 0,
             mempool_bytes: 0,
-            protocol_version: 1,
+            protocol_version: swanomaly_primitives::params::PROTOCOL_VERSION,
         }))
     }
     type SubscribeTipsStream = TipStream;
@@ -244,6 +278,12 @@ impl Node for Fake {
         no()
     }
     async fn get_models(&self, _: Request<pb::Empty>) -> Result<Response<pb::ModelsReply>, Status> {
+        no()
+    }
+    async fn get_model_weights(
+        &self,
+        _: Request<pb::ModelWeightsRequest>,
+    ) -> Result<Response<pb::ModelWeightsReply>, Status> {
         no()
     }
 }
@@ -339,6 +379,8 @@ pub async fn start_pool_with(
         network: NET,
         bits,
         fee: Fee::new(fee_bps).unwrap(),
+        scheme: swanomaly_pool::split::Scheme::Proportional,
+        stale_after: std::time::Duration::from_secs(90),
         min_payout: 1,
         rate_per_second,
         max_workers: 8,
@@ -349,6 +391,46 @@ pub async fn start_pool_with(
     let pool_text = cfg.pool_text.clone();
     let state = PoolState::new(cfg, upstream, replay, Arc::clone(&shares), journal);
     tokio::spawn(Arc::clone(&state).follow_upstream());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(serve(Arc::clone(&state), listener, std::future::pending()));
+    Running { url, state, ledger, shares, pool_text }
+}
+
+/// Like [`start_pool`], with the shares file and the stale-work delay given.
+pub async fn start_pool_stale(
+    node_url: &str,
+    pool: Address,
+    dir: &Path,
+    journal: swanomaly_pool::ledger::Journal,
+    stale_after: std::time::Duration,
+) -> Running {
+    let replay: Arc<dyn AttemptReplay> = Arc::new(Stand);
+    let (bits, fee_bps, rate_per_second) = (6, 0, 10_000);
+    let channel = tonic::transport::Endpoint::from_shared(node_url.to_string()).unwrap().connect().await.unwrap();
+    let upstream = Upstream::new(channel);
+    let ledger = Ledger::open(dir).unwrap();
+    let shares = Arc::new(Mutex::new(ShareBook::default()));
+    let cfg = ServerConfig {
+        pool_text: text(&pool),
+        pool,
+        network: NET,
+        bits,
+        fee: Fee::new(fee_bps).unwrap(),
+        scheme: swanomaly_pool::split::Scheme::Proportional,
+        stale_after,
+        min_payout: 1,
+        rate_per_second,
+        max_workers: 8,
+        max_streams_per_client: 4,
+        max_replays: 4,
+        proxies: swanomaly_rpc::TrustedProxies::none(),
+    };
+    let pool_text = cfg.pool_text.clone();
+    let state = PoolState::new(cfg, upstream, replay, Arc::clone(&shares), journal);
+    tokio::spawn(Arc::clone(&state).follow_upstream());
+    // As the binary does: the once-a-second task is what drops stale work.
+    tokio::spawn(Arc::clone(&state).housekeeping());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(serve(Arc::clone(&state), listener, std::future::pending()));

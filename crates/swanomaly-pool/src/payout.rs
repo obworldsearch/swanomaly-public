@@ -11,11 +11,14 @@
 //!   transaction took its nonce, the payment never happened, and the worker is owed it again (review 2026-12-19, P-6);
 //! * the total sent never exceeds the account's spendable balance (the chain's own maturity rule), whatever the books say;
 //! * one payout at a time per data directory (a lock file);
+//! * nothing is paid while the account has used a nonce the books never wrote: a restored or older copy of the books does not know the
+//!   latest payments and would send them again (`accept-nonce` records transactions the operator made by hand);
+//! * one run sends at most [`MAX_PAYMENTS_PER_RUN`] payments, the workers paid longest ago first: the next run pays the others;
 //! * the network fee of each transaction is paid by the pool on top of the amount.
 //!
 //! The pool account must send transactions only through this command, or its nonces and its confirmation test lose their meaning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, bail, ensure};
 use swanomaly_consensus::rules::minimum_fee;
@@ -27,9 +30,15 @@ use swanomaly_primitives::{Address, Network};
 use swanomaly_rpc::grpc::pb;
 
 use crate::keyfile::PoolKey;
-use crate::ledger::{Balance, Books, Entry, Ledger, Paid};
-use swanomaly_primitives::block::Block;
+use crate::ledger::{Balance, Books, Entry, Ledger, Paid, next_nonce};
 use crate::settle::{Upstream, retry};
+use swanomaly_primitives::block::Block;
+
+/// Most payments of one run: the node's mempool takes no transaction more than 64 nonces above the account's (ADR 0013).
+pub const MAX_PAYMENTS_PER_RUN: u64 = 64;
+
+/// How far under its signing tip a payment is looked for: a reorganisation can put it in a lower block.
+const REORG_MARGIN: u64 = 64;
 
 /// A signed transfer.
 pub struct SignedPayment {
@@ -153,11 +162,31 @@ pub struct PayoutReport {
     pub planned: Vec<(String, u64)>,
     /// Payments whose nonce another transaction took: not paid, owed again.
     pub lost: usize,
+    /// Workers left for the next run: this one already sends as many payments as the node's mempool takes.
+    pub deferred: usize,
 }
 
-/// Whether the transaction `id` is in a block of the chain above `from` (the tip when it was written).
-async fn is_on_chain(upstream: &Upstream, id: &[u8; 32], from: u64, tip: u64) -> anyhow::Result<bool> {
-    for height in from.saturating_add(1)..=tip {
+/// What the blocks hold: which of the wanted transactions, and every transaction of the pool account at one of the wanted nonces.
+#[derive(Default)]
+struct OnChain {
+    found: BTreeSet<[u8; 32]>,
+    by_nonce: BTreeMap<u64, ([u8; 32], TxKind)>,
+}
+
+/// Looks for the payments `wanted` (id to nonce) in the blocks from `from` to the tip, read from the tip down.
+async fn find_on_chain(
+    upstream: &Upstream,
+    pool: &Address,
+    wanted: &BTreeMap<[u8; 32], u64>,
+    from: u64,
+    tip: u64,
+) -> anyhow::Result<OnChain> {
+    let mut chain = OnChain::default();
+    let nonces: BTreeSet<u64> = wanted.values().copied().collect();
+    for height in (from.max(1)..=tip).rev() {
+        if chain.found.len() == wanted.len() {
+            break;
+        }
         let reply = retry(|| {
             let mut node = upstream.clone();
             let req = pb::BlockRequest { selector: Some(pb::block_request::Selector::Height(height)) };
@@ -166,11 +195,17 @@ async fn is_on_chain(upstream: &Upstream, id: &[u8; 32], from: u64, tip: u64) ->
         .await
         .with_context(|| format!("get_block {height}: the payment cannot be looked for"))?;
         let block: Block = borsh::from_slice(&reply.raw).context("a block does not decode")?;
-        if block.body.transactions.iter().any(|t| t.tx.id().is_ok_and(|i| i == *id)) {
-            return Ok(true);
+        for stx in block.body.transactions.iter().filter(|t| t.tx.sender == *pool) {
+            let Ok(id) = stx.tx.id() else { continue };
+            if wanted.contains_key(&id) {
+                chain.found.insert(id);
+            }
+            if nonces.contains(&stx.tx.nonce) {
+                chain.by_nonce.insert(stx.tx.nonce, (id, stx.tx.kind.clone()));
+            }
         }
     }
-    Ok(false)
+    Ok(chain)
 }
 
 /// Sends payments of an earlier run again; returns how many the node took (one already in its mempool may be refused, which is fine).
@@ -198,42 +233,89 @@ async fn resend(upstream: &Upstream, unconfirmed: &[&Paid]) -> anyhow::Result<us
 /// A nonce the account has used belongs to some transaction: ours, or another one. "The nonce moved" was taken for "the payment is in a block",
 /// and a payment whose nonce another transaction took was recorded as paid for ever (review 2026-12-19, P-6). Each payment whose nonce is used is
 /// looked for in the blocks since it was sent: found, it is confirmed; not found, it is lost and the worker is owed it again.
+#[allow(clippy::too_many_arguments)]
 async fn reconcile(
     upstream: &Upstream,
     ledger: &Ledger,
     books: &mut Books,
+    pool_text: &str,
+    pool: &Address,
+    network: Network,
+    accepted_nonce: u64,
     account_nonce: u64,
     tip: u64,
     dry_run: bool,
     report: &mut PayoutReport,
 ) -> anyhow::Result<()> {
-    let to_check: Vec<Paid> =
-        books.paid.iter().filter(|p| p.nonce < account_nonce && !books.confirmed.contains(&p.tx)).cloned().collect();
-    let mut resolved = Vec::new();
-    for p in &to_check {
+    let mut to_check: Vec<([u8; 32], Paid)> = Vec::new();
+    for p in books.paid.iter().filter(|p| p.nonce < account_nonce && !books.confirmed.contains(&p.tx)) {
         let id: [u8; 32] =
             hex::decode(&p.tx).ok().and_then(|v| v.try_into().ok()).context("a stored payment id does not decode")?;
-        if is_on_chain(upstream, &id, p.tip, tip).await? {
+        to_check.push((id, p.clone()));
+    }
+    let Some(from) = to_check.iter().map(|(_, p)| p.tip).min() else { return Ok(()) };
+    let wanted: BTreeMap<[u8; 32], u64> = to_check.iter().map(|(id, p)| (*id, p.nonce)).collect();
+    let chain = find_on_chain(upstream, pool, &wanted, from.saturating_sub(REORG_MARGIN), tip).await?;
+    let found = &chain.found;
+    // Not found is only "lost" if the chain that was searched is one where the nonce is still used.
+    let nonce_now = if found.len() == wanted.len() {
+        account_nonce
+    } else {
+        retry(|| {
+            let mut node = upstream.clone();
+            let req = pb::AccountRequest { address: pool_text.to_string() };
+            async move { node.get_account(req).await }
+        })
+        .await
+        .context("get_account")?
+        .nonce
+    };
+    let mut resolved = Vec::new();
+    for (id, p) in &to_check {
+        // The transaction that used the nonce, when the blocks show one the books did not write.
+        let other = chain.by_nonce.get(&p.nonce).filter(|(other, _)| {
+            let other = hex::encode(other);
+            !books.paid.iter().any(|b| b.tx == other)
+        });
+        let same = other.is_some_and(|(_, kind)| {
+            matches!(kind, TxKind::Transfer { to, amount, .. }
+                if *amount == p.amount && to.encode(network).is_ok_and(|to| to == p.worker))
+        });
+        if found.contains(id) || same {
+            // `same`: the very payment under another signature (another copy of the books signed it): the worker has it.
             resolved.push(Entry::Confirmed { tx: p.tx.clone() });
         } else {
+            if let Some((other, _)) = other {
+                ensure!(
+                    p.nonce < accepted_nonce,
+                    "nonce {} was used by transaction {}, which these books do not hold: probably a payment from another copy of the \
+                     books. Nothing is paid. Bring its lines into these books; only if you made this transfer yourself, run \
+                     `accept-nonce --nonce {account_nonce}`",
+                    p.nonce,
+                    hex::encode(other)
+                );
+            }
+            ensure!(
+                nonce_now > p.nonce,
+                "the chain was reorganised during this run: nothing new is paid, run it again"
+            );
             tracing::error!(worker = %p.worker, amount = p.amount, tx = %p.tx, nonce = p.nonce,
                 "the nonce of this payment was used by another transaction: the payment never happened and the worker is owed it again");
             resolved.push(Entry::Lost { tx: p.tx.clone() });
             report.lost += 1;
         }
     }
-    if !resolved.is_empty() {
-        if !dry_run {
-            ledger.money()?.append(&resolved, true)?;
-        }
-        for e in resolved {
-            books.apply(e);
-        }
+    if !dry_run {
+        ledger.money()?.append(&resolved, true)?;
+    }
+    for e in resolved {
+        books.apply(e);
     }
     Ok(())
 }
 
 /// One payout run.
+#[allow(clippy::too_many_lines)]
 pub async fn run(
     upstream: &Upstream,
     ledger: &Ledger,
@@ -259,10 +341,46 @@ pub async fn run(
     .await
     .context("get_account")?;
     let signing = signing_for(key, &pool, pool_text, &account.multisig_policy)?;
-    let mut books: Books = ledger.books()?;
+    // The tip is read after the account: every transaction its nonce counts is then in a block at or under it.
+    let info = retry(|| {
+        let mut node = upstream.clone();
+        async move { node.get_network_info(pb::Empty {}).await }
+    })
+    .await
+    .context("get_network_info")?;
+    let entries = ledger.entries()?;
+    let known = next_nonce(&entries);
+    let accepted =
+        entries.iter().filter_map(|e| if let Entry::NonceAccepted { up_to } = e { Some(*up_to) } else { None }).max();
+    let accepted = accepted.unwrap_or(0);
+    if let Some(known) = known
+        && account.nonce > known
+    {
+        bail!(
+            "the pool account is at nonce {} and these books know of nothing from nonce {known} on: they are older than the last payment, \
+             or the account was used by hand. Nothing is paid. Bring the books up to date; only if you made these transactions yourself, \
+             run `accept-nonce --nonce {}`",
+            account.nonce,
+            account.nonce
+        );
+    }
+    let mut books = Books::from_entries(entries);
     let mut report = PayoutReport { tip: info.height, ..PayoutReport::default() };
 
-    reconcile(upstream, ledger, &mut books, account.nonce, info.height, dry_run, &mut report).await?;
+    reconcile(
+        upstream,
+        ledger,
+        &mut books,
+        pool_text,
+        &pool,
+        network,
+        accepted,
+        account.nonce,
+        info.height,
+        dry_run,
+        &mut report,
+    )
+    .await?;
 
     // Payments not confirmed yet: send them again and wait for them before making new ones.
     let unconfirmed = books.unconfirmed(account.nonce);
@@ -281,11 +399,19 @@ pub async fn run(
     let mut spendable = account.spendable;
     let mut nonce = account.nonce;
     let journal = ledger.money()?;
-    for (worker, amount) in payable(&balances, min_payout) {
+    // Never paid first, then the one paid longest ago: with more workers than one run takes, every one of them gets its turn.
+    let mut due = payable(&balances, min_payout);
+    let last_paid: BTreeMap<&str, usize> = books.paid.iter().enumerate().map(|(i, p)| (p.worker.as_str(), i)).collect();
+    due.sort_by_key(|(worker, _)| last_paid.get(worker.as_str()).copied());
+    for (worker, amount) in due {
         let Ok(to) = Address::decode(&worker, network) else {
             tracing::warn!(%worker, "a worker address is not valid on this network: not paying it");
             continue;
         };
+        if nonce - account.nonce >= MAX_PAYMENTS_PER_RUN {
+            report.deferred += 1;
+            continue;
+        }
         let signed = sign_transfer(key, pool, signing, network, nonce, to, amount)?;
         let cost = amount.saturating_add(signed.fee);
         if cost > spendable {
@@ -373,12 +499,37 @@ pub async fn void(upstream: &Upstream, ledger: &Ledger, pool_text: &str, tx: &st
         Err(s) if s.message().contains("already known") => {
             bail!("the node already holds this payment: it may still be mined, nothing is voided")
         }
-        Err(s) => {
+        Err(s) if s.message().contains("replacement fee") => {
+            bail!("the node holds another transaction under this nonce: wait until it is in a block, nothing is voided")
+        }
+        Err(s) if s.message().contains("nonce already used") => {
+            bail!("the nonce of this payment is used: run a payout, which looks for it in the blocks and settles it")
+        }
+        Err(s) if matches!(s.code(), tonic::Code::FailedPrecondition | tonic::Code::InvalidArgument) => {
             tracing::warn!(tx, error = %s.message(), "payment voided: the node refuses it");
             ledger.money()?.append(&[Entry::Lost { tx: tx.to_string() }], true)?;
             Ok(())
         }
+        Err(s) => Err(s).context("the node did not answer about this payment: nothing is voided"),
     }
+}
+
+/// Records that the transactions of the pool account under `nonce`, unknown to the books, were made by the operator by hand.
+///
+/// # Errors
+/// `nonce` is not the account's nonce now.
+pub async fn accept_nonce(upstream: &Upstream, ledger: &Ledger, pool_text: &str, nonce: u64) -> anyhow::Result<()> {
+    let _lock = ledger.payout_lock().context("payout lock")?;
+    let account = retry(|| {
+        let mut node = upstream.clone();
+        let req = pb::AccountRequest { address: pool_text.to_string() };
+        async move { node.get_account(req).await }
+    })
+    .await
+    .context("get_account")?;
+    ensure!(nonce == account.nonce, "the nonce of the account is {}, not {nonce}", account.nonce);
+    ledger.money()?.append(&[Entry::NonceAccepted { up_to: nonce }], true)?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -106,8 +106,8 @@ mod tests {
         Template {
             version: 1,
             chain_id: CHAIN,
-            height: 6,
-            prev_hash: [0x10; 32],
+            height: 7,
+            prev_hash: [0x11; 32],
             timestamp: 1_799_999_880,
             table_id: 1011,
             table_version: 1,
@@ -128,7 +128,12 @@ mod tests {
             .map(|i| {
                 let template = template(i);
                 let template_hash = template.hash().unwrap();
-                ShareLeaf { template, nonce: [i + 40; 32], trace_digest: [i + 10; 32], ticket: ticket(&[i + 10; 32], &template_hash) }
+                ShareLeaf {
+                    template,
+                    nonce: [i + 40; 32],
+                    trace_digest: [i + 10; 32],
+                    ticket: ticket(&[i + 10; 32], &template_hash),
+                }
             })
             .collect();
         let mut header = BlockHeader {

@@ -4,6 +4,7 @@ import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 
 import { ago, hashrate } from "@swanomaly/ui";
+import { LOCKED_NOTE } from "@swanomaly/wallet";
 
 import { ActivityRow, ActivitySkeleton, EmptyBlock, ErrorBlock, useRows } from "./Activity.tsx";
 import { type Block, api } from "./api.ts";
@@ -13,6 +14,7 @@ import type { Ctx } from "./ctx.ts";
 import { money } from "./money.ts";
 import { Engraved, Rise, Stamp, WaxChip } from "./motion.tsx";
 import { PulseCard } from "./pulse.tsx";
+import { pairingOffered } from "./rigs.ts";
 import { tableName } from "./tables.ts";
 import { usePalette } from "./theme.ts";
 import { Body, Button, Card, Eyebrow, HiddenH1, TextLink } from "./ui.tsx";
@@ -54,7 +56,7 @@ export function Home({ ctx, go }: { ctx: Ctx; go: { send: () => void; receive: (
           <>
             <Figure cygnets={balance} size={52} testID="balance" countKey={ctx.account === "hybrid" ? ctx.accounts.hybrid.address : ctx.accounts.classical.address} />
             {balance === null ? <Body muted small>Your balance could not be read, so it is not shown. It is not zero: it is unknown.</Body> : null}
-            {shown && shown.spendable !== shown.balance ? <Body muted small testID="spendable-line">Spendable now: {money(shown.spendable)}</Body> : null}
+            {shown && shown.spendable !== shown.balance ? <Body muted small testID="spendable-line">Spendable now: {money(shown.spendable)}. {LOCKED_NOTE}</Body> : null}
           </>
         )}
         <AccountSwitcher
@@ -96,7 +98,7 @@ export function Home({ ctx, go }: { ctx: Ctx; go: { send: () => void; receive: (
 
       <Card title="Rigs">
         <WaxChip tone={online.length ? "live" : "neutral"} label={online.length ? "Online" : "No rig online"} />
-        <Body muted>{ctx.rigs.length === 0 ? "No rig paired yet. Every block a paired rig mines also trains the small AI model of its table." : `${online.length} of ${ctx.rigs.length} online · ${hashrate(rate)}`}</Body>
+        <Body muted>{ctx.rigs.length === 0 ? pairingOffered(ctx.network) ? "No rig paired yet. Each block also advances the small AI model of its table by one step." : "Pairing a mining computer is not available yet. Each block also advances the small AI model of its table by one step." : `${online.length} of ${ctx.rigs.length} online · ${hashrate(rate)}`}</Body>
       </Card>
 
       {block ? (

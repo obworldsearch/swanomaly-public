@@ -13,6 +13,7 @@ const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
 export const outbox = {
+  all: (): readonly OutboxEntry[] => entries,
   add(e: OutboxEntry) {
     entries = [e, ...entries.filter((x) => x.id !== e.id)];
     emit();

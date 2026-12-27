@@ -24,3 +24,15 @@ export function tableGroup(id: number): FamilyKey | null {
 
 /** What a block's table is called in a list: its label, or "table N" for an id outside the families. */
 export const tableName = (id: number) => tableLabel(id) ?? `table ${id}`;
+
+const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+/** A small count written out, for a sentence: 7 is "seven". */
+export const countWord = (n: number) => WORDS[n] ?? String(n);
+
+/** The sentence about the tasks that are trained but never mined, from the models the API reports; `null` when it reports none. */
+export function trainingOnlyNote(models: ReadonlyArray<{ code: string; training_only?: boolean }>): string | null {
+  const only = models.filter((m) => m.training_only).map((m) => m.code);
+  if (only.length === 0) return null;
+  return `${only.join(", ")} is training only: it is never mined, and every block of the chain trains its model. That makes ${countWord(LAUNCH_TABLES.length + only.length)} AI training tasks for ${countWord(LAUNCH_TABLES.length)} mined tables.`;
+}
+

@@ -1,6 +1,6 @@
 // Health of each device card: one state, one tone, one sentence that says what is going on and what to do.
 // Pure and unit-tested; the cards only draw it.
-import type { CpuInfo, GpuInfo } from "./commands.ts";
+import type { CpuInfo, DeviceSettings, GpuInfo } from "./commands.ts";
 import type { EngineView } from "./engine-view.ts";
 
 export type DeviceState = "mining" | "idle" | "paused-heat" | "near-limit" | "turned-off" | "no-engine" | "missing";
@@ -45,7 +45,7 @@ export function gpuHealth(g: Pick<GpuInfo, "temperature_c">, i: { enabled: boole
   if (g.temperature_c !== null && g.temperature_c >= i.limitC - HEAT_MARGIN_C) {
     return { state: "near-limit", tone: "warning", label: "Near the limit", detail: `Close to its ${i.limitC} °C limit. Check the airflow, or lower its power limit.` };
   }
-  if (i.mining && e?.kind === "gpu") return { state: "mining", tone: "live", label: "Mining", detail: "Mining this table, within its limits." };
+  if (i.mining && (e?.kind === "gpu" || e?.kind === "both")) return { state: "mining", tone: "live", label: "Mining", detail: "Mining this table, within its limits." };
   return i.mining
     ? { state: "idle", tone: "neutral", label: "Ready", detail: "Detected. The miner picks the card or the processor for each table, whichever has the faster engine." }
     : { state: "idle", tone: "neutral", label: "Idle", detail: "Not mining. Press Start: for each table the miner picks the card or the processor, whichever has the faster engine." };
@@ -62,4 +62,53 @@ export const GPU_MISSING: DeviceHealth = {
 /** Threads that mine and the cores of the machine, as the card says it: "8 of 16 threads". */
 export function threadsText(cpu: Pick<CpuInfo, "threads" | "cores">): string {
   return `${cpu.threads} of ${cpu.cores} threads`;
+}
+
+/** The four ways to mine, over the two device switches and `simultaneous`. */
+export type MiningMode = "auto" | "cpu" | "gpu" | "cpu+gpu";
+
+export const MINING_MODES: readonly { mode: MiningMode; label: string; detail: string }[] = [
+  { mode: "auto", label: "Automatic", detail: "Measures, for each table, the processor, the NVIDIA cards and both together on this computer, and keeps the fastest." },
+  { mode: "cpu", label: "Processor only", detail: "Intel or AMD processor. The graphics cards stay free." },
+  { mode: "gpu", label: "NVIDIA only", detail: "The cards mine alone. A table with no card engine is left to other miners." },
+  { mode: "cpu+gpu", label: "Processor + NVIDIA", detail: "Both mine at the same time, where the table has a card engine; elsewhere the processor mines. On some computers the two share power and cores and their sum is below the cards alone: compare the total rate with Automatic." },
+];
+
+export function miningMode(s: Pick<DeviceSettings, "cpu_enabled" | "gpu_enabled" | "simultaneous">): MiningMode {
+  if (!s.gpu_enabled) return "cpu";
+  if (!s.cpu_enabled) return "gpu";
+  return s.simultaneous ? "cpu+gpu" : "auto";
+}
+
+export function withMode(s: DeviceSettings, mode: MiningMode): DeviceSettings {
+  return { ...s, cpu_enabled: mode !== "gpu", gpu_enabled: mode !== "cpu", simultaneous: mode === "cpu+gpu" };
+}
+
+/** Whether the NVIDIA card of this index mines. */
+export function cardOn(s: Pick<DeviceSettings, "gpu_enabled" | "gpus_off">, index: number): boolean {
+  return s.gpu_enabled && ((s.gpus_off ?? 0) & (1 << index)) === 0;
+}
+
+/** Turns one card on or off; turning one on while the cards are off turns the others off. */
+export function withCard(s: DeviceSettings, index: number, on: boolean, cards: number): DeviceSettings {
+  const all = cards >= 31 ? 0x7fffffff : (1 << cards) - 1;
+  let off = s.gpu_enabled ? (s.gpus_off ?? 0) : all;
+  off = on ? off & ~(1 << index) : off | (1 << index);
+  if ((off & all) === all) {
+    // No card left: the processor mines.
+    return { ...s, gpu_enabled: false, cpu_enabled: true, gpus_off: 0, simultaneous: false };
+  }
+  return { ...s, gpu_enabled: true, gpus_off: off };
+}
+
+/** The rate of one device, or null when it does not mine. */
+export function deviceRate(rates: readonly { device: string; attempts_per_second: number }[] | undefined, device: string): number | null {
+  const r = rates?.find((x) => x.device === device);
+  return r && r.attempts_per_second > 0 ? r.attempts_per_second : null;
+}
+
+/** The position of each card among the NVIDIA cards (the miner's index), null for another vendor. */
+export function nvidiaIndexes(gpus: readonly Pick<GpuInfo, "vendor">[]): (number | null)[] {
+  let next = 0;
+  return gpus.map((g) => (g.vendor === "NVIDIA" ? next++ : null));
 }

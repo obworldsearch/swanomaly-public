@@ -1,7 +1,7 @@
 """Appendix A parameters used by the state transition."""
 
 CYGNETS_PER_SWNM = 100_000_000
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 TARGET_BLOCK_TIME = 120
 MAX_BLOCK_SIZE = 2_000_000
 MEMO_MAX = 64
@@ -21,7 +21,7 @@ L_MIN = 786_432
 L_MAX = 10_485_760
 CAL_STEP = 4_096
 C_T_DIVISOR = 32
-C_T_CLAMP = 262_144
+C_T_CLAMP = 0  # DRAFT-0175: the per-table correction is held at 0
 U_T_DIVISOR = 64  # ADR 0118
 U_T_CLAMP = 262_144
 WORK_OFFSET_MAX = 524_288
@@ -31,8 +31,10 @@ DT_CLAMP_MAX = 720
 SHARE_HASH_OFFSET = 2 * BIT_UNIT
 # ADR 0139 (OPEN-2): every node replays each paid share, so the cap is the worst-case replay work of a block.
 MAX_PAID_SHARES = 128
-# ADR 0168: a paid share gets at most pool / SHARE_POOL_SLOTS; the unpaid part is carried into the next round pool.
-SHARE_POOL_SLOTS = 64
+# ADR 0177: a listed share is worth pool / SHARE_POOL_SLOTS (at least MAX_PAID_SHARES); the unpaid part is carried into the next round
+# pool. The builder of the listing block takes SHARE_PRODUCER_BPS of each share.
+SHARE_POOL_SLOTS = 1_024
+SHARE_PRODUCER_BPS = 5_000
 BEACON_DEPTH = 6
 MTP_WINDOW = 11
 # ADR 0151: 300 s (it was 900 s).

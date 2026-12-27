@@ -43,12 +43,17 @@ export interface ActivityReport {
   elsewhere: number;
 }
 
+/** The active tables that are drawn, one entry per table. A table of weight 0 is training only: no block is ever won on it. */
+export function drawnTables(tables: readonly RegistryTable[]): RegistryTable[] {
+  return [...new Map(tables.filter((t) => t.status === "active" && t.weight !== 0).map((t) => [t.table_id, t] as const)).values()];
+}
+
 /** Counts the blocks of a window per active table. The window is whatever the page holds: it is named next to the figures. */
 export function tableActivity(tables: readonly RegistryTable[], blocks: readonly { height: number; table_id: number }[]): ActivityReport {
   const mined = blocks.filter((b) => b.height > 0);
   const counts = new Map<number, number>();
   for (const b of mined) counts.set(b.table_id, (counts.get(b.table_id) ?? 0) + 1);
-  const active = [...new Map(tables.filter((t) => t.status === "active").map((t) => [t.table_id, t] as const)).values()];
+  const active = drawnTables(tables);
   const ids = new Set(active.map((t) => t.table_id));
   const rows = active
     .map((t): Activity => {
@@ -65,8 +70,8 @@ export function activeTables(tables: readonly RegistryTable[]): number {
   return new Set(tables.filter((t) => t.status === "active").map((t) => t.table_id)).size;
 }
 
-/** True when two or more active tables all carry the same positive draw weight (the registry's own figure). */
+/** True when two or more drawn tables all carry the same positive draw weight (the registry's own figure). */
 export function equalWeights(tables: readonly RegistryTable[]): boolean {
-  const w = [...new Map(tables.filter((t) => t.status === "active").map((t) => [t.table_id, t.weight] as const)).values()];
+  const w = drawnTables(tables).map((t) => t.weight);
   return w.length > 1 && w.every((x) => x !== undefined && x > 0 && x === w[0]);
 }

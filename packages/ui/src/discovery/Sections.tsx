@@ -301,17 +301,19 @@ export function LedgerSection({ ledger, detailBase, counts, rawHref }: { ledger:
         </>
       )}
       {counts ? (
-        <dl className="dsc-counts">
-          <div>
-            <dt>Candidates opened, network-wide</dt>
-            <dd>{whole(counts.candidates)}</dd>
-          </div>
-          <div>
-            <dt>Confirmed, per the published counts</dt>
-            <dd>{whole(counts.confirmed)}</dd>
-          </div>
+        <>
+          <dl className="dsc-counts">
+            <div>
+              <dt>Candidates opened, network-wide</dt>
+              <dd>{whole(counts.candidates)}</dd>
+            </div>
+            <div>
+              <dt>Confirmed, per the published counts</dt>
+              <dd>{whole(counts.confirmed)}</dd>
+            </div>
+          </dl>
           <p className="dsc-fine">Counts published by the founder, with no content. A candidate is not a discovery.</p>
-        </dl>
+        </>
       ) : null}
     </div>
   );

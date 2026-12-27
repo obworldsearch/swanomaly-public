@@ -107,7 +107,7 @@ export default async function BlockPage({ params }: { params: Promise<{ id: stri
       />
 
       <div className="ex-grid-2">
-        <BlockRecord block={b} sharesPaid={detail.shares.length} tables={tables ? tables.map(({ table_id, code, name, family, status }) => ({ table_id, code, name, family, status })) : null} proof={proof ?? null} />
+        <BlockRecord block={b} sharesPaid={detail.shares.length} listingReward={detail.listing_reward} tables={tables ? tables.map(({ table_id, code, name, family, status }) => ({ table_id, code, name, family, status })) : null} proof={proof ?? null} />
       </div>
 
       <section aria-labelledby="txs" className="card">

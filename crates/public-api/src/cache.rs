@@ -126,6 +126,11 @@ impl NodeApi for CachedNode {
         self.models.read(self.fresh, self.patience, self.inner.models()).await
     }
 
+    // Without this line the trait's default answers for the node, and `/v1/ai/{table_id}/weights` is an error for every model.
+    async fn model_weights(&self, table_id: u32, height: Option<u64>) -> Result<Option<crate::AiWeightsView>, String> {
+        self.inner.model_weights(table_id, height).await
+    }
+
     async fn raw_block(&self, height: u64) -> Result<Vec<u8>, String> {
         self.inner.raw_block(height).await
     }
@@ -157,6 +162,20 @@ mod tests {
             tokio::time::sleep(self.delay).await;
             if self.fail { Err("node error".into()) } else { Ok(Vec::new()) }
         }
+        /// "This table has no model": an answer, which the trait's default (an error) is not.
+        async fn model_weights(&self, _: u32, _: Option<u64>) -> Result<Option<crate::AiWeightsView>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+
+    /// The deployed API reads through this wrapper: every read the node answers must reach the node, never the trait's default.
+    #[tokio::test]
+    async fn model_weights_are_asked_of_the_node() {
+        let slow = Arc::new(Slow { delay: Duration::from_millis(1), calls: AtomicU32::new(0), fail: false });
+        let node = CachedNode::new(slow.clone());
+        assert!(node.model_weights(1003, None).await.unwrap().is_none());
+        assert_eq!(slow.calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

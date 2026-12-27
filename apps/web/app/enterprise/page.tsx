@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import { ButtonLink, Callout, Card, Cards, Page, PageHero, Section } from "@/components/blocks";
 
-export const metadata: Metadata = { title: "Enterprise", description: "Studies, return-period curves and event sets for organisations that manage risk." };
+export const metadata: Metadata = { title: "Enterprise", description: "Planned studies, return-period curves and event sets for organisations that manage risk. Not available yet." };
 
 export default function Enterprise() {
   return (
@@ -12,7 +12,7 @@ export default function Enterprise() {
       <PageHero
         eyebrow="Enterprise"
         title="Rare-event studies for people who manage risk"
-        lead="Insurers and reinsurers already price risk with catalogues of simulated events. Swanomaly produces such catalogues with verifiable timestamps."
+        lead="Insurers and reinsurers already price risk with catalogues of simulated events. Swanomaly is designed to produce such catalogues, where anyone can run a winning attempt again to check it. Studies for organisations are not available yet."
         seed={19}>
         <ButtonLink href="/contact">Contact us</ButtonLink>
       </PageHero>
@@ -33,7 +33,10 @@ export default function Enterprise() {
           </Card>
         </Cards>
       </Section>
-      <Section id="offer" eyebrow="What it offers" title="Studies, curves and private compute">
+      <Section id="offer" eyebrow="What is planned" title="Studies, curves and private compute">
+        <Callout tone="info" title="Not available yet">
+          <p>An API server for this platform exists in a development version. It is not hosted, so no study, data set, private compute or timestamp service is offered today, and no price or date is set. No confidential processing on attested hardware is offered or claimed. What follows is the plan.</p>
+        </Callout>
         <ul className="list-disc pl-24">
           <li>Exceedance curves and return levels with confidence intervals, for licensed tables.</li>
           <li>Sponsored campaigns on public tables: a sponsor raises a table’s draw weight for a time. The weight a sponsor adds to one table is capped at 5 % of the draw, and all sponsorships together at 40 %; with the seven launch tables of equal weight, a sponsorship can raise one table from about 14 % to about 18.5 % of the draw at the most.</li>

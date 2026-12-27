@@ -5,19 +5,20 @@
 //! stateful checks, then writes. A transaction either applies completely or returns an error
 //! before its first write, so callers only need the overlay journal as a safety net.
 
-use swanomaly_consensus::registry::validate_entry;
 use swanomaly_consensus::rules::minimum_fee;
 use swanomaly_consensus::sponsorship::{WeightSnapshot, sponsor};
 use swanomaly_crypto::{auth, ed25519};
 use swanomaly_primitives::Address;
-use swanomaly_primitives::address::protocol_accounts::{BURN, DEV_FUND_VESTING, SPONSORSHIP_POOL, TABLE_COUNCIL};
+use swanomaly_primitives::address::protocol_accounts::{
+    BURN, DEV_FUND, DEV_FUND_VESTING, SPONSORSHIP_POOL, TABLE_COUNCIL,
+};
 use swanomaly_primitives::hash::{Hash, encode};
 use swanomaly_primitives::params::{MEMO_MAX, REGISTRY_ACTIVATION_DELAY};
 use swanomaly_primitives::state::{
     ScheduledChange, Sponsorship, TABLE_ACTIVE, TABLE_DEPRECATED, TABLE_RETIRED, TABLE_SCHEDULED, TableState,
 };
 use swanomaly_primitives::transaction::{
-    AuthKey, KeySignature, MultisigPolicy, RegistryAction, SignedTransaction, Transaction, TxKind,
+    AuthKey, KeySignature, MultisigPolicy, RegistryAction, SignedTransaction, Transaction, TxKind, key_rotation_message,
 };
 
 use crate::error::TxError;
@@ -69,6 +70,43 @@ pub fn validate_policy(policy: &MultisigPolicy) -> Result<(), TxError> {
     Ok(())
 }
 
+/// The floor of a founder policy (ADR 0176), at a mainnet genesis and after every replacement: at least two signatures, at least one key
+/// more than the threshold, no required key (so that one stolen key can do nothing and one lost key freezes nothing), and no Ed25519
+/// half and no ML-DSA-65 half appearing twice. Two entries built on one secret (an Ed25519 key and a hybrid key with the same Ed25519
+/// half, say) would let one stolen secret count twice, and one lost secret take two keys away, which in 2 of 3 freezes the account.
+#[must_use]
+pub fn founder_policy_floor(policy: &MultisigPolicy) -> bool {
+    let halves = |k: &AuthKey| match k {
+        AuthKey::Ed25519(ed) => (*ed, None),
+        AuthKey::Hybrid { ed25519, ml_dsa_65 } => (*ed25519, Some(ml_dsa_65.clone())),
+    };
+    let independent = policy.keys.iter().enumerate().all(|(i, a)| {
+        let (ed, ml) = halves(a);
+        policy.keys.iter().skip(i + 1).all(|b| {
+            let (other_ed, other_ml) = halves(b);
+            ed != other_ed && (ml.is_none() || ml != other_ml)
+        })
+    });
+    policy.threshold >= 2
+        && policy.keys.len() > usize::from(policy.threshold)
+        && policy.required.is_empty()
+        && independent
+}
+
+/// Whether a founder account may move from `current` to `new` by a `MultisigRotate` (ADR 0176): `new` holds the floor, and an account
+/// that holds only hybrid keys never goes back to a key without the post-quantum half.
+/// Public so that the founder tool refuses, before anyone signs, what the node would refuse.
+#[must_use]
+pub fn rotation_allowed(current: &MultisigPolicy, new: &MultisigPolicy) -> bool {
+    let hybrid = |p: &MultisigPolicy| p.keys.iter().all(|k| matches!(k, AuthKey::Hybrid { .. }));
+    founder_policy_floor(new) && (hybrid(new) || !hybrid(current))
+}
+
+/// The accounts whose policy is the founder's: replaced only by `MultisigRotate`.
+fn founder_account(address: &Address) -> bool {
+    [TABLE_COUNCIL, DEV_FUND, DEV_FUND_VESTING].iter().any(|name| *address == protocol(name))
+}
+
 /// Checks that need no state. Returns the transaction id (the signing message).
 pub fn check_stateless(stx: &SignedTransaction, chain_id: u32) -> Result<Hash, TxError> {
     let tx: &Transaction = &stx.tx;
@@ -92,6 +130,16 @@ pub fn check_stateless(stx: &SignedTransaction, chain_id: u32) -> Result<Hash, T
     match &tx.kind {
         TxKind::Transfer { memo, .. } if memo.len() > MEMO_MAX => return Err(TxError::MemoTooLong),
         TxKind::MultisigCreate { policy } | TxKind::MultisigUpdate { policy } => validate_policy(policy)?,
+        TxKind::MultisigRotate { policy, proofs } => {
+            validate_policy(policy)?;
+            if proofs.len() != policy.keys.len() {
+                return Err(TxError::InvalidPolicy);
+            }
+            let message = key_rotation_message(tx.chain_id, &tx.sender, tx.nonce, policy)?;
+            for (key, proof) in policy.keys.iter().zip(proofs) {
+                auth::verify(key, &message, proof)?;
+            }
+        }
         _ => {}
     }
     Ok(id)
@@ -107,7 +155,9 @@ pub fn satisfies(policy: &MultisigPolicy, sigs: &[KeySignature]) -> bool {
     keys_match && sigs.len() >= usize::from(policy.threshold) && required
 }
 
-fn authorise(
+/// Public so that the transaction pool asks the same question as execution: a signature that is valid but not the
+/// sender's must never take a sender's nonce in the pool.
+pub fn authorise(
     sender: &Address,
     policy: Option<&MultisigPolicy>,
     kind: &TxKind,
@@ -131,11 +181,14 @@ fn authorise(
     if ok { Ok(()) } else { Err(TxError::Unauthorised) }
 }
 
-/// Which senders may send which kinds (ADR 0013).
-fn check_sender(sender: &Address, kind: &TxKind) -> Result<(), TxError> {
+/// Which senders may send which kinds (ADR 0013). Public so that the transaction pool runs this very check.
+pub fn check_sender(sender: &Address, kind: &TxKind) -> Result<(), TxError> {
     let council = *sender == protocol(TABLE_COUNCIL);
     match kind {
         TxKind::RegistryUpdate { .. } if !council => Err(TxError::WrongSender),
+        TxKind::MultisigRotate { .. } if !founder_account(sender) => Err(TxError::WrongSender),
+        // A founder policy is replaced only with proof that the new keys sign (ADR 0176).
+        TxKind::MultisigUpdate { .. } if founder_account(sender) => Err(TxError::InvalidPolicy),
         _ => Ok(()),
     }
 }
@@ -163,7 +216,7 @@ pub fn apply(view: &mut Overlay<'_>, ctx: &TxContext, stx: &SignedTransaction) -
     }
 
     // Validate the kind completely before the first write.
-    let effect = plan(view, ctx, &id, &tx.kind)?;
+    let effect = plan(view, ctx, &id, &tx.kind, account.multisig.as_ref())?;
     if sponsor && tx.sender == protocol(DEV_FUND_VESTING) {
         let mut fv = view.founder_vesting()?;
         fv.sponsored = fv.sponsored.checked_add(spend).ok_or(TxError::Overflow)?;
@@ -172,12 +225,26 @@ pub fn apply(view: &mut Overlay<'_>, ctx: &TxContext, stx: &SignedTransaction) -
 
     account.balance -= spend;
     account.nonce = account.nonce.checked_add(1).ok_or(TxError::Overflow)?;
-    if let TxKind::MultisigCreate { policy } | TxKind::MultisigUpdate { policy } = &tx.kind {
+    if let TxKind::MultisigCreate { policy }
+    | TxKind::MultisigUpdate { policy }
+    | TxKind::MultisigRotate { policy, .. } = &tx.kind
+    {
         account.multisig = Some(policy.clone());
     }
     view.set_account(&tx.sender, &account)?;
     effect.write(view)?;
     Ok(tx.fee)
+}
+
+/// Whether a sponsorship could be applied to this state, caps included: the pool's admission check (node policy).
+pub fn check_sponsorship(
+    view: &Overlay<'_>,
+    ctx: &TxContext,
+    table_id: u32,
+    amount: u64,
+    duration: u32,
+) -> Result<(), TxError> {
+    plan_sponsor(view, ctx, &[0; 32], table_id, amount, duration).map(|_| ())
 }
 
 /// State changes of a validated transaction kind.
@@ -213,10 +280,20 @@ impl Effect {
     }
 }
 
-fn plan(view: &Overlay<'_>, ctx: &TxContext, id: &Hash, kind: &TxKind) -> Result<Effect, TxError> {
+fn plan(
+    view: &Overlay<'_>,
+    ctx: &TxContext,
+    id: &Hash,
+    kind: &TxKind,
+    current: Option<&MultisigPolicy>,
+) -> Result<Effect, TxError> {
     match kind {
         TxKind::Transfer { to, amount, .. } => Ok(Effect::Credit(*to, *amount)),
         TxKind::MultisigCreate { .. } | TxKind::MultisigUpdate { .. } => Ok(Effect::None),
+        TxKind::MultisigRotate { policy, .. } => match current {
+            Some(current) if rotation_allowed(current, policy) => Ok(Effect::None),
+            _ => Err(TxError::InvalidPolicy),
+        },
         TxKind::SponsorTable { table_id, amount, duration_blocks } => {
             plan_sponsor(view, ctx, id, *table_id, *amount, *duration_blocks)
         }
@@ -261,39 +338,40 @@ fn plan_sponsor(
     Ok(Effect::Sponsor { burned: s.burned, to_pool: s.to_pool, table, sponsorship })
 }
 
+/// Whether a table other than `table_id` can be drawn (Active, base weight above 0). With none, no block has a table, so no block
+/// can carry the transaction that would bring one back: the chain would be stopped for good (ADR 0174).
+fn another_table_can_be_drawn(view: &Overlay<'_>, table_id: u32) -> Result<bool, TxError> {
+    Ok(view
+        .tables()?
+        .iter()
+        .any(|t| t.entry.table_id != table_id && t.status == TABLE_ACTIVE && t.entry.base_weight > 0))
+}
+
 fn plan_registry(view: &Overlay<'_>, ctx: &TxContext, action: &RegistryAction) -> Result<Effect, TxError> {
+    // An Upgrade carries a base weight too: it would give a training-only table the draw weight a Reweight is refused.
+    if let RegistryAction::Upgrade(e) = action
+        && e.base_weight > 0
+        && view.table(e.table_id)?.is_some_and(|t| t.entry.base_weight == 0)
+    {
+        return Err(TxError::TrainingOnlyTable);
+    }
     let delayed = ctx.height + REGISTRY_ACTIVATION_DELAY;
     let live = |id: u32| -> Result<TableState, TxError> {
         view.table(id)?.filter(|t| t.status != TABLE_RETIRED).ok_or(TxError::UnknownTable)
     };
     match action {
-        RegistryAction::Add(entry) => {
-            validate_entry(entry)?;
-            if view.table(entry.table_id)?.is_some() {
-                return Err(TxError::InvalidRegistryAction);
-            }
-            if entry.activation_height < delayed {
-                return Err(TxError::ActivationTooEarly);
-            }
-            let scheduled =
-                TableState { entry: entry.clone(), status: TABLE_SCHEDULED, c_t: 0, u_t: 0, sponsored_weight: 0 };
-            Ok(Effect::Schedule(entry.activation_height, ScheduledChange::Registry(action.clone()), Some(scheduled)))
-        }
-        RegistryAction::Upgrade(entry) => {
-            validate_entry(entry)?;
-            let current = live(entry.table_id)?;
-            if current.status == TABLE_DEPRECATED || entry.version <= current.entry.version {
-                return Err(TxError::InvalidRegistryAction);
-            }
-            if entry.activation_height < delayed {
-                return Err(TxError::ActivationTooEarly);
-            }
-            Ok(Effect::Schedule(entry.activation_height, ScheduledChange::Registry(action.clone()), None))
-        }
+        // A table or a new version is playable only with its simulator and calibration curve, which are node software, and consensus cannot
+        // know what a node carries. Drawn without them it stops the chain at that height, so both arrive with a release, never by a
+        // transaction (ADR 0174).
+        RegistryAction::Add(_) | RegistryAction::Upgrade(_) => Err(TxError::InvalidRegistryAction),
         RegistryAction::Reweight { table_id, base_weight, activation_height } => {
-            live(*table_id)?;
+            let current = live(*table_id)?;
             if *base_weight == 0 {
                 return Err(TxError::InvalidRegistryAction);
+            }
+            // A table of weight 0 is training only (ADR 0127): it has no attempt to play, so drawn it stops the chain.
+            if current.entry.base_weight == 0 {
+                return Err(TxError::TrainingOnlyTable);
             }
             if *activation_height < delayed {
                 return Err(TxError::ActivationTooEarly);
@@ -303,6 +381,9 @@ fn plan_registry(view: &Overlay<'_>, ctx: &TxContext, action: &RegistryAction) -
         RegistryAction::Deprecate { table_id, emergency } => {
             let mut current = live(*table_id)?;
             if current.status != TABLE_ACTIVE && current.status != TABLE_SCHEDULED {
+                return Err(TxError::InvalidRegistryAction);
+            }
+            if !another_table_can_be_drawn(view, *table_id)? {
                 return Err(TxError::InvalidRegistryAction);
             }
             if *emergency {
@@ -346,7 +427,11 @@ pub fn apply_scheduled_registry(view: &mut Overlay<'_>, action: &RegistryAction)
             table.u_t = 0;
         }
         RegistryAction::Reweight { base_weight, .. } => table.entry.base_weight = *base_weight,
-        RegistryAction::Deprecate { .. } if table.status == TABLE_ACTIVE || table.status == TABLE_SCHEDULED => {
+        // Checked again here: several delayed deprecations are each accepted while the others are still pending.
+        RegistryAction::Deprecate { .. }
+            if (table.status == TABLE_ACTIVE || table.status == TABLE_SCHEDULED)
+                && another_table_can_be_drawn(view, id)? =>
+        {
             table.status = TABLE_DEPRECATED;
         }
         _ => return Ok(()),

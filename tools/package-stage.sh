@@ -63,7 +63,7 @@ for dir in "${TABLES[@]}"; do
     out="$STAGE/tables/$code"; mkdir -p "$out/engines"
     "$BIN/swanomaly-pkg" manifest --from "$dir/manifest.toml" --out "$out/manifest.public.toml" >/dev/null
     if [ "$code" = atm-11-v1 ]; then
-        tools/build-engines.sh "$out/engines" >/dev/null
+        bash tools/build-engines.sh "$out/engines" >/dev/null
     else
         crate="engine-${code}"; lib="lib${crate//-/_}.so"
         cargo build -q --release -p "$crate"

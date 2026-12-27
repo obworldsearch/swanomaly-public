@@ -4,6 +4,7 @@ from blake3 import blake3
 
 ADDRESS = "swanomaly/v1/address"
 ADDRESS_HYBRID = "swanomaly/v1/address-hybrid"  # ADR 0134
+KEY_ROTATION = "swanomaly/v1/key-rotation"  # ADR 0176
 BLOCK = "swanomaly/v1/block"
 BEACON = "swanomaly/v1/beacon"
 TEMPLATE = "swanomaly/v1/template"

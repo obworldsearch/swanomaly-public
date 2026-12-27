@@ -1,4 +1,4 @@
-//! `swanomaly-pool`: the reference pool. See an internal working paper.
+//! `swanomaly-pool`: the reference pool. See `docs/POOL-OPERATORS.md`.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use swanomaly_pool::keyfile::{self, PoolKey};
 use swanomaly_pool::ledger::Ledger;
 use swanomaly_pool::server::{PoolState, ServerConfig, serve};
 use swanomaly_pool::settle::{Settler, Upstream, retry};
-use swanomaly_pool::split::Fee;
+use swanomaly_pool::split::{ALL_BPS, Fee, MAX_LOYALTY_ROUNDS, Scheme};
 use swanomaly_pool::{DEFAULT_POOL_SHARE_BITS, payout};
 use swanomaly_primitives::{Address, Network};
 use swanomaly_rpc::grpc::pb;
@@ -53,6 +53,18 @@ enum Command {
         /// Pool fee in basis points (100 = 1 %); the hard cap is 1000 (10 %).
         #[arg(long, default_value_t = 0)]
         fee_bps: u32,
+        /// Accounting scheme: `prop` splits every reward by the pool shares of its round; `solo` gives a block's reward to its finder and
+        /// the pay of a paid share to its sender.
+        #[arg(long, value_enum, default_value_t = SchemeArg::Prop)]
+        scheme: SchemeArg,
+        /// With `--scheme solo`: the part of the block reward (after the fee) that goes to the finder, in basis points; the rest is
+        /// split by the pool shares of the round (9000 = 90 % to the finder).
+        #[arg(long, default_value_t = ALL_BPS, value_parser = clap::value_parser!(u32).range(0..=10_000))]
+        solo_finder_bps: u32,
+        /// With `--scheme solo` and `--solo-finder-bps` under 10000: split the rest by the pool shares of this many rounds (the
+        /// block's own and the ones before), not of the block's round only ("solo loyalty"). 0: the block's round.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=i64::from(MAX_LOYALTY_ROUNDS)))]
+        solo_loyalty_rounds: u32,
         /// Smallest payout, cygnets (1 SWNM = 100,000,000 cygnets); stated to the workers, used by `payout` as its default.
         #[arg(long, default_value_t = 10_000_000)]
         min_payout: u64,
@@ -66,10 +78,14 @@ enum Command {
         /// Most work streams open at once.
         #[arg(long, default_value_t = 1000)]
         max_workers: usize,
+        /// Most work streams one client address keeps open: raise it for farms with many miners behind one address.
+        #[arg(long, default_value_t = 32)]
+        max_streams_per_address: usize,
         /// Seconds between two bookings of the chain's credits.
         #[arg(long, default_value_t = 30)]
         settle_interval_secs: u64,
-        /// First start only: book the blocks above this height (default: the tip, rewards before the pool ran are not its workers').
+        /// Book the blocks above this height: where a first start begins (default: the tip, rewards before the pool ran are not its
+        /// workers'), and, when the books stop below it, where a later start goes on (after an outage longer than the node's history).
         #[arg(long)]
         start_height: Option<u64>,
     },
@@ -94,6 +110,15 @@ enum Command {
         /// The transaction id (hex) shown when the node refused the payment.
         #[arg(long)]
         tx: String,
+    },
+    /// Records transactions of the pool account made outside this tool, without which `payout` refuses to pay. Never use it to get past
+    /// books that are older than the last payment: that pays twice.
+    AcceptNonce {
+        #[command(flatten)]
+        common: Common,
+        /// The account's nonce now, as `payout` states it.
+        #[arg(long)]
+        nonce: u64,
     },
     /// Prints what each worker has earned, what has matured and what has been paid.
     Owed {
@@ -123,8 +148,22 @@ enum Command {
     },
 }
 
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq)]
+enum SchemeArg {
+    /// Proportional per round.
+    Prop,
+    /// Solo, with an optional part shared (`--solo-finder-bps`).
+    Solo,
+}
+
 async fn connect(url: &str) -> anyhow::Result<Upstream> {
-    let mut endpoint = Endpoint::from_shared(url.to_string())?;
+    // Keep-alive: a connection to a remote node that died in silence is closed and opened again.
+    let mut endpoint = Endpoint::from_shared(url.to_string())?
+        .connect_timeout(Duration::from_secs(10))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
+        .http2_keep_alive_interval(Duration::from_secs(30))
+        .keep_alive_timeout(Duration::from_secs(10))
+        .keep_alive_while_idle(true);
     if url.starts_with("https://") {
         endpoint = endpoint.tls_config(ClientTlsConfig::new().with_native_roots())?;
     }
@@ -198,6 +237,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             println!("payment {tx} voided: the worker is owed it again");
             Ok(())
         }
+        Command::AcceptNonce { common, nonce } => {
+            let upstream = connect(&common.upstream).await?;
+            let ledger = Ledger::open(&common.data_dir)?;
+            payout::accept_nonce(&upstream, &ledger, &common.pool_address, nonce).await?;
+            println!("nonce {nonce} accepted");
+            Ok(())
+        }
         Command::Payout { common, key_file, min_payout, dry_run } => {
             let upstream = connect(&common.upstream).await?;
             let key = PoolKey::read(&key_file)?;
@@ -211,11 +257,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("paid {amount} cygnets to {worker} (transaction {tx})");
             }
             println!(
-                "sent {}, sent again {}, not funded {}, under the minimum {}",
+                "sent {}, sent again {}, not funded {}, under the minimum {}, left for the next run {}",
                 report.sent.len(),
                 report.resent,
                 report.unfunded,
-                report.below_minimum
+                report.below_minimum,
+                report.deferred
             );
             Ok(())
         }
@@ -224,14 +271,30 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             listen,
             pool_share_bits,
             fee_bps,
+            scheme,
+            solo_finder_bps,
+            solo_loyalty_rounds,
             min_payout,
             rate_per_second,
             trusted_proxies,
             max_workers,
+            max_streams_per_address,
             settle_interval_secs,
             start_height,
         } => {
             let fee = Fee::new(fee_bps)?;
+            ensure!(
+                scheme == SchemeArg::Solo || solo_finder_bps == ALL_BPS,
+                "--solo-finder-bps only applies to --scheme solo"
+            );
+            ensure!(
+                solo_loyalty_rounds == 0 || (scheme == SchemeArg::Solo && solo_finder_bps < ALL_BPS),
+                "--solo-loyalty-rounds splits what the finder does not get: it needs --scheme solo and --solo-finder-bps under 10000"
+            );
+            let scheme = match scheme {
+                SchemeArg::Prop => Scheme::Proportional,
+                SchemeArg::Solo => Scheme::Solo { finder_bps: solo_finder_bps, loyalty_rounds: solo_loyalty_rounds },
+            };
             ensure!(
                 pool_share_bits <= miner_core::MAX_POOL_SHARE_BITS,
                 "--pool-share-bits is at most {}",
@@ -252,16 +315,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 network,
                 bits: pool_share_bits,
                 fee,
+                scheme,
+                stale_after: Duration::from_secs(90),
                 min_payout,
                 rate_per_second,
                 max_workers,
-                max_streams_per_client: 32,
+                max_streams_per_client: max_streams_per_address,
                 max_replays: std::thread::available_parallelism().map_or(2, std::num::NonZero::get),
                 proxies: swanomaly_rpc::TrustedProxies::parse(&trusted_proxies)?,
             };
             tracing::info!(
                 %listen, pool = %cfg.pool_text, ?network, tip, pool_share_bits, fee_bps, min_payout,
-                scheme = swanomaly_pool::split::SCHEME,
+                scheme = %cfg.scheme.name(),
                 "pool starting"
             );
             if !listen.ip().is_loopback() {
@@ -269,7 +334,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             let state =
                 PoolState::new(cfg, upstream.clone(), Arc::new(ReferenceReplay), Arc::clone(&shares), ledger.shares()?);
-            let settler = Settler { upstream, ledger, shares, pool, network, fee, start_height, final_heights: Mutex::default() };
+            let settler = Settler {
+                upstream,
+                ledger,
+                shares,
+                pool,
+                network,
+                fee,
+                scheme,
+                start_height,
+                final_heights: Mutex::default(),
+            };
             let tasks = [
                 tokio::spawn(Arc::clone(&state).follow_upstream()),
                 tokio::spawn(Arc::clone(&state).housekeeping()),

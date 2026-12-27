@@ -6,7 +6,7 @@ use swanomaly_primitives::{Address, Network};
 
 use crate::vault::{self, SecretStore, VaultError};
 use crate::wallet;
-use crate::{App, LogBuffer, PowerProfile};
+use crate::{App, AppConfig, LogBuffer, PowerProfile};
 
 // SLIP-0010, "Test vector 1 for ed25519" (satoshilabs/slips, slip-0010.md); the same vectors
 // guard @swanomaly/wallet.
@@ -115,6 +115,44 @@ fn vault_round_trip_and_refusals() {
 fn power_profiles() {
     assert_eq!([PowerProfile::Quiet, PowerProfile::Balanced, PowerProfile::Max].map(|p| p.threads(16)), [4, 8, 16]);
     assert_eq!(PowerProfile::Quiet.threads(2), 1, "at least one thread");
+}
+
+/// Starting with Windows does not start mining: only the user's separate choice does, and then only for mining that was on.
+#[tokio::test]
+async fn mining_is_resumed_after_a_sign_in_only_if_asked_and_if_it_was_on() {
+    assert!(!AppConfig::default().mine_at_sign_in, "off by default");
+    let dir = std::env::temp_dir().join(format!("swanomaly-resume-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = AppConfig { node: "http://127.0.0.1:9".into(), local_node: false, ..AppConfig::default() };
+    let app =
+        || App::with_default(dir.clone(), SecretStore::Dir(dir.join("secrets")), LogBuffer::default(), config.clone());
+    let running = async |app: &App| app.dispatch("state", json!(null)).await.unwrap()["miner"]["running"].clone();
+    let first = app();
+    let address = "dswnm1q8c08zph7683rfnmxvvyflfft89gvfk9x52zhaxh";
+    first.dispatch("wallet_payout_only", json!({ "address": address })).await.unwrap();
+    first.dispatch("miner_start", json!(null)).await.unwrap();
+    assert!(dir.join("resume-mining").exists());
+    // Mining was on as the computer stopped, but the user did not ask for it to resume.
+    drop(first);
+    let second = app();
+    second.resume_mining().unwrap();
+    assert_eq!(running(&second).await, false, "not asked: not started");
+    // Asked: the next sign-in takes mining up again and keeps trying although no node answers.
+    let mut asked = second.config();
+    asked.mine_at_sign_in = true;
+    second.dispatch("config_save", serde_json::to_value(&asked).unwrap()).await.unwrap();
+    drop(second);
+    let third = app();
+    third.resume_mining().unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert!(third.logs.lines().iter().any(|l| l.contains("reconnecting")), "a resumed run keeps trying");
+    // Stopped by the user: asked or not, the next sign-in leaves it stopped.
+    third.dispatch("miner_stop", json!(null)).await.unwrap();
+    assert!(!dir.join("resume-mining").exists());
+    let fourth = app();
+    fourth.resume_mining().unwrap();
+    assert_eq!(running(&fourth).await, false, "stopped by the user: not resumed");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -299,6 +337,54 @@ fn the_mainnet_release_key_is_a_valid_key_and_not_the_testnets() {
     assert!(crate::mainnet_missing().iter().all(|m| !m.to_lowercase().contains("release")));
 }
 
+/// The testnet is closed: a first run is on the mainnet, open or not, and a download that carries a network folder (with its
+/// node) starts with its own node.
+#[test]
+fn a_first_run_is_never_on_the_closed_testnet() {
+    let dir = std::env::temp_dir().join(format!("swanomaly-first-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("packages")).unwrap();
+    let c = crate::AppConfig::first_run(&dir);
+    assert_eq!((c.network.as_str(), c.local_node), ("mainnet", false));
+    // A real mainnet download: a genesis, no TEST-NETWORK file.
+    std::fs::write(dir.join("genesis.json"), "{}").unwrap();
+    let c = crate::AppConfig::first_run(&dir);
+    assert_eq!((c.network.as_str(), c.local_node), ("mainnet", true));
+    assert!(!c.node.is_empty() || crate::AppConfig::public_mainnet().is_none(), "the public node stays the fallback");
+    std::fs::write(dir.join("TEST-NETWORK"), "test").unwrap();
+    let c = crate::AppConfig::first_run(&dir);
+    assert_eq!((c.network.as_str(), c.local_node), ("mainnet", true));
+    for name in ["b.aurpkg", "a.aurpkg", "note.txt"] {
+        std::fs::write(dir.join("packages").join(name), "x").unwrap();
+    }
+    let names: Vec<String> = swanomaly_miner::node::bundled_packages(&dir)
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["a.aurpkg", "b.aurpkg"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Saved testnet settings move to an open mainnet and keep the device settings; anything else, or a mainnet still closed, is kept.
+#[test]
+fn saved_testnet_settings_move_to_an_open_mainnet_only() {
+    let mainnet = crate::AppConfig {
+        network: "mainnet".into(),
+        node: "https://node.example.invalid".into(),
+        api: "https://api.example.invalid".into(),
+        ..crate::AppConfig::default()
+    };
+    let mut old = crate::AppConfig::public_testnet();
+    old.wallet_address = Some("tswnm1old".into());
+    old.onboarded = true;
+    old.theme = "parchment".into();
+    let moved = old.clone().leave_closed_testnet(Some(mainnet.clone()));
+    assert_eq!(moved, crate::AppConfig { theme: "parchment".into(), ..mainnet.clone() });
+    assert_eq!(old.clone().leave_closed_testnet(None), old);
+    let custom = crate::AppConfig { node: "http://127.0.0.1:1".into(), ..old };
+    assert_eq!(custom.clone().leave_closed_testnet(Some(mainnet)), custom);
+}
+
 #[test]
 fn the_public_testnet_preset_is_https_and_its_package_key_reads() {
     let c = crate::AppConfig::public_testnet();
@@ -475,6 +561,23 @@ async fn app_with_wallet(
     app.dispatch("config_save", serde_json::to_value(&config).unwrap()).await.unwrap();
     app.dispatch("wallet_store", json!({ "phrase": phrase, "password": "correct horse battery" })).await.unwrap();
     (app, api, hybrid, classical, dir)
+}
+
+/// Settings lost (reinstall that deletes them, damaged file, new identifier) while the keychain keeps the phrase: the address is
+/// unknown until the wallet is unlocked, which gives the same one back. Setup relies on this (apps/desktop, walletPanel).
+#[tokio::test]
+async fn lost_settings_are_rebuilt_by_unlocking_the_stored_wallet() {
+    let (app, _api, hybrid, classical, dir) = app_with_wallet("lost-settings", |_, _| Vec::new(), [0; 32]).await;
+    drop(app);
+    std::fs::remove_file(dir.join("config.json")).unwrap();
+    let again = App::new(dir.clone(), SecretStore::Dir(dir.join("secrets")), LogBuffer::default());
+    let state = again.dispatch("state", json!(null)).await.unwrap();
+    assert_eq!(state["wallet"]["exists"], true);
+    assert_eq!(state["wallet"]["address"], serde_json::Value::Null);
+    let state = again.dispatch("wallet_unlock", json!({ "password": "correct horse battery" })).await.unwrap();
+    assert_eq!(state["wallet"]["address"], hybrid.as_str());
+    assert_eq!(state["wallet"]["classical_address"], classical.as_str());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -751,4 +854,73 @@ async fn the_ai_models_come_from_the_public_api_and_their_history_is_optional() 
     app.dispatch("config_save", serde_json::to_value(&config).unwrap()).await.unwrap();
     assert!(app.dispatch("ai", json!(null)).await.is_err());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn between_two_connections_the_miner_is_on_with_no_error_and_keeps_the_figures_of_the_run() {
+    let status = swanomaly_miner::StatusCell::default();
+    *status.lock().unwrap() = swanomaly_miner::MinerStatus {
+        network: Some("devnet".into()),
+        height: Some(120),
+        table: Some((3011, 1)),
+        mining_table: true,
+        attempts: 5_000,
+        shares: 7,
+        blocks: 2,
+        error: Some("transport error".into()),
+        ..swanomaly_miner::MinerStatus::default()
+    };
+    crate::reconnecting(&status);
+    let after = status.lock().unwrap().clone();
+    assert!(after.running, "the app keeps trying: the screens offer to stop, not to start");
+    let kept = swanomaly_miner::MinerStatus {
+        attempts: 5_000,
+        shares: 7,
+        blocks: 2,
+        ..swanomaly_miner::MinerStatus::default()
+    };
+    assert_eq!(after, swanomaly_miner::MinerStatus { running: true, ..kept });
+}
+
+#[tokio::test]
+async fn scientific_computing_is_off_until_asked_and_leaves_the_miner_as_it_was() {
+    let dir = std::env::temp_dir().join(format!("swanomaly-science-off-{}", std::process::id()));
+    let app = App::new(dir.clone(), SecretStore::Dir(dir.join("secrets")), LogBuffer::default());
+    let view = app.dispatch("science_state", serde_json::Value::Null).await.unwrap();
+    assert_eq!((view["settings"]["enabled"].as_bool(), view["status"]["state"].as_str()), (Some(false), Some("off")));
+    // Turning it on without the consent is refused and writes nothing.
+    let mut wanted = view["settings"].clone();
+    wanted["enabled"] = json!(true);
+    assert!(app.dispatch("science_save", wanted).await.is_err());
+    assert!(!dir.join("science.json").exists() && !dir.join("science-identity.json").exists());
+    assert_eq!(app.dispatch("miner_status", serde_json::Value::Null).await.unwrap()["running"].as_bool(), Some(false));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_mining_uses_is_told_to_science() {
+    use crate::DeviceSettings;
+    use crate::science::MiningUse;
+    let both = DeviceSettings { cpu_enabled: true, gpu_enabled: true, ..DeviceSettings::default() };
+    let card = DeviceSettings { cpu_enabled: false, gpu_enabled: true, ..DeviceSettings::default() };
+    assert_eq!(MiningUse::of(&both, 6).used(), (6, true));
+    assert_eq!(MiningUse::of(&card, 6).used(), (1, true));
+}
+
+/// The choice of devices is saved, and settings saved by an earlier version keep their meaning.
+#[test]
+fn the_device_choice_gives_the_cards_and_the_threads() {
+    use crate::{DeviceSettings, PowerProfile};
+    let old: DeviceSettings = serde_json::from_str(r#"{"cpu_enabled":true,"gpu_enabled":true}"#).unwrap();
+    assert_eq!((old.simultaneous, old.gpus_off, old.cpu_threads), (false, 0, 0));
+    assert_eq!(old.cards(3), [0, 1, 2]);
+    assert_eq!(old.cards(0), [0], "none found: the engine says why card 0 cannot be used");
+    assert_eq!(old.threads(PowerProfile::Balanced, 16), 8);
+    let chosen = DeviceSettings { gpus_off: 0b010, cpu_threads: 6, simultaneous: true, ..old };
+    assert_eq!(chosen.cards(3), [0, 2]);
+    assert_eq!(chosen.threads(PowerProfile::Max, 16), 6);
+    assert_eq!(chosen.threads(PowerProfile::Max, 4), 4, "never more than the cores");
+    assert_eq!(DeviceSettings { gpu_enabled: false, ..chosen }.cards(3), [] as [u32; 0]);
+    let saved: DeviceSettings = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+    assert_eq!(saved, chosen);
 }

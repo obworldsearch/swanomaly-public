@@ -6,7 +6,7 @@ import { Badge, Button } from "@swanomaly/ui/components";
 
 import { commands, insideApp, message } from "./commands.ts";
 import { Card, ErrorNote, Facts, Note, Page } from "./ui.tsx";
-import { VERSION } from "./version.ts";
+import { UPDATER_BUILT, VERSION } from "./version.ts";
 
 export function UpdatesScreen() {
   const inApp = insideApp();
@@ -22,17 +22,19 @@ export function UpdatesScreen() {
       .finally(() => setBusy(false));
   };
   return (
-    <Page title="Version and updates" subtitle={t("desktop.updates.intro")}>
+    <Page title="Version and updates" subtitle={t(UPDATER_BUILT ? "desktop.updates.intro" : "desktop.updates.manualIntro")}>
       <Card title="This app">
         <Facts
           rows={[
             { label: "Version", value: <span className="tabular" data-testid="version">{VERSION}</span> },
-            { label: "Status", value: available ? <Badge tone="info" icon="download">{`Version ${available.version} available`}</Badge> : <Badge tone="success" icon="check-circle">{status ? "Up to date" : "Not checked yet"}</Badge> },
+            ...(UPDATER_BUILT ? [{ label: "Status", value: available ? <Badge tone="info" icon="download">{`Version ${available.version} available`}</Badge> : <Badge tone="success" icon="check-circle">{status ? "Up to date" : "Not checked yet"}</Badge> }] : []),
           ]}
         />
       </Card>
-      <Card title="Check for updates">
-        {inApp ? (
+      <Card title={UPDATER_BUILT ? "Check for updates" : "New versions"}>
+        {!UPDATER_BUILT ? (
+          <Note icon="info">{t("desktop.updates.manual")}</Note>
+        ) : inApp ? (
           <div className="dk-stack">
             <div className="dk-row">
               <Button

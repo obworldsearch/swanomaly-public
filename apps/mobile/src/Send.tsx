@@ -36,7 +36,7 @@ import { confirmWithBiometrics } from "./platform.ts";
 import { Scanner } from "./Scanner.tsx";
 import { StatusMark, StatusPill } from "./status.tsx";
 import { usePalette } from "./theme.ts";
-import { recipientHint } from "./words.ts";
+import { NOT_CONFIRMED, recipientHint } from "./words.ts";
 import { BlockSeal } from "./wow.tsx";
 import { AddressChunks, Badge, Banner, Body, Button, Card, Details, Fact, Field, H1, Segmented, Stepper } from "./ui.tsx";
 
@@ -67,6 +67,7 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
   const [result, setResult] = useState<Result | null>(null);
   const [scanning, setScanning] = useState(false);
   const [pasteNote, setPasteNote] = useState<string | null>(null);
+  const [refused, setRefused] = useState(false);
 
   const acct = from === "hybrid" ? chain.hybrid : chain.classical;
   const classicalFunds = chain.classical?.spendable ?? 0;
@@ -109,15 +110,17 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
   const send = async () => {
     if (!draft || fee === null || !spender) return;
     const summary = { scheme: spender.scheme, amount: draft.amount, fee, to: recipient.state === "ok" ? recipient.address : "" };
-    if (!(await confirmWithBiometrics("Send SWNM"))) return;
+    setRefused(false);
+    if (!(await confirmWithBiometrics("Send SWNM"))) return setRefused(true);
     setResult({ kind: "sending", summary });
     setStep("result");
     try {
       const tx = { ...draft, fee };
-      const res = await a.broadcast(toHex(signTransfer(tx, spender.signer)));
+      const raw = toHex(signTransfer(tx, spender.signer));
+      const res = await a.broadcast(raw);
       if (res.id !== toHex(transactionId(tx))) throw new Error("the node returned another transaction id");
       pendingNonce.set(fromAddress, Number(tx.nonce) + 1);
-      outbox.add({ id: res.id, from: fromAddress, to: summary.to, amount: Number(tx.amount), fee: Number(fee), at: Date.now() });
+      outbox.add({ id: res.id, from: fromAddress, to: summary.to, amount: Number(tx.amount), fee: Number(fee), at: Date.now(), raw });
       setResult({ kind: "sent", id: res.id, at: Date.now(), summary });
       chain.refresh();
     } catch (e) {
@@ -268,6 +271,7 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
           </View>
           <Banner tone="warning" title="This cannot be undone">Once a block includes the payment it cannot be cancelled or reversed. Check the address, the amount and the fee before you send.</Banner>
           {offline ? <Banner tone="danger" title="No connection">{`${friendly(chain.error)} Sending is paused until the connection is back.`}</Banner> : null}
+          {refused ? <Banner tone="danger">{NOT_CONFIRMED}</Banner> : null}
           <Button kind="critical" label={`Send ${money(draft.amount)}`} disabled={offline || (spendable !== null && total > spendable)} onPress={() => void send()} testID="confirm-send" />
           <Button kind="secondary" icon="left" label="Edit" onPress={() => setStep("amount")} />
         </Card>
@@ -306,8 +310,8 @@ function SendResult({ ctx, result, onRetry, onEdit, onDone, onActivity }: { ctx:
         </View>
         {state === "confirmed" && row?.height ? <BlockSeal ctx={ctx} height={row.height} caption={`Sealed in block ${row.height.toLocaleString("en-US")}`} /> : null}
         {state === "sending" ? <Body muted>{result.summary.scheme === "hybrid" ? "Signing with both keys and handing the payment to the network. Keep the app open." : "Signing with the classical key and handing the payment to the network. Keep the app open."}</Body> : null}
-        {state === "pending" ? <Body muted>{`The network accepted your payment. It becomes final when a block includes it, usually within a few seconds. ${slow ? "It is taking longer than usual; nothing is lost and you do not need to send it again. " : ""}This screen updates by itself.`}</Body> : null}
-        {state === "confirmed" ? <Body muted>{`A block includes your payment${row?.height ? ` (block ${row.height.toLocaleString("en-US")})` : ""}. It is final.`}</Body> : null}
+        {state === "pending" ? <Body muted>{`The network accepted your payment. It is confirmed when a block includes it: a block comes about every two minutes, sometimes sooner, sometimes much later. ${slow ? "It is taking longer than usual; you do not need to send it again. " : ""}Keep the app open: while the wallet is unlocked, it hands the payment to the network again if it is still waiting. This screen updates by itself.`}</Body> : null}
+        {state === "confirmed" ? <Body muted>{`A block includes your payment${row?.height ? ` (block ${row.height.toLocaleString("en-US")})` : ""}. Every block added on top makes it safer; after about 30 confirmations (about an hour) it is very unlikely to change.`}</Body> : null}
         {state === "failed" && result.kind === "failed" ? (
           <>
             <Body muted>Nothing was sent and your balance did not change. Check your connection, then try again. If it keeps failing, restart the wallet and check the amount and the address.</Body>

@@ -211,7 +211,7 @@ export function Heartbeat({ samples, running, rate, sharesTotal }: { samples: Sa
                 <span className="dk-beat__num" aria-hidden="true">
                   {"—"}
                 </span>
-                <span className="swn-sr">Not mining</span>
+                <span className="swn-sr">{running ? "Measuring" : "Not mining"}</span>
               </>
             )}
           </p>

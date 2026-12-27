@@ -11,7 +11,9 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   // The version shown in the version screen: the one of package.json.
-  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
+  // Whether the shell is built with the updater (`--features updater`, off by default, ADR 0070): a build that turns it on
+  // also sets SWANOMALY_UPDATER=1, otherwise the screen sends people to the download page and offers no check.
+  define: { __APP_VERSION__: JSON.stringify(pkg.version), __UPDATER_BUILT__: JSON.stringify(process.env.SWANOMALY_UPDATER === "1") },
   clearScreen: false,
   // In a browser, commands reach the development bridge through this same-origin proxy.
   server: { host: "127.0.0.1", port: 5173, strictPort: true, proxy: { "/invoke": "http://127.0.0.1:5174" } },

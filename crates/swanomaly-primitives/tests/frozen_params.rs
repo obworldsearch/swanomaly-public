@@ -1,4 +1,4 @@
-//! Pins every integer constant of `swanomaly_primitives::params` (ADR 0123: consensus is frozen at genesis; mainnet runbook, roadmap section 1).
+//! Pins every integer constant of `swanomaly_primitives::params` (a value moves only by an ADR: DRAFT-0173, decided, successor of ADR 0123).
 //! A change of any value fails this test until `tests/frozen_params.txt` is changed in the same commit, so that no frozen value moves silently.
 //! To bless an intended change (and only after the ADR that decides it): `SWANOMALY_BLESS=1 cargo test -p swanomaly-primitives --test frozen_params`.
 #![allow(clippy::cast_lossless, clippy::cast_possible_wrap, clippy::too_many_lines, clippy::format_push_string)]
@@ -39,6 +39,7 @@ fn rendered() -> String {
         SHARE_HASH_OFFSET,
         MAX_PAID_SHARES,
         SHARE_POOL_SLOTS,
+        SHARE_PRODUCER_BPS,
         BEACON_DEPTH,
         CHECKPOINTS_DEFAULT,
         DESCRIPTOR_MAX,
@@ -152,6 +153,6 @@ fn every_frozen_parameter_keeps_its_value() {
     let want = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     assert_eq!(
         got, want,
-        "a frozen parameter changed: consensus is frozen at genesis (ADR 0123); decide it by an ADR, then bless the file"
+        "a pinned parameter changed: decide it by an ADR (monetary values are committed not to change), then bless the file"
     );
 }

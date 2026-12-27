@@ -9,6 +9,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./react": "./src/react.ts",
+    "./phase": "./src/phase.ts",
+    "./links": "./src/links.ts",
+    "./mainnet-banner": "./src/mainnet-banner.tsx",
     "./cinema.css": "./src/cinema.css",
     "./fonts.css": "./src/fonts.css",
     "./constellation": "./src/Constellation.tsx",

@@ -3,9 +3,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-/** The release signing public key (tools/release/keys/swanomaly-release.pub; a test keeps them equal). */
-export const RELEASE_PUBLIC_KEY = "RWQHgauDAq7KdYs3FU82ShdYczjK+GJfmbxlNxxAW2cRAnj2d4YOj0I6";
-export const RELEASE_KEY_ID = "75CAAE0283AB8107";
+/** The mainnet site signing public key (tools/release/keys/swanomaly-release-mainnet.pub; a test keeps them equal). */
+export const RELEASE_PUBLIC_KEY = "RWQsXWw0lq3gztKDJr+EnmuHs4GG/MnQr4GNfIJQds2i5RTVAeDOfm13";
+export const RELEASE_KEY_ID = "CEE0AD96346C5D2C";
 
 export type Platform = "windows" | "macos" | "linux" | "android";
 

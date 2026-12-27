@@ -86,10 +86,6 @@ def test_spec_agrees_with_the_node(path: Path) -> None:
         assert verdict == expected, where
         if verdict["ok"]:
             # What the node asked its trainer is what the specification asks its own, and the answers agree.
-            if step["train"] is None:
-                assert spy.calls == [], where
-            else:
-                assert len(spy.calls) == 1, where
-                assert _transcript(*spy.calls[0]) == step["train"], where
-                trained += 1
+            assert [_transcript(*call) for call in spy.calls] == step["train"], where
+            trained += bool(step["train"])
     assert trained > 0 or len(doc["steps"]) < 40, "no block of the corpus trained a model"

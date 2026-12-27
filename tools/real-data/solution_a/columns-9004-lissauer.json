@@ -1,0 +1,3 @@
+{"kepid": "KIC", "koi": "KOI", "disposition": "Status", "kepler_name": "Kepler", "period": "Period", "duration": "TDur",
+ "depth": "TDepth", "rp_rstar": "Rp/R*", "impact": "b", "snr": "S/N", "mes": "MES", "transits": "nTTobs", "ttv": "TTVflag",
+ "kepmag": "Kmag"}

@@ -1,7 +1,8 @@
 // Settings: security (lock, device lock, the recovery phrase after authentication), appearance, network, Advanced (the classical
 // account, move and convert) and removing the wallet.
 import { useEffect, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { Linking, Text, View } from "react-native";
+import { SCIENCE_EXPLORER_URL } from "@swanomaly/ui/links";
 
 import { type Ctx } from "./ctx.ts";
 import { AdvancedCard, QuantumCard } from "./Advanced.tsx";
@@ -9,7 +10,8 @@ import { useChain } from "./chain.tsx";
 import { Fact } from "./ui.tsx";
 import { CopyButton } from "./bits.tsx";
 import { addressPrefix } from "./words.ts";
-import { deviceLockOn, isWeb, readPhrase, savePhrase } from "./platform.ts";
+import { canDeviceLock, deviceLockOn, isWeb, readPhrase, savePhrase } from "./platform.ts";
+import { deviceLockHelp } from "./words.ts";
 import { type ThemeName, usePalette } from "./theme.ts";
 import { Rise } from "./motion.tsx";
 import { AddressChunks, Badge, Banner, Body, Button, Card, Field, H1, Segmented, Toggle, Words } from "./ui.tsx";
@@ -51,7 +53,7 @@ export function Settings({ ctx, theme, onTheme, apiBase, onApi, explorer, onExpl
       await savePhrase(ctx.network, text, null, on);
       setLockOn(on);
     } catch {
-      setLockError("The device lock was not changed. Confirm with your biometrics or passcode and try again.");
+      setLockError("The device lock was not changed. Set up a fingerprint or face unlock on this phone, confirm it, and try again.");
     }
   };
 
@@ -65,9 +67,9 @@ export function Settings({ ctx, theme, onTheme, apiBase, onApi, explorer, onExpl
         <Body muted small>{`The same 24 words open a classical account too; it stays visible below, under Advanced. Addresses of this ${ctx.network} start with ${addressPrefix(ctx.network)}.`}</Body>
       </Card>
       <Card title="Security">
-        <Body muted>Locking clears the keys from this {isWeb ? "tab" : "phone"}'s memory. {isWeb ? "You unlock with your password." : lockOn ? "You unlock with your biometrics or passcode." : "The wallet opens without asking until you turn the device lock on."}</Body>
+        <Body muted>Locking clears the keys from this {isWeb ? "tab" : "phone"}'s memory. {isWeb ? "You unlock with your password." : lockOn ? "You unlock with your fingerprint or face." : "The wallet opens without asking until you turn the device lock on."}</Body>
         <Button kind="secondary" icon="lock" label="Lock now" onPress={onLock} testID="lock" />
-        {isWeb ? null : <Toggle label="Device lock" help="Ask for biometrics or the passcode each time the wallet opens." value={lockOn} onChange={(v) => void setDeviceLock(v)} testID="device-lock" />}
+        {isWeb ? null : <Toggle label="Device lock" help={canDeviceLock() ? "Ask for your fingerprint or face each time the wallet opens." : deviceLockHelp(false, false)} value={lockOn} onChange={(v) => void setDeviceLock(v)} testID="device-lock" />}
         {lockError ? <Banner tone="danger">{lockError}</Banner> : null}
         <View style={{ height: 1, backgroundColor: p.hairline }} />
         <Text style={{ color: p.text, fontWeight: "600", fontSize: 16 }}>Recovery phrase</Text>
@@ -104,6 +106,10 @@ export function Settings({ ctx, theme, onTheme, apiBase, onApi, explorer, onExpl
           {`This wallet is connected to the ${ctx.network}, not the mainnet. Its addresses start with ${addressPrefix(ctx.network)}, and the same recovery phrase opens separate accounts on the mainnet, whose addresses start with ${addressPrefix("mainnet")}.`}
         </Banner>
       )}
+      <Card title="Science">
+        <Body muted>The scientific results of the project are public and read only: {SCIENCE_EXPLORER_URL.replace("https://", "")}</Body>
+        <Button kind="secondary" icon="external" label="Open the Discovery Explorer" onPress={() => void Linking.openURL(SCIENCE_EXPLORER_URL)} />
+      </Card>
       <AdvancedCard ctx={ctx} />
       <QuantumCard ctx={ctx} />
       <Card title="Notifications">

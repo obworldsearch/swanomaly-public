@@ -106,6 +106,17 @@ function Glyph({ id }: { id: number }) {
           <path d="M4 50.5 H92" />
         </>
       );
+    case 8010:
+      // A light curve with the dip of a transit: what SPA-10 looks at.
+      return (
+        <>
+          <path d="M6 20 H34 C38 20 39 38 43 38 H53 C57 38 58 20 62 20 H90" />
+          {[10, 17, 25, 70, 77, 84].map((x, i) => (
+            <circle key={x} cx={x} cy={i % 2 ? 17 : 23} r="1" />
+          ))}
+          <path d="M6 48 H90" opacity="0.55" />
+        </>
+      );
     default:
       return <circle cx="48" cy="28" r="10" />;
   }

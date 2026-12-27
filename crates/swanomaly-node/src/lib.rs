@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::cast_possible_truncation))]
 
+pub mod behind;
 pub mod calibration;
 pub mod chain;
 pub mod compact;
@@ -31,12 +32,14 @@ pub mod devnet {
         }
     }
 }
-pub mod replay;
+pub mod entry_list;
 pub mod fast_sync;
 pub mod genesis_file;
 pub mod metrics;
 pub mod network_defaults;
+pub mod replay;
 pub mod service;
+mod share_gate;
 pub mod snapshot;
 pub mod train;
 
@@ -48,3 +51,10 @@ mod tests_e2e;
 
 #[cfg(test)]
 mod tests_fork_proof;
+
+#[cfg(test)]
+mod tests_side_branch;
+
+#[cfg(test)]
+#[cfg(feature = "devnet")]
+mod tests_share_selection;

@@ -2,7 +2,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 
-import { utc } from "@swanomaly/ui";
+import { memoText, utc } from "@swanomaly/ui";
 import { type Direction, SLOW_AFTER_MS, confirmationsOf, describeTx, stillPending } from "@swanomaly/wallet";
 
 import { type Block, api } from "./api.ts";
@@ -49,7 +49,7 @@ export function useRows(ctx: Ctx): Row[] | null {
     });
     const confirmed: Row[] = chain.txs.map((t) => {
       const v = describeTx(t, own);
-      return { id: t.id, direction: v.direction, title: v.title, counterparty: v.counterparty, amount: t.amount, delta: v.delta, fee: t.fee, sender: t.sender, recipient: t.recipient, memo: t.memo ?? null, height: t.height, confirmations: confirmationsOf(chain.tip, t.height), pending: false, sentAt: null };
+      return { id: t.id, direction: v.direction, title: v.title, counterparty: v.counterparty, amount: t.amount, delta: v.delta, fee: t.fee, sender: t.sender, recipient: t.recipient, memo: memoText(t.memo), height: t.height, confirmations: confirmationsOf(chain.tip, t.height), pending: false, sentAt: null };
     });
     return [...pending, ...confirmed];
   }, [chain.txs, chain.tip, sent, ctx.accounts]);
@@ -184,7 +184,7 @@ export function ActivityDetail({ ctx, id, onBack, explorer }: { ctx: Ctx; id: st
         <H1>{heading}</H1>
         <StatusPill status={row.pending ? (slow ? "stale" : "pending") : "verified"} label={row.pending ? (slow ? "Taking longer than usual" : "Pending") : `Confirmed${row.confirmations ? ` · ${row.confirmations.toLocaleString("en-US")} confirmation${row.confirmations === 1 ? "" : "s"}` : ""}`} testID="detail-status" />
         {!row.pending && height !== null ? <BlockSeal ctx={ctx} height={height} size={140} caption={`Sealed in block ${height.toLocaleString("en-US")}`} /> : null}
-        {row.pending ? <Body muted>{slow ? "The network accepted this payment and it is taking longer than usual to be included. Nothing is lost and you do not need to send it again. " : "The network accepted this payment. It becomes final when a block includes it, usually within a few seconds. "}This screen updates by itself.</Body> : null}
+        {row.pending ? <Body muted>{slow ? "The network accepted this payment and it is taking longer than usual to be included. You do not need to send it again. " : "The network accepted this payment. It is confirmed when a block includes it: a block comes about every two minutes. "}This screen updates by itself.</Body> : null}
         <View>
           <Fact label={row.direction === "received" ? "You received" : "Amount"}><AmountLine row={row} /></Fact>
           <Fact label="Network fee">{row.direction === "received" ? "Paid by the sender" : money(row.fee)}</Fact>

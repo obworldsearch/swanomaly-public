@@ -15,6 +15,7 @@ import {
 } from "@swanomaly/ui";
 
 import { Faq, Page, PageHero, Section } from "@/components/blocks";
+import { linkingOpen } from "@/lib/site";
 
 export const metadata: Metadata = { title: "FAQ", description: "Answers to the questions people ask about Swanomaly, its mining, SWNM and the testnet." };
 
@@ -44,10 +45,11 @@ const BASICS = [
     q: "Does mining train an AI?",
     a: (
       <p>
-        Yes. Every block also trains the small model of its table, on real public data, and every node recomputes the step. Every 720 blocks each model is graded on records it never trained on, against a constant guess,
+        Not with mining hardware. Every block advances the small model of its table by one step, on real public data, and every full node computes that step while it checks the block. The mining work computes none of it, and
+        more miners do not train the model faster. Every 720 blocks each model is graded on records it never trained on, against a constant guess,
         and the result is published whatever it is. The score changes no payout and no block, and we promise no result from it.{" "}
         <Link href="/ai" className="underline">
-          The AI trained by the miners
+          The AI trained block by block
         </Link>
         .
       </p>
@@ -93,8 +95,7 @@ const BASICS = [
         <p>
           A replay costs one simulator run. The specification estimates about 10 ms of one processor core on the slowest tables, a figure still to be
           measured. The <Link href="/mine#cpu-gpu" className="underline">mining guide</Link> reports 643 and 1,081 attempts per second on a 24-thread processor for the two slowest launch tables, which is
-          tens of milliseconds per attempt per thread. A block with {MAX_PAID_SHARES} paid shares is about {MAX_PAID_SHARES + 1} runs. A public archive
-          of winning attempts, served by the explorer, is planned.
+          tens of milliseconds per attempt per thread. A block with {MAX_PAID_SHARES} paid shares is about {MAX_PAID_SHARES + 1} runs.
         </p>
       </>
     ),
@@ -120,7 +121,7 @@ const BASICS = [
     a: (
       <p>
         The protocol rules are published, and you can verify blocks, rewards, burns and the founder share yourself from a node or the explorer, and replay any winning attempt. The miner is
-        closed-source under a licence, because it carries the simulation engines.
+        open source: its source code, with the engines and the table simulators, is published under the Apache License 2.0 in the project&apos;s source repository. The signed packages on the download page are the official builds of that source.
       </p>
     ),
   },
@@ -129,8 +130,62 @@ const BASICS = [
     a: (
       <p>
         Anyone can run a node or mine. Every full node replays each block, so no committee or other trusted party decides whether a block is valid.
-        Consensus rules are fixed at genesis: a change to one would mean a new network with a new genesis, announced in advance.
+        The rules can change after the launch only by an announced protocol upgrade, which each person who runs a node chooses to install. What a node needs is on the{" "}
+        <Link href="/run-a-node" className="underline">
+          run your own node
+        </Link>{" "}
+        page.
       </p>
+    ),
+  },
+  {
+    q: "Can the rules change after the launch?",
+    a: (
+      <>
+        <p>
+          Yes, by an announced protocol upgrade. A new release of the software states a block from which the new rules apply. It is meant to keep the genesis, the blocks already produced and the
+          balances. An ordinary upgrade is announced at least 30 days ahead, with the rules that change, that block, the release and its signature. There is no on-chain vote: each person who
+          runs a node chooses whether to install it.
+        </p>
+        <p>
+          A critical security flaw may be fixed on shorter notice, under a strictly limited emergency procedure: the smallest fix only, never a change to the monetary rules or to balances, a
+          public report with the proof afterwards, and node operators still choosing. It does not undo what a flaw has already done. It is a written procedure; the code does not enforce it.
+        </p>
+        <p>
+          This is how the science is meant to evolve: the models, their tasks, their data and the domains covered. It is not automatic, and no such upgrade exists today: at the launch, each model
+          learns from a fixed data file.
+        </p>
+        <p>
+          The monetary rules are ones the project commits not to change: the {n(MAX_SUPPLY_SWNM)} SWNM cap, the emission and halving schedule, the split between the Development Fund and miners,
+          the burns, the testnet program and existing balances. This is a written commitment, backed by the code. It is not a technical impossibility: a new release could change these rules if
+          node operators installed it.
+        </p>
+        <p>
+          An upgrade carries a risk. Nodes that do not install it keep the old rules. If miners keep building on those, there are two chains with the same history up to that block, and a
+          transaction sent on one may also be accepted on the other. While few people run their own node, their choice carries little weight against the project&apos;s releases.
+        </p>
+      </>
+    ),
+  },
+  {
+    q: "Who controls the tables and the Development Fund?",
+    a: (
+      <>
+        <p>
+          Today, the founder. A change to the table registry needs two signatures out of three Table Council keys, and the founder holds all three, as he holds the three keys of the Development
+          Fund. Two out of three is not decentralisation when one person holds every key: it is control by one person.
+        </p>
+        <p>
+          The code refuses three things to these keys, as to anyone: deprecating the last table that can still be drawn, adding a table or a new version of one, and giving a draw weight to a
+          training-only table. A new table or version takes a coordinated software upgrade.
+        </p>
+        <p>
+          Two keys can still do a lot. They can change the draw weight of any table that has one, to any value above zero, after about three days, so that one table is drawn almost every time.
+          They can switch tables off down to the last one, at once in an emergency, and this cannot be undone without a software upgrade. They can replace the Council&apos;s own keys at once, but
+          only by keys that each prove they can sign, and always with a spare key; and they can spend its account. They cannot change a consensus rule, the emission or anyone&apos;s balance.
+        </p>
+        <p>The founder intends to bring in independent key holders progressively. That is an intention, not a feature: there is no date and nothing of it exists today.</p>
+      </>
     ),
   },
 ];
@@ -154,7 +209,7 @@ const COIN = [
     a: (
       <p>
         No founder premine and no ICO. Coins are created by mining, block by block. Up to 1 % of the supply (200,000 SWNM at most) is reserved for testnet
-        participants who claim it, under rules published before that programme opens; anything not claimed is never created.
+        participants who link their address before the deadline (see the <Link href="/testnet#link" className="underline">testnet page</Link>); anything not earned or not linked is never created.
       </p>
     ),
   },
@@ -183,13 +238,13 @@ const COIN = [
       <>
         <p>
           Every block subsidy is split: {pct(DEV_FUND_BPS)} to the Development Fund and {pct(MINER_BPS)} to miners. Of the miners’ {pct(MINER_BPS)}, the block
-          winner gets {pct(WINNER_BPS_OF_M)} and {pct(ROUND_POOL_BPS_OF_M)} goes to a share pool. The pool is paid in the next block to the paid shares: the
-          lowest tickets of the round, at most {MAX_PAID_SHARES} shares per block. A pool that is not paid, for example when a round has no paid share, is carried into the
-          next block’s pool and stays with the miners.
+          winner gets {pct(WINNER_BPS_OF_M)} and {pct(ROUND_POOL_BPS_OF_M)} goes to a share pool. A block pays the shares of its own round that it lists, at most
+          {MAX_PAID_SHARES}. Each is worth 1/1,024 of the pool: half goes to the miner of the share, half to the builder of the block. What is not paid stays
+          in the pool and stays with the miners.
         </p>
         <p>
           In era 0, a block of {INITIAL_SUBSIDY_SWNM} SWNM pays {FUND.toFixed(2)} to the fund, {WINNER.toFixed(2)} to the winner and {SHARES.toFixed(2)} to the
-          shares. The winner also gets half of the transaction fees; the other half is burned. There is no Discovery Pool and no Discovery Bonus: the
+          share pool. Once the pool has filled, about half of what leaves it goes to builders of blocks, for listing the shares (measured on a development chain over 400 blocks: 65.1 % and 34.9 %). The winner also gets half of the transaction fees; the other half is burned. The
           protocol never pays or announces a discovery.
         </p>
       </>
@@ -200,13 +255,13 @@ const COIN = [
     a: (
       <>
         <p>
-          It is set for the life of the network: {pct(DEV_FUND_BPS)} of every subsidy, fixed at genesis. The address that receives it is fixed in the genesis too. Of each credit to the fund, 80 % is
+          It is set for the life of the network: {pct(DEV_FUND_BPS)} of every subsidy, written into the genesis. The address that receives it is written there too, and no transaction changes it. Of each credit to the fund, 80 % is
           paid to that address after the normal 720-block maturity, and 20 % vests over 262,800 blocks (12 months, rolling) in a locked account that unlocks by itself, and can only be spent
           to sponsor tables until then.
         </p>
         <p>
-          Like every reward, it halves every {n(ERA_LENGTH)} blocks with the subsidy. The rate cannot be changed afterwards: a different rate would mean a new
-          network with a new genesis, announced in advance.
+          Like every reward, it halves every {n(ERA_LENGTH)} blocks with the subsidy. The rate is one of the monetary rules the project commits not to change in any protocol upgrade. That is a
+          written commitment backed by the code, not a technical impossibility.
         </p>
       </>
     ),
@@ -246,8 +301,8 @@ const MINING = [
       <>
         <p>
           We cannot tell you, and we promise nothing. What you earn depends on your share of the network’s attempts, which changes constantly. In era 0, for
-          each {INITIAL_SUBSIDY_SWNM} SWNM block, the protocol pays {WINNER.toFixed(2)} SWNM to the block winner and {SHARES.toFixed(2)} SWNM shared equally among the round’s paid
-          shares. Electricity and hardware wear are yours.
+          each {INITIAL_SUBSIDY_SWNM} SWNM block, the protocol pays {WINNER.toFixed(2)} SWNM to the block winner and {SHARES.toFixed(2)} SWNM into the share pool, which pays the
+          shares that blocks list, half to the miner of the share and half to the builder of the block. Electricity and hardware wear are yours.
         </p>
         <p>On a new chain the subsidy ramps up over the first {n(SLOW_START_BLOCKS)} blocks, about 30 days. The coins that ramp skips are never created.</p>
       </>
@@ -255,7 +310,7 @@ const MINING = [
   },
   {
     q: "Do I need a pool?",
-    a: <p>No. About 64 shares are paid in every block (up to {MAX_PAID_SHARES}), so small miners are paid often. Pools are allowed all the same: see the next question.</p>,
+    a: <p>No. About 64 shares per block are expected on average (at most {MAX_PAID_SHARES} are paid), so a reward does not depend only on finding a block; no income is promised. Pools are allowed all the same: see the next question.</p>,
   },
   {
     q: "Can I run or join a pool?",
@@ -264,13 +319,13 @@ const MINING = [
         <p>
           Yes, and you do not need to ask us. The chain has no notion of a pool. A pool is an operator that hands out block templates paying the pool’s own
           address, so every share and block its miners find pays the pool, and the pool pays its miners off the chain, by its own accounting. Each member
-          installs the unmodified Swanomaly Miner from the <Link href="/download">download page</Link> and accepts its{" "}
-          <Link href="/legal/miner-licence">licence</Link>. A pool may not redistribute, modify or resell the Software.
+          installs the official Swanomaly Miner from the <Link href="/download">download page</Link>, or builds it from the open source code, under the{" "}
+          <Link href="/legal/miner-licence">miner licence</Link>. A pool must not present a modified build as the official one.
         </p>
         <p>
           To join one, start the miner with <code>--pool &lt;pool address&gt;</code> and your own payout address. The miner then refuses any template that
-          does not pay exactly the pool’s address, so you can check that the work you do pays the pool and nobody else. The reference pool, which is being
-          written with an operator guide, caps its fee at 10 %; another pool may charge what it wants.
+          does not pay exactly the pool’s address, so you can check that the work you do pays the pool and nobody else. The reference pool caps its fee at 10 %; another pool may charge
+          what it wants. Its operator guide is not published yet.
         </p>
         <p>
           Trusting a pool is a risk. The check above protects the work, not the payouts: once the pool is paid, whether and how much it pays you is up to its
@@ -283,8 +338,7 @@ const MINING = [
     q: "Which hardware works?",
     a: (
       <p>
-        Processors on every table. NVIDIA graphics cards too, in principle: all seven mainnet launch tables have a CUDA engine in their sources and a card is much faster on each of them, but the signed packages published so far carry the processor engine only, so today the miner uses the processor (with --gpu it warns and falls back). Once the packages carry the NVIDIA engines, mining will favour machines with a GPU. Miners run on Windows (a native program, in test), Linux and
-        HiveOS. Run <code>swanomaly-miner benchmark --table 1003</code> to measure your machine. See the{" "}
+        Processors on every table. NVIDIA graphics cards too: all seven mainnet launch tables have a CUDA engine, the mainnet launch packages are built with it, and on the laptop measured a card is faster on each of them, so mining favours machines with a card. If a package has no engine for your host, the miner warns and uses the processor. Miners run on Windows (a native program, in test) and Linux. Graphics-card engines need an NVIDIA Turing card or newer: GTX 10xx and older cards have none. A HiveOS archive is not available yet and is not yet tested on a real rig. Run <code>swanomaly-miner benchmark --table 1003</code> to measure your machine. See the{" "}
         <Link href="/mine" className="underline">
           mining guide
         </Link>
@@ -296,9 +350,9 @@ const MINING = [
     q: "Does mining train an AI?",
     a: (
       <p>
-        Yes, it is part of the protocol. For each block of a table that has a model, every node re-runs the same training step, in integer
-        arithmetic, on examples derived from the parent block, and the block’s state root commits to the result. On the seven mainnet launch tables the examples are records of a real
-        public data file fixed when the network starts (on the public testnet, simulator runs). The model’s accuracy is scored on held-out records against a stated baseline and published in
+        It is part of the protocol, but mining does not do it (a miner that also runs a full node computes the step as that node). For each block of a table that has a model, every full node runs the same training step, in integer
+        arithmetic, on examples derived from the parent block, and the block’s state root commits to the result. The mainnet has seven mined tables and eight training tasks: the eighth is never mined, and takes a step with every block. The examples are records of a real
+        public data file fixed when the network starts (on the closed public testnet, simulator runs). The model’s accuracy is scored on held-out records against a stated baseline and published in
         windows of 720 blocks: scoring starts at block 720, so no score exists yet. Small open models learn modest, verified patterns on real public data, scored on held-out data.
         We promise no result from it, and a model score is never a discovery.
       </p>
@@ -306,12 +360,19 @@ const MINING = [
   },
 ];
 
+// Read at each request: the sentence changes once the linking deadline has passed.
+function LinkRule() {
+  return linkingOpen()
+    ? "Link your testnet address before 25 December 2026, 23:59 UTC, with the signed link tool: a link that arrives later cannot be in the genesis."
+    : "Links were accepted until 25 December 2026, 23:59 UTC: a link that arrived later cannot be in the genesis.";
+}
+
 const TESTNET = [
   {
     q: "Is tSWNM worth anything?",
     a: (
       <p>
-        No. tSWNM has no value and is not traded anywhere. Anyone offering to buy or sell tSWNM is running a scam. The{" "}
+        No. The testnet is closed, and tSWNM had no value and is not traded anywhere. Anyone offering to buy or sell tSWNM is running a scam. The{" "}
         <Link href="/testnet#program" className="underline">testnet program</Link> is separate: it pays a fixed share in mainnet SWNM, once, under its own rules.
       </p>
     ),
@@ -322,7 +383,7 @@ const TESTNET = [
       <p>
         Under the published rules of the <Link href="/testnet#program" className="underline">testnet program</Link>: what an address earned on the testnet is
         counted from the first block, and 20 tSWNM earned convert to 1 SWNM (5 %) when the mainnet starts, with a loyalty bonus, up to a fixed ceiling. Only
-        addresses linked to a mainnet address are paid. It is not a promise of value or of a market, and if the mainnet does not launch nothing is paid.
+        addresses linked to a mainnet address are paid. <LinkRule /> See the <Link href="/testnet#link" className="underline">testnet page</Link>. It is not a promise of value or of a market, and if the mainnet does not launch nothing is paid.
       </p>
     ),
   },
@@ -330,8 +391,7 @@ const TESTNET = [
     q: "When is the mainnet?",
     a: (
       <p>
-        There is no date. The mainnet starts only when the published conditions are met: every table signed, fourteen
-        consecutive days on target and zero consensus faults. When they are met, the date and hour will be announced in advance; we give none before then. <Link href="/roadmap" className="underline">Roadmap</Link>.
+        There is no date on this site. The start is announced by the founder on the official channels, and this site switches to the mainnet when the genesis is published. <Link href="/roadmap" className="underline">Roadmap</Link>.
       </p>
     ),
   },
@@ -361,12 +421,12 @@ const LIMITS = [
         <li>The replay rules are new and have not had an external review yet.</li>
         <li>
           Every node must obtain the same result as the miner for every seed, on every processor and operating system. Two engines that disagree on one
-          seed would split the chain. The gate that makes Windows and Linux builds pass the same golden vectors is still being built.
+          seed would split the chain. All seven launch tables pass their golden vectors on one Linux machine and one Windows laptop (processor and NVIDIA engines). No other hardware or operating system has been checked.
         </li>
         <li>The cost of replaying an attempt is an estimate from the specification and has not been measured on every table yet.</li>
         <li>Where a table’s model was compared with real data, some tails are deeper than the historical record: those tables are stress ranges for rare scenarios, not forecasts.</li>
-        <li>The model trained by mining is built into the protocol, but its accuracy is not measured on this network yet: scoring starts at block 720. Earlier tests of mined training on simulator runs measured a very small benefit. The real-data tasks of the seven mainnet launch tables are modest patterns, scored on held-out records: the Kepler task says what the archive decided for stars held out at random and is not a prospective test, and no task finds a planet. It only proposes and never decides.</li>
-        <li>Creating an account is cheap: a plain transfer has a fee floor of 1,760 cygnets and there is no minimum balance, so state growth is limited only by that fee.</li>
+        <li>The on-chain model is built into the protocol, but its accuracy is not measured on this network yet: scoring starts at block 720. Earlier tests of the training on simulator runs measured a very small benefit. The real-data tasks of the seven mainnet launch tables are modest patterns, scored on held-out records: the Kepler task says what the archive decided for stars held out at random and is not a prospective test, and no task finds a planet. A model decides and confirms nothing.</li>
+        <li>Creating an account is cheap: the fee floor is 10 cygnets per byte (at least 1,780 cygnets for a classical transfer of 178 bytes, 54,390 for a hybrid one of 5,439 bytes) and there is no minimum balance, so state growth is limited only by that fee.</li>
         <li>The usefulness of the network is not demonstrated. It is an exploration of rare scenarios, not a discovery claim.</li>
       </ul>
     ),

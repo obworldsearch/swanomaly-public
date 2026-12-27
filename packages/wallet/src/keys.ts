@@ -1,9 +1,9 @@
 // Recovery phrase and keys (§17.3): 24 words from the BIP-39 English list; Ed25519 keys derived
 // with SLIP-0010 on the fully hardened path m/44'/C'/0'/0'/i'.
 //
-// C is the SLIP-0044 coin type. Mainnet's is still to register (D-13, §25), so mainnet derivation
-// is refused until the founder decides; devnet and testnet use 1, the value SLIP-0044 reserves for
-// "Testnet (all coins)".
+// C is the SLIP-0044 coin type. Mainnet's is 1,000,000 (ADR 0159; the row in the SLIP-0044
+// registry is still to be requested, nothing in the protocol depends on it); devnet and testnet
+// use 1, the value SLIP-0044 reserves for "Testnet (all coins)".
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha512 } from "@noble/hashes/sha2.js";
@@ -12,7 +12,7 @@ import { wordlist } from "@scure/bip39/wordlists/english.js";
 
 import type { Network } from "./address.ts";
 
-/** SLIP-0044 coin type per network; `null` until registered (D-13). */
+/** SLIP-0044 coin type per network (ADR 0159); `null` for a network with none. */
 export const COIN_TYPE: Readonly<Record<Network, number | null>> = { mainnet: 1000000, testnet: 1, devnet: 1 };
 
 const HARDENED = 0x8000_0000;

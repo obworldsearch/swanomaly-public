@@ -296,6 +296,10 @@
 .swn-control[data-size="lg"] {
   block-size: var(--swn-h-lg);
 }
+/* A multi-line field grows with its text area: the fixed control height would let it spill over its label. */
+.swn-field .swn-control:has(> textarea) {
+  block-size: auto;
+}
 .swn-control:is(:hover, [data-force="hover"]) {
   border-color: var(--theme-text-secondary);
 }
@@ -363,6 +367,14 @@
 .swn-select option {
   background: var(--theme-overlay);
   color: var(--theme-text);
+}
+
+/* Safari on iPhone and iPad enlarges the whole page when a field with text under 16px takes the focus, and does not come back. */
+@supports (-webkit-touch-callout: none) {
+  .swn-input,
+  .swn-input--mono {
+    font-size: var(--font-size-16);
+  }
 }
 
 /* ---------- Switch and Checkbox ---------- */
@@ -1735,4 +1747,17 @@
   :is(.swn-btn, .swn-tab, .swn-page, .swn-chip__main, .swn-hash__copy):focus-visible {
     outline-color: Highlight;
   }
+}
+
+/* The launch banner (mainnet-banner.tsx): black with the signal orange in both themes. */
+.swn-launch { background: #08080b; color: #f4f2ec; border-block-end: 2px solid #ff4a1c; font-size: 13px; line-height: 1.5; }
+.swn-launch__inner { display: grid; gap: 6px; max-width: var(--wrap, 1200px); margin: 0 auto; padding: 12px var(--gutter, 16px); }
+.swn-launch__title { margin: 0; font-weight: 700; font-size: 15px; letter-spacing: 0.01em; color: #ff6a42; }
+.swn-launch__text p { margin: 0; color: #d6d3cb; }
+.swn-launch__text .swn-launch__more { color: #f4f2ec; font-weight: 600; }
+.swn-launch a { color: #ff6a42; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+.swn-launch a:focus-visible { outline: 2px solid #ff4a1c; outline-offset: 2px; }
+@media (min-width: 900px) {
+  .swn-launch__inner { grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 28px; }
+  .swn-launch__title { border-inline-end: 1px solid #3a3a42; padding-inline-end: 28px; }
 }

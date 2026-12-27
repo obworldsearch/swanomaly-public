@@ -7260,11 +7260,13 @@ dependencies = [
  "swanomaly-miner",
  "swanomaly-primitives",
  "swanomaly-rpc",
+ "swanomaly-science",
  "tokio",
  "tonic",
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "winreg",
  "zeroize",
 ]
 
@@ -7463,6 +7465,7 @@ dependencies = [
  "clap",
  "hex",
  "miner-core",
+ "minisign-verify",
  "rand 0.10.4",
  "rocksdb",
  "ruint",
@@ -7633,6 +7636,23 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "tracing",
+]
+
+[[package]]
+name = "swanomaly-science"
+version = "0.1.0"
+dependencies = [
+ "engine-cuda-driver",
+ "hex",
+ "hmac 0.12.1",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sha3",
+ "swanomaly-mined-train",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::chain::{Accepted, ChainError};
 use crate::service::Shared;
+use crate::share_gate::Turned;
 
 /// Counters updated as the node runs.
 #[derive(Debug, Default)]
@@ -20,6 +21,9 @@ pub struct NodeMetrics {
     already_known: Counter,
     orphan: Counter,
     rejected: Counter,
+    shares_busy: Counter,
+    shares_slowed: Counter,
+    shares_left_aside: Counter,
 }
 
 impl NodeMetrics {
@@ -33,6 +37,19 @@ impl NodeMetrics {
             Ok(Accepted::Orphan { .. }) => self.orphan.inc(),
             Err(_) => self.rejected.inc(),
         }
+    }
+
+    /// Records an RPC share turned away before its replay.
+    pub(crate) fn share_turned_away(&self, why: Turned) {
+        match why {
+            Turned::Busy => self.shares_busy.inc(),
+            Turned::Banned => self.shares_slowed.inc(),
+        }
+    }
+
+    /// Records a share from the network that was not queued.
+    pub(crate) fn share_left_aside(&self) {
+        self.shares_left_aside.inc();
     }
 }
 
@@ -53,6 +70,15 @@ pub fn render(shared: &Shared) -> String {
         ],
     );
     e.counter("swanomaly_node_blocks_rejected_total", "Blocks refused by validation.", &[(&[], m.rejected.get())]);
+    e.counter(
+        "swanomaly_node_shares_turned_away_total",
+        "Shares not checked, by reason: RPC callers told the node is busy or their address is slowed, network shares not queued.",
+        &[
+            (&[("reason", "busy")], m.shares_busy.get()),
+            (&[("reason", "slowed_source")], m.shares_slowed.get()),
+            (&[("reason", "network_left_aside")], m.shares_left_aside.get()),
+        ],
+    );
     if let Some(s) = shared.snapshot_for_metrics() {
         e.gauge("swanomaly_node_chain_height", "Height of the best chain tip.", &[(&[], s.height)]);
         e.gauge(

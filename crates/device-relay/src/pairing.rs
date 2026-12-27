@@ -516,7 +516,17 @@ impl Initiator {
         buf.truncate(n);
         let env = Envelope { from: self.me, kind: Kind::Finish, session: self.session, body: buf }.encode();
         let transport = self.hs.into_transport_mode().map_err(noise)?;
-        Ok((Session { peer: self.peer_mailbox, id: self.session, me: self.me, transport, pending: Some(remote), authenticated: false }, env))
+        Ok((
+            Session {
+                peer: self.peer_mailbox,
+                id: self.session,
+                me: self.me,
+                transport,
+                pending: Some(remote),
+                authenticated: false,
+            },
+            env,
+        ))
     }
 }
 
@@ -575,6 +585,13 @@ impl Responder {
         self.hs.read_message(&finish.body, &mut buf).map_err(noise)?;
         peer.admit(self.hs.get_remote_static())?;
         let transport = self.hs.into_transport_mode().map_err(noise)?;
-        Ok(Session { peer: self.peer_mailbox, id: self.session, me: self.me, transport, pending: None, authenticated: false })
+        Ok(Session {
+            peer: self.peer_mailbox,
+            id: self.session,
+            me: self.me,
+            transport,
+            pending: None,
+            authenticated: false,
+        })
     }
 }

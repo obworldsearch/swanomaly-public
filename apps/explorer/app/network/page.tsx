@@ -3,7 +3,7 @@
 // need a P2P crawler (not built yet) and are said to be unmeasured.
 import type { Metadata } from "next";
 
-import { Badge, EmptyState, ErrorState, StatTile } from "@swanomaly/ui/components";
+import { Badge, EmptyState, StatTile } from "@swanomaly/ui/components";
 import { t } from "@swanomaly/i18n";
 
 import { Chart } from "@/components/Chart";
@@ -15,6 +15,7 @@ import { loadNetworkHistory } from "@/lib/net-load";
 import { networkOfAddress, networkOfPrefix } from "@/lib/net-name";
 
 import "../net.css";
+import { LoadError } from "@/components/Phase";
 
 export const metadata: Metadata = { title: "Network" };
 export const dynamic = "force-dynamic";
@@ -63,9 +64,9 @@ export default async function NetworkPage() {
             Statistics appear here once the chain has blocks.
           </EmptyState>
         ) : (
-          <ErrorState title="The network figures did not load" headingLevel={2}>
+          <LoadError title="The network figures did not load" headingLevel={2}>
             The explorer could not reach the public API. Reload the page to try again.
-          </ErrorState>
+          </LoadError>
         )}
       </div>
     );

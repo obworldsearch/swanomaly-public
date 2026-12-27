@@ -114,9 +114,35 @@ export function SettingsScreen({ state, onState }: Props) {
         <p className="dk-muted">Applies the next time mining starts. Temperature limits are on the Devices screen.</p>
         {saved ? <Saved>Saved</Saved> : null}
       </Card>
+      {typeof state.start_with_windows === "boolean" ? (
+        <Card title="Start with Windows" description="Off unless you turn it on. Only for your Windows account, without administrator rights; uninstalling the app removes it.">
+          <Switch
+            label="Start Swanomaly Miner when I sign in to Windows"
+            description="It starts minimised and does not mine by itself."
+            checked={state.start_with_windows}
+            onChange={(e) =>
+              void commands
+                .setStartWithWindows(e.target.checked)
+                .then((s) => {
+                  onState(s);
+                  setError(null);
+                })
+                .catch((err: unknown) => setError(message(err)))
+            }
+          />
+          <Switch
+            label="Also resume mining"
+            description="Off unless you turn it on. If mining was on when the computer stopped, it resumes, with the node you chose. If you had stopped mining, it stays stopped."
+            checked={state.start_with_windows && state.config.mine_at_sign_in}
+            disabled={!state.start_with_windows}
+            onChange={(e) => void save({ ...state.config, mine_at_sign_in: e.target.checked })}
+          />
+          <p className="dk-muted">Windows starts it once you are signed in, not before. Windows can also block it: Task Manager, Startup apps.</p>
+        </Card>
+      ) : null}
       {state.wallet.exists ? <Recovery state={state} onState={onState} /> : null}
       {error ? <ErrorNote error={error} /> : null}
-      <p className="dk-muted">Starting at login and scheduled mining are not part of this version.</p>
+      <p className="dk-muted">Scheduled mining is not part of this version.</p>
     </Page>
   );
 }

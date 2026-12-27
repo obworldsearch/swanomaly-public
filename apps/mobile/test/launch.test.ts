@@ -20,6 +20,13 @@ test("each network starts on its own API; the browser build uses its own origin"
   assert.equal(defaultApi("mainnet", true, "https://api.example.org"), "");
 });
 
+test("only a devnet build can be pointed at another server when it is built", () => {
+  assert.equal(defaultApi("devnet", false, undefined, "http://127.0.0.1:38550"), "http://127.0.0.1:38550");
+  assert.equal(defaultApi("devnet", false, undefined, "  "), "http://10.0.2.2:38550");
+  assert.equal(defaultApi("testnet", false, undefined, "http://192.0.2.1:38550"), "https://api.swanomaly.org");
+  assert.equal(defaultApi("mainnet", false, "https://api.example.org", "http://192.0.2.1:38550"), "https://api.example.org");
+});
+
 test("the mainnet is closed until its API is set, the other networks never are", () => {
   assert.match(closedReason("mainnet", null)!, /not open in this version/);
   assert.equal(closedReason("mainnet", "https://api.example.org"), null);

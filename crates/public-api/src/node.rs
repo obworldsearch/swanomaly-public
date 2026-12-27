@@ -134,6 +134,7 @@ impl NodeApi for GrpcNode {
                     table_id: m.table_id,
                     code: String::new(),
                     version: m.version,
+                    training_only: m.training_only,
                     task_version: m.task_version,
                     k: m.k,
                     h: m.h,
@@ -143,6 +144,28 @@ impl NodeApi for GrpcNode {
                 })
                 .collect(),
         })
+    }
+
+    async fn model_weights(&self, table_id: u32, height: Option<u64>) -> Result<Option<crate::AiWeightsView>, String> {
+        let request = pb::ModelWeightsRequest { table_id, height };
+        let reply = match self.client.clone().get_model_weights(request).await {
+            Ok(r) => r.into_inner(),
+            // No model on this table, or a height the node does not keep.
+            Err(s) if s.code() == tonic::Code::InvalidArgument => return Ok(None),
+            Err(s) => return Err(s.message().to_string()),
+        };
+        let model = reply.model.ok_or("the node sent no model")?;
+        Ok(Some(crate::AiWeightsView {
+            table_id,
+            height: reply.height,
+            block_hash: hex::encode(&reply.block_hash),
+            version: model.version,
+            dim: reply.dim,
+            hidden: reply.hidden,
+            weights: reply.weights,
+            model_hash: model.model_hash,
+            training_only: model.training_only,
+        }))
     }
 
     async fn raw_block(&self, height: u64) -> Result<Vec<u8>, String> {

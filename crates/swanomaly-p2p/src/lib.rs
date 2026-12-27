@@ -7,8 +7,10 @@
 //! - gossipsub topics `/swanomaly/<chain_id>/blocks/1`, `/swanomaly/<chain_id>/txs/1` and `/swanomaly/<chain_id>/shares/1`, carrying
 //!   Borsh-encoded blocks and signed transactions; messages are validated by the node before
 //!   they propagate, and peers that send invalid blocks are banned;
-//! - request–response sync on `/swanomaly/<chain_id>/sync/2` ([`SYNC_PROTOCOL_VERSION`]: status with cumulative work, headers, blocks);
-//! - limits of 50 outbound and 125 inbound connections (Appendix A.8).
+//! - request–response sync on `/swanomaly/<chain_id>/sync/3` ([`SYNC_PROTOCOL_VERSION`]: status with cumulative work, headers, blocks);
+//! - limits of 50 outbound and 125 inbound connections (Appendix A.8);
+//! - off unless asked for ([`P2pConfig::upnp`], [`P2pConfig::announce_port`]): a node behind a home router asks to be reachable.
+//!   Only the peer-to-peer listen ports are mapped; [`P2pHandle::reach`] says where that stands.
 //!
 //! Shares are never gossiped (§6.17): they go privately to the Committee Gateway.
 //!
@@ -26,11 +28,12 @@ use futures::StreamExt;
 use libp2p::gossipsub::{self, IdentTopic, MessageAcceptance, MessageAuthenticity, ValidationMode};
 use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::swarm::SwarmEvent;
+use libp2p::swarm::behaviour::toggle::Toggle;
 use libp2p::{
-    StreamProtocol, SwarmBuilder, allow_block_list, connection_limits, identify, kad, noise, ping, tcp, yamux,
+    StreamProtocol, SwarmBuilder, allow_block_list, connection_limits, identify, kad, noise, ping, tcp, upnp, yamux,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 
 pub use libp2p::gossipsub::MessageId;
 pub use libp2p::identity::Keypair;
@@ -42,8 +45,10 @@ pub use libp2p::{Multiaddr, PeerId};
 /// ignores unknown fields and refuses missing ones, so a changed message is not safe to send under the old identifier).
 ///
 /// - 1: `Status { genesis, height, tip }` (testnet builds).
-/// - 2: `Status` carries `tip_work`. This build speaks version 2 only, so it cannot sync with a node of version 1.
-pub const SYNC_PROTOCOL_VERSION: u32 = 2;
+/// - 2: `Status` carries `tip_work`.
+/// - 3: the messages of version 2; the number changes with the share rule of ADR 0177, so that a build with the previous consensus rules is
+///   refused at the handshake. This build speaks version 3 only.
+pub const SYNC_PROTOCOL_VERSION: u32 = 3;
 
 /// The identifier of the sync protocol of the network with this chain id: `/swanomaly/<chain_id>/sync/<SYNC_PROTOCOL_VERSION>`.
 #[must_use]
@@ -177,15 +182,30 @@ pub struct P2pConfig {
     pub bootnodes: Vec<Multiaddr>,
     /// Addresses resolved from DNS seeds (no peer id; learnt on connection).
     pub seeds: Vec<Multiaddr>,
-    /// Inbound connection limit (125).
+    /// Inbound connection limit (125). Connections of the peers named in `bootnodes` (with their `/p2p/` id) are accepted
+    /// beyond it and are not counted.
     pub max_inbound: u32,
     /// Outbound connection limit (50).
     pub max_outbound: u32,
+    /// Connections kept with one peer (2: TCP and QUIC). The node a miner runs for itself keeps 1, so that it takes one inbound
+    /// place on each node it reaches, not two.
+    pub max_per_peer: u32,
+    /// Ask the home router (`UPnP`) to forward the listen ports to this node. Never on unless the operator or the user asked.
+    pub upnp: bool,
+    /// The user forwards this port on the router by hand: announce the public address the peers see, with this port.
+    pub announce_port: Option<u16>,
     /// Inbound peers allowed from one public address: a full IPv4 address, or a /64 in IPv6 (default 8).
     /// Loopback and private addresses are not limited, so local devnets are not.
     pub max_inbound_per_address: usize,
+    /// Whether what this node publishes itself (its blocks, the transactions and shares given to its RPC) goes to every peer at
+    /// once (true, the default) or only to its mesh peers, the others being told of it and asking. Relayed messages always go the
+    /// second way. False spares upload on a node with many peers and delays, or loses, delivery to those outside the mesh.
+    pub flood_publish: bool,
     /// IP-to-AS map: outbound groups by autonomous system when it covers the address.
     pub asmap: Option<Arc<asmap::AsMap>>,
+    /// Where the addresses this node dialled with success are kept, so that a restart can rejoin when no seed answers. They are
+    /// dialled in addition to the boot nodes and seeds, never instead of them. `None` keeps nothing.
+    pub peer_file: Option<std::path::PathBuf>,
 }
 
 impl P2pConfig {
@@ -200,11 +220,121 @@ impl P2pConfig {
             seeds: Vec::new(),
             max_inbound: 125,
             max_outbound: 50,
+            max_per_peer: 2,
+            upnp: false,
+            announce_port: None,
             max_inbound_per_address: DEFAULT_INBOUND_PER_ADDRESS,
+            flood_publish: true,
             asmap: None,
+            peer_file: None,
         }
     }
 }
+
+/// How many peer addresses a peer file holds.
+pub const REMEMBERED_PEERS: usize = 32;
+
+/// The addresses of a peer file, one multiaddr per line; a missing file or an unreadable line gives nothing.
+fn read_peer_file(path: &std::path::Path) -> Vec<Multiaddr> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines().filter_map(|l| l.trim().parse().ok()).take(REMEMBERED_PEERS).collect()
+}
+
+/// Puts the address of `peer` at the head of the list (one address per peer, [`REMEMBERED_PEERS`] at most) and writes the file.
+fn remember_peer(path: &std::path::Path, known: &mut Vec<Multiaddr>, peer: PeerId, address: &Multiaddr) {
+    use libp2p::multiaddr::Protocol;
+    let mut full = address.clone();
+    if !matches!(full.iter().last(), Some(Protocol::P2p(_))) {
+        full.push(Protocol::P2p(peer));
+    }
+    if known.first() == Some(&full) {
+        return;
+    }
+    known.retain(|a| !matches!(a.iter().last(), Some(Protocol::P2p(p)) if p == peer));
+    known.insert(0, full);
+    known.truncate(REMEMBERED_PEERS);
+    write_peer_file(path, known);
+}
+
+fn write_peer_file(path: &std::path::Path, known: &[Multiaddr]) {
+    let text: String = known.iter().map(|a| a.to_string() + "\n").collect();
+    let tmp = path.with_extension("tmp");
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)) {
+        tracing::debug!(error = %e, "peer file not written");
+    }
+}
+
+/// Whether an address that a peer announces about itself may be kept for later: TCP or QUIC on a public IP address (on loopback too
+/// with `loopback`, for the tests, which have nothing else).
+fn may_keep(address: &Multiaddr, loopback: bool) -> bool {
+    use libp2p::multiaddr::Protocol;
+    let mut parts = address.iter();
+    let public = match parts.next() {
+        Some(Protocol::Ip4(ip)) => {
+            let shared = ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]);
+            let local = ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+                || shared;
+            if ip.is_loopback() { loopback } else { !local }
+        }
+        Some(Protocol::Ip6(ip)) => {
+            let local = ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local() || ip.is_unique_local();
+            if ip.is_loopback() { loopback } else { !local }
+        }
+        _ => false,
+    };
+    public && matches!(parts.next(), Some(Protocol::Tcp(_) | Protocol::Udp(_)))
+}
+
+/// The IP address a multiaddr starts with.
+fn ip_of(address: &Multiaddr) -> Option<std::net::IpAddr> {
+    match address.iter().next() {
+        Some(libp2p::multiaddr::Protocol::Ip4(ip)) => Some(ip.into()),
+        Some(libp2p::multiaddr::Protocol::Ip6(ip)) => Some(ip.into()),
+        _ => None,
+    }
+}
+
+/// The address to keep for a peer, out of those it announces: one that may be kept and names the very host its connection comes from,
+/// so that a peer cannot make this node keep somebody else's address.
+fn address_to_keep<'a>(announced: &'a [Multiaddr], seen: &Multiaddr, loopback: bool) -> Option<&'a Multiaddr> {
+    announced.iter().find(|a| may_keep(a, loopback) && a.iter().next() == seen.iter().next())
+}
+
+/// Keeps an address that `peer` announces behind every address this node has reached itself, and only while there is room, so that a
+/// restart, or a node left alone, can also try the peers that only ever dialled it. One per peer and one per host (several identities on one
+/// machine take one place; loopback aside); a reached address is never pushed out, and pushes these out first.
+fn note_peer(path: &std::path::Path, known: &mut Vec<Multiaddr>, peer: PeerId, address: &Multiaddr) {
+    use libp2p::multiaddr::Protocol;
+    let host = |a: &Multiaddr| {
+        a.iter()
+            .next()
+            .filter(|p| {
+                !matches!(p, Protocol::Ip4(ip) if ip.is_loopback())
+                    && !matches!(p, Protocol::Ip6(ip) if ip.is_loopback())
+            })
+            .map(|p| p.to_string())
+    };
+    let new_host = host(address);
+    let kept = known.iter().any(|a| {
+        matches!(a.iter().last(), Some(Protocol::P2p(p)) if p == peer) || (new_host.is_some() && host(a) == new_host)
+    });
+    if kept || known.len() >= REMEMBERED_PEERS {
+        return;
+    }
+    let mut full = address.clone();
+    if !matches!(full.iter().last(), Some(Protocol::P2p(_))) {
+        full.push(Protocol::P2p(peer));
+    }
+    known.push(full);
+    write_peer_file(path, known);
+}
+
+/// Longest share taken from the network: a share is a fixed-size record of about 300 bytes (ADR 0139), far below this.
+pub const MAX_SHARE_BYTES: usize = 1_024;
 
 /// What became of an event offered to the node.
 #[derive(Debug, PartialEq, Eq)]
@@ -219,7 +349,12 @@ enum Delivery {
 /// Hands an event to the node without ever waiting for room. The node answers us through a queue of its own, and a node that waits to send us a
 /// command while we wait to send it an event, with both queues full, would stop for ever (review 2026-12-19, M4): a full queue drops the event,
 /// which the sync and the gossip already survive (a request times out, a message is not relayed).
+/// Shares never take more than half of the queue: the rest stays for blocks, transactions, sync and peers.
 fn deliver(tx: &mpsc::Sender<Event>, event: Event) -> Delivery {
+    if matches!(event, Event::Share { .. }) && tx.capacity() <= tx.max_capacity() / 2 {
+        tracing::debug!("the node's event queue is filling: a share is left aside");
+        return Delivery::Dropped(None);
+    }
     let id = if let Event::Request { id, .. } = &event { Some(*id) } else { None };
     match tx.try_send(event) {
         Ok(()) => Delivery::Sent,
@@ -275,6 +410,9 @@ pub enum Command {
     Ban(PeerId),
     /// Dial an address.
     Dial(Multiaddr),
+    /// Stop listening, so that the router removes the forwarding, then answer and end. Sent when a node that asked to be
+    /// reachable stops.
+    CloseRouter(oneshot::Sender<()>),
 }
 
 /// Notifications to the node.
@@ -301,6 +439,8 @@ pub enum Event {
         id: MessageId,
         /// Sender.
         from: PeerId,
+        /// The address its connection comes from, when it is an IP address.
+        source: Option<std::net::IpAddr>,
         /// Borsh bytes.
         data: Vec<u8>,
     },
@@ -336,6 +476,79 @@ pub enum Event {
     },
 }
 
+/// Where a node that asked to be reachable ([`P2pConfig::upnp`], [`P2pConfig::announce_port`]) stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// Not asked for.
+    #[default]
+    Off,
+    /// Looking for the router, or waiting for peers to say which public address they see.
+    Searching,
+    /// No router that accepts `UPnP` requests answered.
+    NoRouter,
+    /// The router itself has no public address (the provider shares one between subscribers): nobody can reach this node.
+    SharedAddress,
+    /// The router forwards the port (or the public address is announced); no node from outside has connected yet.
+    Opened,
+    /// A node on a public address has connected to this one: it is reachable.
+    Confirmed,
+    /// The router stopped forwarding the port, or refused it.
+    Closed,
+}
+
+impl Reach {
+    /// The word of the status lines.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Reach::Off => "off",
+            Reach::Searching => "searching",
+            Reach::NoRouter => "no_router",
+            Reach::SharedAddress => "shared_address",
+            Reach::Opened => "opened",
+            Reach::Confirmed => "confirmed",
+            Reach::Closed => "closed",
+        }
+    }
+}
+
+/// How long the router is given to remove the forwarding when the node stops.
+const ROUTER_CLOSE_WAIT: Duration = Duration::from_secs(3);
+
+/// The IPv4 address of a multiaddr, when it is one anybody on the internet can reach.
+#[must_use]
+pub fn public_ip4(address: &Multiaddr) -> Option<std::net::Ipv4Addr> {
+    address.iter().find_map(|p| match p {
+        libp2p::multiaddr::Protocol::Ip4(ip) => {
+            let shared = ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]);
+            let local = ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified();
+            (!(local || shared || ip.is_broadcast() || ip.is_multicast())).then_some(ip)
+        }
+        _ => None,
+    })
+}
+
+/// Peers that must see the same public address before it is announced: one peer alone could name any address.
+const ANNOUNCE_WITNESSES: usize = 2;
+
+/// The public addresses the peers say they see this node at, for a port forwarded by hand.
+#[derive(Debug, Default)]
+struct Witnesses {
+    seen: BTreeMap<std::net::Ipv4Addr, std::collections::BTreeSet<PeerId>>,
+}
+
+impl Witnesses {
+    /// Notes that `peer` sees this node at `ip`; true once, when enough distinct peers agree.
+    fn note(&mut self, ip: std::net::Ipv4Addr, peer: PeerId) -> bool {
+        // A handful of addresses is plenty for one home connection: later claims are ignored.
+        if self.seen.len() >= 8 && !self.seen.contains_key(&ip) {
+            return false;
+        }
+        let peers = self.seen.entry(ip).or_default();
+        peers.len() < ANNOUNCE_WITNESSES && peers.insert(peer) && peers.len() == ANNOUNCE_WITNESSES
+    }
+}
+
 /// Network failures at start-up.
 #[derive(Debug, thiserror::Error)]
 pub enum P2pError {
@@ -355,7 +568,8 @@ mod behaviour {
 
     use super::{SyncRequest, SyncResponse};
     use libp2p::swarm::NetworkBehaviour;
-    use libp2p::{allow_block_list, connection_limits, gossipsub, identify, kad, ping, request_response};
+    use libp2p::swarm::behaviour::toggle::Toggle;
+    use libp2p::{allow_block_list, connection_limits, gossipsub, identify, kad, ping, request_response, upnp};
 
     #[derive(NetworkBehaviour)]
     pub(crate) struct Behaviour {
@@ -366,6 +580,7 @@ mod behaviour {
         pub(crate) identify: identify::Behaviour,
         pub(crate) ping: ping::Behaviour,
         pub(crate) sync: request_response::cbor::Behaviour<SyncRequest, SyncResponse>,
+        pub(crate) upnp: Toggle<upnp::tokio::Behaviour>,
     }
 }
 
@@ -380,6 +595,8 @@ pub struct P2pHandle {
     pub events: mpsc::Receiver<Event>,
     /// This node's peer id.
     pub peer_id: PeerId,
+    /// Where the request to be reachable stands.
+    pub reach: watch::Receiver<Reach>,
 }
 
 /// Key of the remote address of an inbound connection for the per-address cap: the IPv4 address, or the /64 of an
@@ -463,16 +680,26 @@ fn protocol(name: String) -> Result<StreamProtocol, P2pError> {
     StreamProtocol::try_from_owned(name).map_err(setup)
 }
 
+/// The port is forwarded or the address announced; a node already confirmed from outside stays so.
+fn opened(reach: &watch::Sender<Reach>) {
+    reach.send_if_modified(|r| {
+        let next = if *r == Reach::Confirmed { Reach::Confirmed } else { Reach::Opened };
+        std::mem::replace(r, next) != next
+    });
+}
+
 /// Starts the swarm in a background task.
 #[allow(clippy::too_many_lines, reason = "one swarm set-up and one select loop, kept together for readability")]
 pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
     let chain = config.chain_id;
+    let flood_publish = config.flood_publish;
     let kad_protocol = protocol(format!("/swanomaly/{chain}/kad/1.0.0"))?;
     let sync_protocol = protocol(sync_protocol_name(chain))?;
+    let upnp_on = config.upnp;
     let limits = connection_limits::ConnectionLimits::default()
         .with_max_established_incoming(Some(config.max_inbound))
         .with_max_established_outgoing(Some(config.max_outbound))
-        .with_max_established_per_peer(Some(2));
+        .with_max_established_per_peer(Some(config.max_per_peer));
 
     let mut swarm = SwarmBuilder::with_existing_identity(config.keypair)
         .with_tokio()
@@ -488,6 +715,7 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                 .validate_messages()
                 .max_transmit_size(MAX_TRANSMIT)
                 .heartbeat_interval(Duration::from_secs(1))
+                .flood_publish(flood_publish)
                 // A peer that stops reading must cost a bounded amount of memory: the library default of 5,000 queued
                 // messages per connection let a stalled peer hold about everything sent to it (hardening item 6).
                 .connection_handler_queue_len(CONNECTION_QUEUE_LEN)
@@ -513,6 +741,8 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                     [(sync_protocol.clone(), ProtocolSupport::Full)],
                     request_response::Config::default().with_request_timeout(Duration::from_secs(30)),
                 ),
+                // Absent unless asked for: no request ever reaches a router without it.
+                upnp: Toggle::from(upnp_on.then(upnp::tokio::Behaviour::default)),
             })
         })
         .map_err(setup)?
@@ -525,9 +755,13 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
     swarm.behaviour_mut().gossip.subscribe(&blocks).map_err(setup)?;
     swarm.behaviour_mut().gossip.subscribe(&txs).map_err(setup)?;
     swarm.behaviour_mut().gossip.subscribe(&shares).map_err(setup)?;
+    let mut listeners = Vec::new();
     for addr in config.listen {
-        swarm.listen_on(addr).map_err(setup)?;
+        listeners.push(swarm.listen_on(addr).map_err(setup)?);
     }
+    let announce_port = config.announce_port;
+    let wants_reach = upnp_on || announce_port.is_some();
+    let (reach_tx, reach) = watch::channel(if wants_reach { Reach::Searching } else { Reach::Off });
     // Kept for the redial below (the loops that follow take the lists).
     let redial_bootnodes: Vec<(PeerId, Multiaddr)> = config
         .bootnodes
@@ -537,14 +771,28 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
             _ => None,
         })
         .collect();
-    let redial_seeds: Vec<Multiaddr> = config.seeds.clone();
+    let peer_file = config.peer_file;
+    let mut known = peer_file.as_deref().map_or_else(Vec::new, read_peer_file);
+    // The kept addresses are dialled like seeds: at start, and again while there is no peer.
+    let seeds: Vec<Multiaddr> = config.seeds.iter().chain(&known).cloned().collect();
+    let redial_seeds = seeds.clone();
+    // The DNS seeds stand behind the configured boot nodes: with boot nodes they are not dialled at start, only by the redial below,
+    // once no peer is connected. A node whose boot nodes are all down still joins the network.
+    let seeds = if config.bootnodes.is_empty() { seeds } else { known.clone() };
     for addr in config.bootnodes {
         if let Some(libp2p::multiaddr::Protocol::P2p(peer)) = addr.iter().last() {
             swarm.behaviour_mut().kad.add_address(&peer, addr.clone());
+            // A configured boot node is never refused for lack of room, in either direction: entry nodes that list each
+            // other find each other again after a restart, however many home nodes hold their slots. Not for a node that keeps one
+            // connection per peer (a miner's own node): the bypass also lifts that limit, and it would take two places on an
+            // entry node.
+            if config.max_per_peer > 1 {
+                swarm.behaviour_mut().limits.bypass_peer_id(&peer);
+            }
         }
         swarm.dial(addr).map_err(setup)?;
     }
-    for addr in config.seeds {
+    for addr in seeds {
         if let Err(e) = swarm.dial(addr) {
             tracing::debug!(error = %e, "seed dial failed");
         }
@@ -553,12 +801,15 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
     let mut inbound = InboundLimiter::new(config.max_inbound_per_address);
 
     let peer_id = *swarm.local_peer_id();
+    let mut witnesses = Witnesses::default();
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<Command>(1_024);
     let (ev_tx, ev_rx) = mpsc::channel::<Event>(1_024);
     tokio::spawn(async move {
         let mut pending: BTreeMap<u64, request_response::ResponseChannel<SyncResponse>> = BTreeMap::new();
         let mut groups: BTreeMap<Vec<u8>, std::collections::BTreeSet<PeerId>> = BTreeMap::new();
         let mut next_id = 0u64;
+        // Where each connected peer is reached from.
+        let mut remote: BTreeMap<PeerId, Multiaddr> = BTreeMap::new();
         let mut bootstrap = tokio::time::interval(Duration::from_secs(300));
         let mut redial = tokio::time::interval_at(tokio::time::Instant::now() + REDIAL_EVERY, REDIAL_EVERY);
         loop {
@@ -606,6 +857,20 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                                 tracing::debug!(error = %e, "dial failed");
                             }
                         }
+                        Command::CloseRouter(done) => {
+                            for id in listeners.drain(..) {
+                                swarm.remove_listener(id);
+                            }
+                            // The swarm is polled on so that the removal request leaves.
+                            let _ = tokio::time::timeout(ROUTER_CLOSE_WAIT, async {
+                                loop {
+                                    swarm.select_next_some().await;
+                                }
+                            })
+                            .await;
+                            let _ = done.send(());
+                            break;
+                        }
                     }
                 }
                 event = swarm.select_next_some() => {
@@ -621,6 +886,7 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                                 }
                                 libp2p::core::ConnectedPoint::Listener { send_back_addr, .. } => {
                                     if let Some(key) = inbound_address_key(send_back_addr)
+                                        && !redial_bootnodes.iter().any(|(p, _)| *p == peer_id)
                                         && !inbound.admit(key, peer_id)
                                     {
                                         tracing::debug!(%peer_id, "too many inbound peers from this address");
@@ -639,6 +905,17 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                                 }
                                 members.insert(peer_id);
                             }
+                            if wants_reach
+                                && let libp2p::core::ConnectedPoint::Listener { send_back_addr, .. } = &endpoint
+                                && public_ip4(send_back_addr).is_some()
+                            {
+                                reach_tx.send_if_modified(|r| std::mem::replace(r, Reach::Confirmed) != Reach::Confirmed);
+                            }
+                            remote.insert(peer_id, endpoint.get_remote_address().clone());
+                            // Only an address this node dialled itself: an inbound one carries a passing port.
+                            if let (Some(path), libp2p::core::ConnectedPoint::Dialer { address, .. }) = (&peer_file, &endpoint) {
+                                remember_peer(path, &mut known, peer_id, address);
+                            }
                             (num_established.get() == 1).then_some(Event::Connected(peer_id))
                         }
                         SwarmEvent::ConnectionClosed { peer_id, num_established: 0, .. } => {
@@ -646,6 +923,7 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                                 members.remove(&peer_id);
                             }
                             inbound.remove(&peer_id);
+                            remote.remove(&peer_id);
                             Some(Event::Disconnected(peer_id))
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::Gossip(gossipsub::Event::Message {
@@ -654,7 +932,16 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                             if message.topic == blocks.hash() {
                                 Some(Event::Block { id: message_id, from: propagation_source, data: message.data })
                             } else if message.topic == shares.hash() {
-                                Some(Event::Share { id: message_id, from: propagation_source, data: message.data })
+                                if message.data.len() > MAX_SHARE_BYTES {
+                                    let _ = swarm.behaviour_mut().gossip.report_message_validation_result(
+                                        &message_id,
+                                        &propagation_source,
+                                        MessageAcceptance::Reject,
+                                    );
+                                    continue;
+                                }
+                                let source = remote.get(&propagation_source).and_then(ip_of);
+                                Some(Event::Share { id: message_id, from: propagation_source, source, data: message.data })
                             } else if message.topic == txs.hash() {
                                 Some(Event::Transaction { id: message_id, from: propagation_source, data: message.data })
                             } else {
@@ -662,8 +949,48 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                             }
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::Identify(identify::Event::Received { peer_id, info, .. })) => {
+                            if let Some(path) = &peer_file
+                                && let Some(seen) = remote.get(&peer_id)
+                                && let Some(address) = address_to_keep(&info.listen_addrs, seen, cfg!(test))
+                            {
+                                note_peer(path, &mut known, peer_id, address);
+                            }
                             for addr in info.listen_addrs {
                                 swarm.behaviour_mut().kad.add_address(&peer_id, addr);
+                            }
+                            // A port forwarded by hand: nothing tells this node its public address but its peers.
+                            if let Some(port) = announce_port
+                                && let Some(ip) = public_ip4(&info.observed_addr)
+                                && witnesses.note(ip, peer_id)
+                            {
+                                for text in [format!("/ip4/{ip}/tcp/{port}"), format!("/ip4/{ip}/udp/{port}/quic-v1")] {
+                                    if let Ok(address) = text.parse() {
+                                        swarm.add_external_address(address);
+                                    }
+                                }
+                                tracing::info!(%ip, port, "announcing the public address the peers see");
+                                opened(&reach_tx);
+                            }
+                            None
+                        }
+                        SwarmEvent::Behaviour(BehaviourEvent::Upnp(event)) => {
+                            match event {
+                                upnp::Event::NewExternalAddr { external_addr, .. } => {
+                                    tracing::info!(address = %external_addr, "the router forwards the peer-to-peer port");
+                                    opened(&reach_tx);
+                                }
+                                upnp::Event::ExpiredExternalAddr { external_addr, .. } => {
+                                    tracing::warn!(address = %external_addr, "the router no longer forwards the port");
+                                    reach_tx.send_modify(|r| *r = Reach::Closed);
+                                }
+                                upnp::Event::GatewayNotFound => {
+                                    tracing::warn!("no router accepts UPnP requests: this node stays unreachable");
+                                    reach_tx.send_modify(|r| *r = Reach::NoRouter);
+                                }
+                                upnp::Event::NonRoutableGateway => {
+                                    tracing::warn!("the router has no public address: this node stays unreachable");
+                                    reach_tx.send_modify(|r| *r = Reach::SharedAddress);
+                                }
                             }
                             None
                         }
@@ -706,7 +1033,8 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
                         }
                     }
                     if swarm.connected_peers().next().is_none() {
-                        for addr in &redial_seeds {
+                        // The seeds and every address kept, also those met since the node started.
+                        for addr in redial_seeds.iter().chain(known.iter().filter(|a| !redial_seeds.contains(a))) {
                             if let Err(e) = swarm.dial(addr.clone()) {
                                 tracing::debug!(error = %e, "seed redial failed");
                             }
@@ -716,7 +1044,7 @@ pub fn spawn(config: P2pConfig) -> Result<P2pHandle, P2pError> {
             }
         }
     });
-    Ok(P2pHandle { commands: cmd_tx, events: ev_rx, peer_id })
+    Ok(P2pHandle { commands: cmd_tx, events: ev_rx, peer_id, reach })
 }
 
 #[cfg(test)]
@@ -726,15 +1054,40 @@ mod tests {
     #[tokio::test]
     async fn a_full_event_queue_never_makes_the_network_task_wait() {
         let (tx, rx) = tokio::sync::mpsc::channel::<super::Event>(1);
-        assert_eq!(super::deliver(&tx, super::Event::RequestFailed { peer: super::PeerId::random() }), super::Delivery::Sent);
-        let outcome = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            async { super::deliver(&tx, super::Event::RequestFailed { peer: super::PeerId::random() }) },
-        )
+        assert_eq!(
+            super::deliver(&tx, super::Event::RequestFailed { peer: super::PeerId::random() }),
+            super::Delivery::Sent
+        );
+        let outcome = tokio::time::timeout(std::time::Duration::from_millis(200), async {
+            super::deliver(&tx, super::Event::RequestFailed { peer: super::PeerId::random() })
+        })
         .await;
         assert_eq!(outcome.expect("must not wait"), super::Delivery::Dropped(None));
         drop(rx);
-        assert_eq!(super::deliver(&tx, super::Event::RequestFailed { peer: super::PeerId::random() }), super::Delivery::Closed);
+        assert_eq!(
+            super::deliver(&tx, super::Event::RequestFailed { peer: super::PeerId::random() }),
+            super::Delivery::Closed
+        );
+    }
+
+    /// Shares stop being handed over once the node's queue is half full; blocks still are.
+    #[tokio::test]
+    async fn shares_leave_room_in_the_event_queue_for_blocks() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::Event>(8);
+        let id = || super::MessageId::from(vec![1u8]);
+        let share = || super::Event::Share { id: id(), from: super::PeerId::random(), source: None, data: Vec::new() };
+        let block = || super::Event::Block { id: id(), from: super::PeerId::random(), data: Vec::new() };
+        for _ in 0..4 {
+            assert_eq!(super::deliver(&tx, share()), super::Delivery::Sent);
+        }
+        for _ in 0..20 {
+            assert_eq!(super::deliver(&tx, share()), super::Delivery::Dropped(None));
+        }
+        for _ in 0..4 {
+            assert_eq!(super::deliver(&tx, block()), super::Delivery::Sent);
+        }
+        assert_eq!(super::deliver(&tx, block()), super::Delivery::Dropped(None));
+        rx.close();
     }
 
     use super::*;
@@ -774,6 +1127,138 @@ mod tests {
                 return a;
             }
         }
+    }
+
+    /// A node with two inbound places: a peer that keeps TCP and QUIC takes both, one that keeps a single connection leaves
+    /// room for another.
+    #[tokio::test]
+    async fn one_connection_per_peer_takes_one_inbound_place() {
+        for (per_peer, second_gets_in) in [(2, false), (1, true)] {
+            let mut cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+            cfg.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap(), "/ip4/127.0.0.1/udp/0/quic-v1".parse().unwrap()];
+            cfg.max_inbound = 2;
+            let mut server = spawn(cfg).unwrap();
+            let mut addrs = Vec::new();
+            for _ in 0..2 {
+                addrs.push(listening(&mut server).await.with(libp2p::multiaddr::Protocol::P2p(server.peer_id)));
+            }
+            let client = || {
+                let mut c = P2pConfig::new(3, Keypair::generate_ed25519());
+                c.bootnodes.clone_from(&addrs);
+                c.max_per_peer = per_peer;
+                spawn(c).unwrap()
+            };
+            let connected = async |server: &mut P2pHandle, id: PeerId| {
+                timeout(Duration::from_secs(5), async {
+                    loop {
+                        if let Some(Event::Connected(p)) = server.events.recv().await
+                            && p == id
+                        {
+                            return;
+                        }
+                    }
+                })
+                .await
+                .is_ok()
+            };
+            let first = client();
+            assert!(connected(&mut server, first.peer_id).await, "the first peer connects");
+            // The second address of the first peer has been tried by now.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let second = client();
+            assert_eq!(connected(&mut server, second.peer_id).await, second_gets_in, "max_per_peer {per_peer}");
+        }
+    }
+
+    /// What a node that only dials gives the others: it relays between the peers it reached, which are not connected to each other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_that_only_dials_relays_between_the_peers_it_reached() {
+        let server = || {
+            let mut cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+            cfg.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
+            spawn(cfg).unwrap()
+        };
+        let (mut a, mut b) = (server(), server());
+        let at_a = listening(&mut a).await.with(libp2p::multiaddr::Protocol::P2p(a.peer_id));
+        let at_b = listening(&mut b).await.with(libp2p::multiaddr::Protocol::P2p(b.peer_id));
+        // Whatever the node in the middle tells them about each other, they stay apart.
+        a.commands.send(Command::Ban(b.peer_id)).await.unwrap();
+        b.commands.send(Command::Ban(a.peer_id)).await.unwrap();
+
+        let mut cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        cfg.bootnodes = vec![at_a, at_b];
+        cfg.max_per_peer = 1;
+        let mut c = spawn(cfg).unwrap();
+        let (mid, from_a) = (c.peer_id, a.peer_id);
+        // The node in the middle passes on every block it accepts.
+        let relay = tokio::spawn(async move {
+            while let Some(event) = c.events.recv().await {
+                if let Event::Block { id, from, .. } = event {
+                    c.commands.send(Command::Validate { id, from, accept: true }).await.unwrap();
+                }
+            }
+        });
+
+        let mut ticks = tokio::time::interval(Duration::from_millis(500));
+        let mut sent = 0u64;
+        let got = timeout(Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    _ = ticks.tick() => {
+                        sent += 1;
+                        a.commands.send(Command::PublishBlock(sent.to_le_bytes().to_vec())).await.unwrap();
+                    }
+                    Some(event) = a.events.recv() => {
+                        assert!(!matches!(event, Event::Connected(p) if p == b.peer_id), "a and b stay apart");
+                    }
+                    Some(event) = b.events.recv() => {
+                        if let Event::Block { from, .. } = event {
+                            return from;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("a block reaches b through the node that only dials");
+        assert_eq!(got, mid);
+        assert_ne!(got, from_a);
+        relay.abort();
+    }
+
+    #[test]
+    fn only_an_address_anybody_can_reach_counts_as_public() {
+        let public = |text: &str| super::public_ip4(&text.parse().unwrap()).is_some();
+        assert!(public("/ip4/203.0.113.7/tcp/18600"));
+        for no in [
+            "10.0.0.1",
+            "192.168.1.5",
+            "172.16.0.9",
+            "169.254.1.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "127.0.0.1",
+            "0.0.0.0",
+        ] {
+            assert!(!public(&format!("/ip4/{no}/tcp/18600")), "{no}");
+        }
+        assert!(public("/ip4/100.128.0.1/tcp/1") && public("/ip4/100.63.255.255/tcp/1"));
+    }
+
+    /// A public address is announced only once two distinct peers have seen it, and only once.
+    #[test]
+    fn one_peer_alone_cannot_name_the_address_a_node_announces() {
+        let mut witnesses = super::Witnesses::default();
+        let ip = std::net::Ipv4Addr::new(203, 0, 113, 7);
+        let (one, two, three) = (PeerId::random(), PeerId::random(), PeerId::random());
+        assert!(!witnesses.note(ip, one));
+        assert!(!witnesses.note(ip, one));
+        assert!(witnesses.note(ip, two));
+        assert!(!witnesses.note(ip, three));
+        for last in 0..20 {
+            witnesses.note(std::net::Ipv4Addr::new(198, 51, 100, last), one);
+        }
+        assert!(witnesses.seen.len() <= 8);
     }
 
     /// Publishes `n` blocks of `size` bytes at `interval` from `a`; `b` validates them. Returns the delay from
@@ -838,6 +1323,93 @@ mod tests {
                     .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
             })
             .map_or(0, |kb| kb / 1024)
+    }
+
+    /// Waits up to `within` for `node` to report a connection with `peer`, keeping the other nodes' events drained.
+    async fn connects(node: &mut P2pHandle, others: &mut [&mut P2pHandle], peer: PeerId, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            for other in others.iter_mut() {
+                while other.events.try_recv().is_ok() {}
+            }
+            if let Ok(Some(Event::Connected(p))) =
+                tokio::time::timeout(Duration::from_millis(100), node.events.recv()).await
+                && p == peer
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// An entry node whose slots are all taken still accepts a peer it lists as boot node, and refuses the others.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_listed_boot_node_is_accepted_when_every_inbound_slot_is_taken() {
+        let listed = Keypair::generate_ed25519();
+        let listed_id = listed.public().to_peer_id();
+        let mut full_cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        full_cfg.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
+        full_cfg.max_inbound = 1;
+        // Nothing answers at this address: only the other side can bring the two together.
+        full_cfg.bootnodes = vec![format!("/ip4/127.0.0.1/tcp/9/p2p/{listed_id}").parse().unwrap()];
+        let mut full = spawn(full_cfg).unwrap();
+        let addr = listening(&mut full).await.with(libp2p::multiaddr::Protocol::P2p(full.peer_id));
+        let full_id = full.peer_id;
+
+        let dialler = |keypair| {
+            let mut cfg = P2pConfig::new(3, keypair);
+            cfg.bootnodes = vec![addr.clone()];
+            spawn(cfg).unwrap()
+        };
+        let mut home = dialler(Keypair::generate_ed25519());
+        let home_id = home.peer_id;
+        assert!(connects(&mut full, &mut [&mut home], home_id, Duration::from_secs(20)).await, "the one slot");
+        let mut stranger = dialler(Keypair::generate_ed25519());
+        let stranger_id = stranger.peer_id;
+        assert!(
+            !connects(&mut full, &mut [&mut home, &mut stranger], stranger_id, Duration::from_secs(4)).await,
+            "no slot for a peer that is not listed"
+        );
+        let mut server = dialler(listed);
+        assert!(
+            connects(&mut full, &mut [&mut home, &mut stranger, &mut server], listed_id, Duration::from_secs(20)).await,
+            "the listed boot node is let in"
+        );
+        assert!(
+            connects(&mut server, &mut [&mut full, &mut home, &mut stranger], full_id, Duration::from_secs(5)).await
+        );
+    }
+
+    /// With `flood_publish` off a publisher sends to its mesh only; on a network this small every peer is in the mesh.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn publishing_to_the_mesh_only_still_reaches_the_peers_of_a_small_network() {
+        assert!(P2pConfig::new(3, Keypair::generate_ed25519()).flood_publish, "every peer at once is the default");
+        let mut a_cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        a_cfg.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
+        a_cfg.flood_publish = false;
+        let mut a = spawn(a_cfg).unwrap();
+        let addr = listening(&mut a).await.with(libp2p::multiaddr::Protocol::P2p(a.peer_id));
+        let mut b_cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        b_cfg.bootnodes = vec![addr];
+        let mut b = spawn(b_cfg).unwrap();
+        // Connect, subscribe and form the mesh (one heartbeat a second), then publish until it arrives.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut n = 0u32;
+        loop {
+            assert!(Instant::now() < deadline, "nothing arrived");
+            tokio::select! {
+                Some(_) = a.events.recv() => {}
+                Some(event) = b.events.recv() => {
+                    if matches!(event, Event::Block { .. }) {
+                        break;
+                    }
+                }
+                () = tokio::time::sleep(Duration::from_millis(500)) => {
+                    n += 1;
+                    a.commands.send(Command::PublishBlock(n.to_be_bytes().to_vec())).await.unwrap();
+                }
+            }
+        }
     }
 
     /// Measurement for hardening item 6: one peer that stops reading (its swarm task blocks on a full event channel
@@ -971,6 +1543,218 @@ mod tests {
         println!("BIGBLOCK over_limit_blocks_received={over}");
     }
 
+    /// With a boot node that answers, the seeds are left alone; with a boot node that does not, they are dialled.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn seeds_are_dialled_only_while_the_bootnodes_do_not_answer() {
+        let mut up = Vec::new();
+        for _ in 0..2 {
+            let mut cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+            cfg.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
+            let mut h = spawn(cfg).unwrap();
+            let addr = listening(&mut h).await;
+            up.push((h, addr));
+        }
+        let (boot_id, boot_addr) = (up[0].0.peer_id, up[0].1.clone());
+        let (seed_id, seed_addr) = (up[1].0.peer_id, up[1].1.clone());
+
+        let mut cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        cfg.bootnodes = vec![format!("{boot_addr}/p2p/{boot_id}").parse().unwrap()];
+        cfg.seeds = vec![seed_addr.clone()];
+        let mut b = spawn(cfg).unwrap();
+        let mut connected = Vec::new();
+        // Four seconds: several redials (one a second in the tests).
+        while let Ok(Some(event)) = timeout(Duration::from_secs(4), b.events.recv()).await {
+            if let Event::Connected(p) = event {
+                connected.push(p);
+            }
+        }
+        assert_eq!(connected, [boot_id]);
+
+        let mut cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        // Nothing listens on port 1.
+        cfg.bootnodes = vec![format!("/ip4/127.0.0.1/tcp/1/p2p/{}", PeerId::random()).parse().unwrap()];
+        cfg.seeds = vec![seed_addr];
+        let mut c = spawn(cfg).unwrap();
+        loop {
+            if let Event::Connected(p) = timeout(Duration::from_secs(30), c.events.recv()).await.unwrap().unwrap()
+                && p == seed_id
+            {
+                break;
+            }
+        }
+    }
+
+    /// A node that reached a peer through a seed finds it again after a restart with no seed and no boot node.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restarted_node_rejoins_the_peers_it_kept() {
+        let file = std::env::temp_dir().join(format!("swanomaly-peers-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut a_cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        a_cfg.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
+        let mut a = spawn(a_cfg).unwrap();
+        let a_id = a.peer_id;
+        let a_addr = listening(&mut a).await;
+        for seeds in [vec![a_addr], Vec::new()] {
+            let mut cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+            cfg.seeds = seeds;
+            cfg.peer_file = Some(file.clone());
+            let mut b = spawn(cfg).unwrap();
+            loop {
+                if let Event::Connected(p) = timeout(Duration::from_secs(30), b.events.recv()).await.unwrap().unwrap()
+                    && p == a_id
+                {
+                    break;
+                }
+            }
+        }
+        assert!(std::fs::read_to_string(&file).unwrap().contains(&a_id.to_string()));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// A listening node with a fixed identity, the address to reach it and a peer file of its own.
+    async fn kept(key: &Keypair, port: u16, file: Option<std::path::PathBuf>) -> (P2pHandle, Multiaddr) {
+        let listen: Multiaddr = format!("/ip4/127.0.0.1/tcp/{port}").parse().unwrap();
+        for _ in 0..50 {
+            let mut cfg = P2pConfig::new(3, key.clone());
+            cfg.listen = vec![listen.clone()];
+            cfg.peer_file.clone_from(&file);
+            if let Ok(mut h) = spawn(cfg) {
+                let address = listening(&mut h).await;
+                return (h, address);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the port cannot be listened on");
+    }
+
+    async fn connected_to(h: &mut P2pHandle, peer: PeerId, why: &str) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(Instant::now() < deadline, "{why}");
+            if let Ok(Some(Event::Connected(p))) = timeout(Duration::from_millis(500), h.events.recv()).await
+                && p == peer
+            {
+                return;
+            }
+        }
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    /// Waits until the peer file names `peer`, or for a few seconds (the assertion comes after the restart).
+    async fn named_in(file: &std::path::Path, peer: PeerId) {
+        for _ in 0..50 {
+            if std::fs::read_to_string(file).is_ok_and(|t| t.contains(&peer.to_string())) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[test]
+    fn only_public_addresses_are_kept_from_what_a_peer_announces() {
+        let may = |s: &str, loopback| may_keep(&s.parse::<Multiaddr>().unwrap(), loopback);
+        assert!(may("/ip4/203.0.113.7/tcp/18600", false));
+        assert!(may("/ip4/203.0.113.7/udp/18600/quic-v1", false));
+        assert!(may("/ip6/2001:db8::1/tcp/18600", false));
+        for local in ["10.0.0.1", "192.168.1.5", "172.16.0.9", "169.254.1.1", "100.64.0.1", "0.0.0.0", "127.0.0.1"] {
+            assert!(!may(&format!("/ip4/{local}/tcp/18600"), false), "{local}");
+        }
+        assert!(
+            !may("/ip6/fe80::1/tcp/1", false) && !may("/ip6/fd00::1/tcp/1", false) && !may("/ip6/::1/tcp/1", false)
+        );
+        assert!(!may("/dns4/example.invalid/tcp/1", false));
+        assert!(may("/ip4/127.0.0.1/tcp/1", true));
+    }
+
+    #[test]
+    fn only_the_host_the_connection_comes_from_is_kept() {
+        let at = |s: &str| s.parse::<Multiaddr>().unwrap();
+        let announced = [at("/ip4/203.0.113.9/tcp/1"), at("/ip4/10.0.0.2/tcp/1"), at("/ip4/203.0.113.7/tcp/1")];
+        assert_eq!(address_to_keep(&announced, &at("/ip4/203.0.113.7/tcp/50000"), false), Some(&announced[2]));
+        assert_eq!(address_to_keep(&announced, &at("/ip4/198.51.100.1/tcp/50000"), false), None);
+        assert_eq!(
+            address_to_keep(&announced, &at("/ip4/10.0.0.2/tcp/50000"), false),
+            None,
+            "a local address is never kept"
+        );
+    }
+
+    #[test]
+    fn an_announced_address_never_pushes_out_a_reached_one() {
+        let file = std::env::temp_dir().join(format!("swanomaly-noted-{}", std::process::id()));
+        let at = |host: u8| format!("/ip4/203.0.113.{host}/tcp/1").parse::<Multiaddr>().unwrap();
+        let mut known = Vec::new();
+        remember_peer(&file, &mut known, peer(), &at(1));
+        let announced = peer();
+        note_peer(&file, &mut known, announced, &at(2));
+        note_peer(&file, &mut known, announced, &at(3));
+        note_peer(&file, &mut known, peer(), &at(2));
+        assert_eq!(known.len(), 2, "one per peer and one per host");
+        for host in 0..2 * REMEMBERED_PEERS {
+            note_peer(&file, &mut known, peer(), &at(10 + u8::try_from(host).unwrap()));
+        }
+        assert_eq!(known.len(), REMEMBERED_PEERS);
+        assert!(known[0].to_string().starts_with("/ip4/203.0.113.1/"), "the reached address stays first");
+        // A newly reached peer takes the head; what falls off the end is an announced one.
+        remember_peer(&file, &mut known, peer(), &at(200));
+        assert_eq!(known.len(), REMEMBERED_PEERS);
+        assert!(known[1].to_string().starts_with("/ip4/203.0.113.1/"));
+        assert_eq!(read_peer_file(&file), known);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// A node that was only ever dialled by a peer finds it again after a restart with no seed and no boot node.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_restarted_node_reaches_a_peer_that_had_only_dialled_it() {
+        let file = std::env::temp_dir().join(format!("swanomaly-inbound-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let (a_key, a_port) = (Keypair::generate_ed25519(), free_port());
+        let (a, a_addr) = kept(&a_key, a_port, Some(file.clone())).await;
+        let b_key = Keypair::generate_ed25519();
+        let b_id = b_key.public().to_peer_id();
+        let (mut b, _) = kept(&b_key, free_port(), None).await;
+        b.commands.send(Command::Dial(a_addr)).await.unwrap();
+        connected_to(&mut b, a.peer_id, "B did not reach A").await;
+        named_in(&file, b_id).await;
+        drop(a);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // B has no boot node and no seed: only A can bring the two together again.
+        let (mut a2, _) = kept(&a_key, a_port, Some(file.clone())).await;
+        connected_to(&mut a2, b_id, "the restarted node did not reach the peer that had dialled it").await;
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// A node left without a peer dials those it met since it started, not only those it knew at start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_node_left_alone_dials_the_peers_it_met_since_it_started() {
+        let file = std::env::temp_dir().join(format!("swanomaly-met-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let (mut a, a_addr) = kept(&Keypair::generate_ed25519(), free_port(), Some(file.clone())).await;
+        let (b_key, b_port) = (Keypair::generate_ed25519(), free_port());
+        let b_id = b_key.public().to_peer_id();
+        let (mut b, _) = kept(&b_key, b_port, None).await;
+        b.commands.send(Command::Dial(a_addr)).await.unwrap();
+        connected_to(&mut b, a.peer_id, "B did not reach A").await;
+        connected_to(&mut a, b_id, "A did not see B").await;
+        named_in(&file, b_id).await;
+        drop(b);
+        loop {
+            if let Event::Disconnected(p) = timeout(Duration::from_secs(30), a.events.recv()).await.unwrap().unwrap()
+                && p == b_id
+            {
+                break;
+            }
+        }
+        // Away for a few seconds, then back on the same address with the same identity and nobody to dial.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _b2 = kept(&b_key, b_port, None).await;
+        connected_to(&mut a, b_id, "A did not dial the peer it had met").await;
+        let _ = std::fs::remove_file(&file);
+    }
+
     /// A node that lost one of its bootnodes dials it again on its own, even when other peers are still connected, without waiting for the Kademlia
     /// bootstrap (chaos exercise C2, 2026-12-19: a follower stayed behind for more than a minute after the producer came back, because the other follower,
     /// as stale as itself, kept it "connected").
@@ -1100,6 +1884,39 @@ mod tests {
             }
         }
     }
+
+    /// A message on the share topic longer than a share can be is not handed to the node; an ordinary one still is.
+    #[tokio::test]
+    async fn an_oversized_share_is_not_handed_to_the_node() {
+        let mut a_cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        a_cfg.listen = vec!["/ip4/127.0.0.1/tcp/0".parse().unwrap()];
+        let mut a = spawn(a_cfg).unwrap();
+        let addr = listening(&mut a).await.with(libp2p::multiaddr::Protocol::P2p(a.peer_id));
+        let mut b_cfg = P2pConfig::new(3, Keypair::generate_ed25519());
+        b_cfg.bootnodes = vec![addr];
+        let mut b = spawn(b_cfg).unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let mut n = 0u8;
+        loop {
+            assert!(tokio::time::Instant::now() < deadline, "no share arrived");
+            n = n.wrapping_add(1);
+            a.commands.send(Command::PublishShare(vec![n; MAX_SHARE_BYTES + 1])).await.unwrap();
+            a.commands.send(Command::PublishShare(vec![n; 300])).await.unwrap();
+            let until = tokio::time::Instant::now() + Duration::from_millis(500);
+            let mut arrived = false;
+            while let Ok(Some(e)) = tokio::time::timeout_at(until, b.events.recv()).await {
+                if let Event::Share { data, source, .. } = e {
+                    assert_eq!(data.len(), 300);
+                    assert!(source.is_some(), "the address of the peer that relayed it");
+                    arrived = true;
+                }
+            }
+            if arrived {
+                break;
+            }
+        }
+    }
 }
 
 /// The wire format of the status message and the negotiation of the sync protocol version.
@@ -1130,9 +1947,9 @@ mod wire_tests {
 
     #[test]
     fn the_sync_protocol_identifier_carries_the_version() {
-        assert_eq!(SYNC_PROTOCOL_VERSION, 2);
-        assert_eq!(sync_protocol_name(3), "/swanomaly/3/sync/2");
-        assert_eq!(sync_protocol_name(1), "/swanomaly/1/sync/2");
+        assert_eq!(SYNC_PROTOCOL_VERSION, 3);
+        assert_eq!(sync_protocol_name(3), "/swanomaly/3/sync/3");
+        assert_eq!(sync_protocol_name(1), "/swanomaly/1/sync/3");
         assert!(StreamProtocol::try_from_owned(sync_protocol_name(u32::MAX)).is_ok());
     }
 

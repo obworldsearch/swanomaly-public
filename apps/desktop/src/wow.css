@@ -1,4 +1,4 @@
-/* The miner's signature screens: the table ribbon, the AI that the mining trains, the engine callout, and the lifted dashboard.
+/* The miner's signature screens: the table ribbon, the AI model of the mined table, the engine callout, and the lifted dashboard.
    Tokens only (colours --theme-*, spacing --space-*, motion --motion-*). A family colour arrives as --fam on the element that owns it, and is
    only ever a mark or a tint: text is always the theme's text colour. Motion happens when something real changes (a training step, a value,
    a window closing); with reduced motion the same pieces are still. */

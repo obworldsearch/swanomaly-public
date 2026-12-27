@@ -23,6 +23,7 @@ import { Send } from "./Send.tsx";
 import { Settings } from "./Settings.tsx";
 import { DISPLAY, PALETTES, type ThemeName, ThemeContext, usePalette } from "./theme.ts";
 import { AddressChunks, Banner, Body, Button, Card, Field, H1, Icon, type IconName, Skeleton } from "./ui.tsx";
+import { UNLOCK_FAILED } from "./words.ts";
 import { Backdrop, Mark } from "./wow.tsx";
 
 // The network is a build setting (EXPO_PUBLIC_SWANOMALY_NETWORK, devnet when not set); the mainnet stays closed until its API is set (launch.ts).
@@ -34,7 +35,7 @@ type Phase = { kind: "loading" } | { kind: "new" } | { kind: "locked" } | { kind
 
 export function App() {
   const [theme, setTheme] = useState<ThemeName>("ink");
-  const [apiBase, setApiBase] = useState(defaultApi(NETWORK, isWeb));
+  const [apiBase, setApiBase] = useState(defaultApi(NETWORK, isWeb, undefined, process.env.EXPO_PUBLIC_SWANOMALY_API));
   const [explorer, setExplorer] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [place, dispatch] = useReducer(move, START);
@@ -224,7 +225,7 @@ function Unlock({ onOpen, onForget }: { onOpen: (phrase: string) => void; onForg
       if (!phrase) throw new Error("no wallet on this phone");
       onOpen(phrase);
     } catch {
-      setError(isWeb ? "That password did not open the wallet. Check it and try again; the wallet cannot recover a password for you." : "The phone did not confirm it was you. Try again.");
+      setError(isWeb ? "That password did not open the wallet. Check it and try again; the wallet cannot recover a password for you." : UNLOCK_FAILED);
       setBusy(false);
     }
   };
@@ -246,7 +247,7 @@ function Unlock({ onOpen, onForget }: { onOpen: (phrase: string) => void; onForg
             <AddressChunks address={address} />
           </View>
         ) : null}
-        {isWeb ? <Field label="Password" secureTextEntry value={password} onChangeText={setPassword} error={error} testID="unlock-password" /> : <Body muted>Use Face ID, Touch ID, the fingerprint sensor or your passcode.</Body>}
+        {isWeb ? <Field label="Password" secureTextEntry value={password} onChangeText={setPassword} error={error} testID="unlock-password" /> : <Body muted>Confirm with your fingerprint or face to open the wallet.</Body>}
         {!isWeb && error ? <Banner tone="danger">{error}</Banner> : null}
         <Button label={busy ? "Unlocking…" : "Unlock"} disabled={busy} onPress={() => void go()} testID="unlock" />
         {confirm ? (

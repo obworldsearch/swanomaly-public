@@ -25,7 +25,7 @@ import {
 
 import { Callout, Figures, Page, PageHero, Section } from "@/components/blocks";
 import { RewardDiagram } from "@/components/Diagrams";
-import { FUND_PAYOUT_ADDRESS } from "@/lib/site";
+import { FUND_PAYOUT_ADDRESS, linkingOpen } from "@/lib/site";
 
 import "../wow.css";
 
@@ -84,13 +84,35 @@ export default function Token() {
       <Section id="supply" eyebrow="Supply" title="The cap, and what can fill it">
         <Figures
           items={[
-            ["Maximum supply", `${n(MAX_SUPPLY_SWNM)}`, "SWNM, ever"],
+            ["Maximum supply", `${n(MAX_SUPPLY_SWNM)}`, "SWNM, never exceeded"],
             ["Can be mined", `${n(MAX_MINED_SWNM)}`, "SWNM over the chain’s life"],
-            ["Testnet participants", `${n(TESTNET_ALLOCATION_SWNM)}`, "SWNM at most, for those who claim it"],
+            ["Testnet participants", `${n(TESTNET_ALLOCATION_SWNM)}`, "SWNM at most, for those who link their address"],
             ["One SWNM is", `${n(CYGNETS_PER_SWNM)}`, "cygnets, the smallest unit"],
           ]}
         />
-        <p>What is not claimed is never created.</p>
+        <p>What is not earned or not linked is never created.</p>
+        <p>
+          The project commits not to change the cap or the emission schedule in any protocol upgrade. That is a written commitment backed by the code, not a technical impossibility. See the{" "}
+          <Link href="/faq" className="underline">
+            FAQ
+          </Link>
+          .
+        </p>
+      </Section>
+
+      <Section id="testnet-program" eyebrow="Testnet program" title="Testnet participants and the link deadline">
+        <p>
+          The public testnet is closed. Its coin, tSWNM, had no value. The testnet program counts what each testnet address earned and pays it once, in mainnet SWNM, under its own rules. Only
+          addresses linked to a mainnet address are paid.{" "}
+          {linkingOpen()
+            ? "Link your testnet address before 25 December 2026, 23:59 UTC: a link that arrives later cannot be in the genesis."
+            : "Links were accepted until 25 December 2026, 23:59 UTC: a link that arrived later cannot be in the genesis."}{" "}
+          See the{" "}
+          <Link href="/testnet#link" className="underline">
+            testnet page
+          </Link>
+          .
+        </p>
       </Section>
 
       <Section id="halving" eyebrow="Halving" title="Halving schedule">
@@ -141,7 +163,7 @@ export default function Token() {
               <li>Miners: {pct(MINER_BPS)}, the miner portion, split as follows</li>
               <li>Block winner: {pct(WINNER_BPS_OF_M)} of the miner portion</li>
               <li>
-                Shares of the round: {pct(ROUND_POOL_BPS_OF_M)} of the miner portion, paid in the next block to the paid shares (at most {MAX_PAID_SHARES} per block)
+                Share pool: {pct(ROUND_POOL_BPS_OF_M)} of the miner portion. A block pays the shares of its own round that it lists (at most {MAX_PAID_SHARES}), half to the miner of the share and half to the builder of the block
               </li>
             </ul>
           </div>
@@ -151,9 +173,9 @@ export default function Token() {
         </div>
         <p>
           In era 0 a block of {b} SWNM gives {df.toFixed(2)} SWNM to the Development Fund, {((m * WINNER_BPS_OF_M) / 10_000).toFixed(2)} SWNM to the winner and {((m * ROUND_POOL_BPS_OF_M) / 10_000).toFixed(2)} SWNM to the
-          shares. The part of the share pool that is not paid, for example when a round has no paid share, is carried into the next block’s share pool and stays with the miners.
+          share pool. Each listed share is worth 1/1,024 of the pool; what is not paid stays in the pool and stays with the miners. Once the pool has filled, about 65 % of the miner portion goes to block builders and 35 % to share miners (measured on a development chain over 400 blocks: 65.1 % and 34.9 %).
         </p>
-        <p>There is no Discovery Pool and no Discovery Bonus. The protocol never pays or announces a discovery: only the founder confirms one.</p>
+        <p>The protocol never pays or announces a discovery: only the founder confirms one.</p>
       </Section>
 
       <Section id="fund" eyebrow="The fund wallet" title="Where the Development Fund lands">
@@ -186,8 +208,8 @@ export default function Token() {
           </li>
           <li>
             <span className="fund-n">1</span>
-            <p className="fund-t">Address, fixed for life</p>
-            <p>No transaction can change it, and the rate of {pct(DEV_FUND_BPS)} cannot change either. Both are written into the genesis, as every other rule.</p>
+            <p className="fund-t">Address and rate</p>
+            <p>Both are written into the genesis, and no transaction changes the address or the rate of {pct(DEV_FUND_BPS)}. The project commits not to change the rate in any protocol upgrade.</p>
           </li>
         </ul>
       </Section>
@@ -197,7 +219,7 @@ export default function Token() {
         <Callout tone="risk" title="Not a price, not advice">
           <p>
             SWNM may lose its value in part or in full, and gives no right to profits, revenue, assets or results. These figures are the protocol rules, not a forecast of any price. On the
-            public testnet the coin is tSWNM and has no value. Read the <Link href="/legal/risk">risk disclosure</Link>.
+            closed public testnet the coin was tSWNM and had no value. Read the <Link href="/legal/risk">risk disclosure</Link>.
           </p>
         </Callout>
       </Section>

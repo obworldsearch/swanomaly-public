@@ -145,6 +145,24 @@ pub enum TxKind {
         /// The change.
         action: RegistryAction,
     },
+    /// Replace the policy of a founder account (Table Council, Development Fund), with proof that every new key can sign (ADR 0176).
+    MultisigRotate {
+        /// New policy.
+        policy: MultisigPolicy,
+        /// One signature per key of the new policy, in key order, over [`key_rotation_message`].
+        proofs: Vec<AuthSig>,
+    },
+}
+
+/// What each new key of a `MultisigRotate` signs: it binds the chain, the account, the account's nonce and the whole new policy, so
+/// a proof serves one replacement only and is no transaction signature (another hash context).
+pub fn key_rotation_message(
+    chain_id: u32,
+    sender: &Address,
+    nonce: u64,
+    policy: &MultisigPolicy,
+) -> Result<Hash, PrimitivesError> {
+    hash_borsh(tags::KEY_ROTATION, &(chain_id, sender, nonce, policy))
 }
 
 /// M-of-N policy over keys of either scheme (B.4, ADR 0134).
@@ -237,4 +255,3 @@ pub struct TableEntry {
 
 /// Maximum public table name length in bytes (B.4).
 pub const PUBLIC_NAME_MAX: usize = 48;
-

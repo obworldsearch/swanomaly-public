@@ -114,15 +114,15 @@ def expected_fields(state: State, chain: Chain, timestamp: int) -> dict[str, Any
 _ROUND_FIELDS = ("height", "prev_hash", "table_id", "table_version", "difficulty_bits", "rarity_bits")
 
 
-def check_share(chain_id: int, parent: dict[str, Any], leaf: dict[str, Any], replay: Replay) -> None:
-    """One paid share (§6.10 step 6, ADR 0139): the template is of the round the parent block closed (same parent,
+def check_share(chain_id: int, block: dict[str, Any], leaf: dict[str, Any], replay: Replay) -> None:
+    """One paid share (§6.10 step 6, ADR 0139, ADR 0177): the template is of the round of the block that lists it (same parent,
     height, table, difficulty), the nonce replays to the trace digest it names, and both the score and the ticket
     reach the share threshold."""
     t = leaf["template"]
     if (
         t["version"] != p.PROTOCOL_VERSION
         or t["chain_id"] != chain_id
-        or any(t[k] != parent[k] for k in _ROUND_FIELDS)
+        or any(t[k] != block[k] for k in _ROUND_FIELDS)
         or t["flags"] != 0
     ):
         raise BlockError("shares")
@@ -138,20 +138,20 @@ def check_share(chain_id: int, parent: dict[str, Any], leaf: dict[str, Any], rep
         raise BlockError("shares")
 
 
-def _check_shares(chain: Chain, payouts: list[dict[str, Any]], replay: Replay) -> int | None:
-    """The paid shares of round h - 1 (the paid count, or None when the round has none), each replayed."""
+def _check_shares(
+    chain: Chain, header: dict[str, Any], payouts: list[dict[str, Any]], replay: Replay
+) -> int | None:
+    """The shares a block lists, of its own round (their number, or None when it lists none), each replayed."""
     if not payouts:
         return None
-    parent = chain.parent
     keys = [(x["ticket"], x["template"]["miner"]) for x in payouts]
     if (
-        parent["height"] == 0  # the genesis block closes no round
-        or len(payouts) > p.MAX_PAID_SHARES
+        len(payouts) > p.MAX_PAID_SHARES
         or any(a >= b for a, b in itertools.pairwise(keys))  # sorted by (ticket, miner), unique
     ):
         raise BlockError("shares")
     for leaf in payouts:
-        check_share(chain.chain_id, parent, leaf, replay)
+        check_share(chain.chain_id, header, leaf, replay)
     return len(payouts)
 
 
@@ -174,63 +174,26 @@ def settle_loyalty(st: State) -> None:
         raise ValueError("loyalty bonuses above the ceiling")
 
 
+def training_only_model(st: State, table: dict[str, Any]) -> bool:
+    """ADR 0172: a base weight of 0 (never drawn, ADR 0127) and a model in state."""
+    ident = table["entry"]["table_id"].to_bytes(4, "little")
+    return table["entry"]["base_weight"] == 0 and st.get(s.KIND_MODEL, ident, s.MODEL_RECORD) is not None
+
+
 def train_block(st: State, chain: Chain, table_id: int, trainer: tr.Trainer) -> None:
-    """The training step of the drawn table, then the close of the held-out windows (ADR 0142)."""
+    """The training steps of the block, then the close of the held-out windows (ADR 0142, ADR 0172).
+
+    The drawn table is stepped first, then every Active training-only model table in ``table_id`` order.
+    """
     height = chain.parent["height"] + 1
     switch = st.get(s.KIND_TRAINING_PARAMS, b"", s.TRAINING_PARAMS)
     if switch is None or height < switch["start_height"]:
         return
-    ident = table_id.to_bytes(4, "little")
-    model = st.get(s.KIND_MODEL, ident, s.MODEL_RECORD)
-    if model is not None:
-        model = dict(model)
-        params = dict(model["params"])
-        bound = st.get(s.KIND_DATASET, ident, s.DATASET_RECORD)
-        train_seeds = tuple(tr.train_seed(chain.hashes[-1], height, table_id, i) for i in range(params["k"]))
-        anchor = chain.heldout_anchor()
-        heldout_seeds = (
-            () if anchor is None else tuple(tr.heldout_seed(anchor, height, table_id, j) for j in range(params["h"]))
-        )
-        request = tr.TrainRequest(
-            table_id=table_id,
-            task_version=model["task_version"],
-            dim=model["dim"],
-            hidden=model["hidden"],
-            weights=tuple(model["weights"]),
-            params=params,
-            train_seeds=train_seeds,
-            heldout_seeds=heldout_seeds,
-            data_hash=None if bound is None else bound["hash"],
-        )
-        try:
-            out = trainer(request)
-        except tr.TrainError as e:
-            raise BlockError("train") from e
-        if len(out.weights) != len(model["weights"]) or out.n > len(heldout_seeds):
-            raise BlockError("train")
-        held = st.get(s.KIND_HELDOUT, ident, s.HELDOUT_RECORD)
-        held = (
-            dict(held)
-            if held is not None
-            else {
-                "window": height // p.TRAIN_WINDOW_BLOCKS,
-                "first_version": 0,
-                "score_num": 0,
-                "baseline_num": 0,
-                "n": 0,
-                "frozen": None,
-            }
-        )
-        if out.n > 0:
-            if held["n"] == 0:
-                held["first_version"] = model["version"]
-            held["score_num"] += out.score_num
-            held["baseline_num"] += out.baseline_num
-            held["n"] += out.n
-        model["weights"] = list(out.weights)
-        model["version"] += 1
-        st.put(s.KIND_MODEL, ident, s.MODEL_RECORD, model)
-        st.put(s.KIND_HELDOUT, ident, s.HELDOUT_RECORD, held)
+    step_model(st, chain, table_id, trainer)
+    for table in st.tables():
+        ident_of = table["entry"]["table_id"]
+        if ident_of != table_id and table["status"] == p.TABLE_ACTIVE and training_only_model(st, table):
+            step_model(st, chain, ident_of, trainer)
     if (height + 1) % p.TRAIN_WINDOW_BLOCKS == 0:
         for (kind, ident), raw in sorted(st.entries.items()):
             if kind != s.KIND_MODEL:
@@ -260,6 +223,63 @@ def train_block(st: State, chain: Chain, table_id: int, trainer: tr.Trainer) -> 
             st.put(s.KIND_HELDOUT, ident, s.HELDOUT_RECORD, closed)
 
 
+def step_model(st: State, chain: Chain, table_id: int, trainer: tr.Trainer) -> None:
+    """The training step of one table; nothing when it has no model."""
+    height = chain.parent["height"] + 1
+    ident = table_id.to_bytes(4, "little")
+    model = st.get(s.KIND_MODEL, ident, s.MODEL_RECORD)
+    if model is None:
+        return
+    model = dict(model)
+    params = dict(model["params"])
+    bound = st.get(s.KIND_DATASET, ident, s.DATASET_RECORD)
+    train_seeds = tuple(tr.train_seed(chain.hashes[-1], height, table_id, i) for i in range(params["k"]))
+    anchor = chain.heldout_anchor()
+    heldout_seeds = (
+        () if anchor is None else tuple(tr.heldout_seed(anchor, height, table_id, j) for j in range(params["h"]))
+    )
+    request = tr.TrainRequest(
+        table_id=table_id,
+        task_version=model["task_version"],
+        dim=model["dim"],
+        hidden=model["hidden"],
+        weights=tuple(model["weights"]),
+        params=params,
+        train_seeds=train_seeds,
+        heldout_seeds=heldout_seeds,
+        data_hash=None if bound is None else bound["hash"],
+    )
+    try:
+        out = trainer(request)
+    except tr.TrainError as e:
+        raise BlockError("train") from e
+    if len(out.weights) != len(model["weights"]) or out.n > len(heldout_seeds):
+        raise BlockError("train")
+    held = st.get(s.KIND_HELDOUT, ident, s.HELDOUT_RECORD)
+    held = (
+        dict(held)
+        if held is not None
+        else {
+            "window": height // p.TRAIN_WINDOW_BLOCKS,
+            "first_version": 0,
+            "score_num": 0,
+            "baseline_num": 0,
+            "n": 0,
+            "frozen": None,
+        }
+    )
+    if out.n > 0:
+        if held["n"] == 0:
+            held["first_version"] = model["version"]
+        held["score_num"] += out.score_num
+        held["baseline_num"] += out.baseline_num
+        held["n"] += out.n
+    model["weights"] = list(out.weights)
+    model["version"] += 1
+    st.put(s.KIND_MODEL, ident, s.MODEL_RECORD, model)
+    st.put(s.KIND_HELDOUT, ident, s.HELDOUT_RECORD, held)
+
+
 def run(
     state: State, chain: Chain, header: dict[str, Any], body: dict[str, Any], replay: Replay, trainer: tr.Trainer
 ) -> State:
@@ -273,15 +293,17 @@ def run(
         except TxError as e:
             raise BlockError(f"transaction:{index}:{e.code}") from e
 
-    # The previous round's pool is paid to its paid shares (each pays its template's miner); what is not paid
-    # (the division remainder, or everything when the round has none) is carried into this block's pool
-    # (ADR 0140 amended).
+    # The shares this block lists are paid from the pool at hand (ADR 0177): the builder takes its part of each, the rest goes to the
+    # share's miner; what is not paid is carried into this block's pool (ADR 0140 amended).
     # Rewards mature after 720 blocks (ADR 0087).
     totals = st.totals()
-    paid = _check_shares(chain, body["share_payouts"], replay)
+    paid = _check_shares(chain, header, body["share_payouts"], replay)
     per_share, carry = c.round_payout(totals["round_pool"], paid)
+    listing_fee = per_share * p.SHARE_PRODUCER_BPS // p.BPS
     for leaf in body["share_payouts"]:
-        st.credit_reward(leaf["template"]["miner"], per_share, height)
+        st.credit_reward(leaf["template"]["miner"], per_share - listing_fee, height)
+    if paid is not None:
+        st.credit_reward(header["miner"], listing_fee * paid, height)
 
     t = st.tokenomics()
     b = c.subsidy(height, totals["mined_supply"], t)
@@ -320,7 +342,8 @@ def run(
     table["u_t"] = c.correct_u_t(table["u_t"], header["timestamp"], chain.parent["timestamp"])
     st.set_table(table)
     # The terms of all Active tables are re-centred (ADR 0118).
-    active = [t for t in st.tables() if t["status"] == p.TABLE_ACTIVE]
+    # A training-only model table is left out (ADR 0172).
+    active = [t for t in st.tables() if t["status"] == p.TABLE_ACTIVE and not training_only_model(st, t)]
     for t, u in zip(active, c.recentre_u([t["u_t"] for t in active]), strict=True):
         if t["u_t"] != u:
             t["u_t"] = u
@@ -332,7 +355,7 @@ def run(
         elif name == "SponsorshipEnd":
             end_sponsorship(st, change["id"])
     st.delete(s.KIND_SCHEDULE, (height + 1).to_bytes(8, "little"))
-    # ADR 0142: the training step of the drawn table, after everything else.
+    # ADR 0142, ADR 0172: the training steps, after everything else.
     train_block(st, chain, header["table_id"], trainer)
     return st
 
@@ -387,7 +410,7 @@ def validate_block(
         raise BlockError("replay") from e
     if replayed.trace_digest != header["trace_digest"] or not replayed.wins_block:
         raise BlockError("replay")
-    # 9. Execution: transactions, the paid shares of the previous round (replayed one by one), rewards.
+    # 9. Execution: transactions, the shares of this round (replayed one by one), rewards.
     new_state = run(state, chain, header, body, replay, trainer)
     # 10. State root.
     if new_state.root() != header["state_root"]:

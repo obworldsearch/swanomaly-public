@@ -10,7 +10,11 @@
 //!
 //! The amount is `weight × duration × SPONSOR_P0`, the price when the table has no sponsored weight yet. Never part of a release.
 
-#![allow(clippy::print_stdout, clippy::print_stderr, reason = "a command-line helper for the devnet, never part of a release")]
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a command-line helper for the devnet, never part of a release"
+)]
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -19,17 +23,21 @@ use serde_json::{Value, json};
 
 use swanomaly_consensus::rules::minimum_fee;
 use swanomaly_node::devnet::DevnetKeys;
+use swanomaly_primitives::Network;
 use swanomaly_primitives::hash::encode;
 use swanomaly_primitives::params::SPONSOR_P0;
 use swanomaly_primitives::transaction::{KeySignature, SignedTransaction, Transaction, TxKind};
-use swanomaly_primitives::Network;
 
 const CHAIN: u32 = 3;
 
 fn rpc(addr: &str, method: &str, params: &Value) -> anyhow::Result<Value> {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
     let mut s = TcpStream::connect(addr)?;
-    write!(s, "POST / HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+    write!(
+        s,
+        "POST / HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
     let mut out = String::new();
     s.read_to_string(&mut out)?;
     let json = out.split("\r\n\r\n").nth(1).ok_or_else(|| anyhow::anyhow!("no body"))?;
@@ -38,9 +46,13 @@ fn rpc(addr: &str, method: &str, params: &Value) -> anyhow::Result<Value> {
 
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    anyhow::ensure!((4..=5).contains(&a.len()), "usage: devnet_sponsor <rpc host:port> <table_id> <added weight> <duration blocks> [fee extra percent]");
+    anyhow::ensure!(
+        (4..=5).contains(&a.len()),
+        "usage: devnet_sponsor <rpc host:port> <table_id> <added weight> <duration blocks> [fee extra percent]"
+    );
     let extra: u64 = a.get(4).map_or(Ok(0), |x| x.parse())?;
-    let (addr, table_id, weight, duration): (&str, u32, u64, u32) = (&a[0], a[1].parse()?, a[2].parse()?, a[3].parse()?);
+    let (addr, table_id, weight, duration): (&str, u32, u64, u32) =
+        (&a[0], a[1].parse()?, a[2].parse()?, a[3].parse()?);
     let keys = DevnetKeys::derive()?;
     let me = keys.faucet.address();
     let text = me.encode(Network::Devnet)?;
@@ -51,12 +63,17 @@ fn main() -> anyhow::Result<()> {
     let sign = |fee: u64| -> anyhow::Result<SignedTransaction> {
         let tx = Transaction { chain_id: CHAIN, sender: me, nonce, fee, kind: kind.clone() };
         let id = tx.id()?;
-        Ok(SignedTransaction { tx, signatures: vec![KeySignature::ed25519(0, keys.faucet.public_key(), keys.faucet.sign(&id))] })
+        Ok(SignedTransaction {
+            tx,
+            signatures: vec![KeySignature::ed25519(0, keys.faucet.public_key(), keys.faucet.sign(&id))],
+        })
     };
     let fee = minimum_fee(encode(&sign(0)?)?.len()) * (100 + extra) / 100;
     let signed = sign(fee)?;
     let reply = rpc(addr, "send_transaction", &json!({ "raw": hex::encode(encode(&signed)?) }))?;
-    println!("sender {text} nonce {nonce} amount {amount} cygnets weight {weight} blocks {duration} table {table_id} fee {fee}");
+    println!(
+        "sender {text} nonce {nonce} amount {amount} cygnets weight {weight} blocks {duration} table {table_id} fee {fee}"
+    );
     println!("{reply}");
     Ok(())
 }

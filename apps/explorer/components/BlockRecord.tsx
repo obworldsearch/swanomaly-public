@@ -9,7 +9,7 @@ import { AddressLine } from "./AddressLine";
 import { familyOfTable } from "@/lib/activity";
 import type { TableLite } from "@/lib/chain";
 
-export function BlockRecord({ block, sharesPaid, tables, proof }: { block: Block; sharesPaid: number; tables: TableLite[] | null; proof: Proof | null | undefined }) {
+export function BlockRecord({ block, sharesPaid, listingReward, tables, proof }: { block: Block; sharesPaid: number; listingReward: number | null | undefined; tables: TableLite[] | null; proof: Proof | null | undefined }) {
   const table = tables?.find((t) => t.table_id === block.table_id);
   const bits = Number(block.rarity_bits);
   const record: [string, string][] = [
@@ -25,7 +25,7 @@ export function BlockRecord({ block, sharesPaid, tables, proof }: { block: Block
         { label: "Subsidy", value: r.subsidy },
         { label: "Transaction fees", value: r.fees },
         { label: "Block winner (miners)", value: r.winner, seg: 1 },
-        { label: "Share pool, paid in the next block (miners)", value: r.round_pool, seg: 2 },
+        { label: "Added to the share pool (miners)", value: r.round_pool, seg: 2 },
         { label: "Development Fund, operations", value: r.founder_operations, seg: 3 },
         { label: "Development Fund, vesting", value: r.founder_vesting, seg: 3 },
         { label: "Fees burned", value: r.fee_burn, seg: 4 },
@@ -96,6 +96,14 @@ export function BlockRecord({ block, sharesPaid, tables, proof }: { block: Block
             </dl>
           </>
         )}
+        {sharesPaid > 0 ? (
+          <dl className="ex-rewards">
+            <div>
+              <dt>Block builder, for listing shares (paid from the share pool)</dt>
+              <dd>{listingReward === null || listingReward === undefined ? "being read, reload shortly" : <Amount value={listingReward} />}</dd>
+            </div>
+          </dl>
+        ) : null}
       </section>
     </>
   );

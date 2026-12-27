@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-libp2p = { workspace = true, features = ["tokio", "tcp", "quic", "noise", "yamux", "gossipsub", "kad", "identify", "request-response", "cbor", "macros", "ping", "dns"] }
+libp2p = { workspace = true, features = ["tokio", "tcp", "quic", "noise", "yamux", "gossipsub", "kad", "identify", "request-response", "cbor", "macros", "ping", "dns", "upnp"] }
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 futures.workspace = true
 blake3 = { workspace = true, features = ["std"] }

@@ -10,3 +10,4 @@ Dockerfile text eol=lf
 *.dylib binary
 *.pdf binary
 *.png binary
+*.rds binary

@@ -8,7 +8,7 @@ import { TableGlyph } from "@/components/TableGlyph";
 import { Tick } from "@/components/Tick";
 import { aiProgress, modelSentence, modelView } from "@/lib/ai";
 import { GROUP_SHORT, groupOfTable } from "@/lib/scene";
-import { LAUNCH_TABLES, MAINNET } from "@/lib/site";
+import { LAUNCH_TABLES, MAINNET, TRAINING_ONLY_TASKS } from "@/lib/site";
 
 const n = (x: number) => x.toLocaleString("en-US");
 
@@ -49,7 +49,7 @@ const STEPS: ReadonlyArray<{ t: string; d: string; icon: React.ReactNode }> = [
   },
   {
     t: "Train",
-    d: "Every node takes the same small learning step on that table's real data, in whole numbers. The block commits to the new model.",
+    d: "Every node takes the same small learning step on that table's real data, and one on the training-only task, in whole numbers. The block commits to both models.",
     icon: (
       <>
         {[7, 16, 25].map((x) =>
@@ -223,14 +223,14 @@ export function AiPulse({ ai }: { ai: Ai | null }) {
   );
 }
 
-// ---- The board of the seven models -------------------------------------------------------------------
+// ---- The board of the eight models -------------------------------------------------------------------
 
-/** One row for each launch table: its drawing, its model's state and, once a window is closed, the skill against the constant guess. */
+/** One row for each training task, the seven mined tables then the training-only one: its drawing, its model's state and, once a window is closed, the skill against the constant guess. */
 export function ModelBoard({ ai }: { ai: Ai | null }) {
   return (
     <div className="mboard">
       <ul className="mrows" role="list">
-        {LAUNCH_TABLES.map((t) => {
+        {[...LAUNCH_TABLES, ...TRAINING_ONLY_TASKS].map((t) => {
           const g = groupOfTable(t.id);
           const v = modelView(t.code, t.id, ai);
           return (
@@ -242,6 +242,7 @@ export function ModelBoard({ ai }: { ai: Ai | null }) {
                     {t.code} <span className="mrow-fam">{g ? GROUP_SHORT[g] : ""}</span>
                   </p>
                   <p className="mrow-name">{t.name}</p>
+                  {TRAINING_ONLY_TASKS.some((x) => x.id === t.id) ? <p className="text-14">Training only, never mined</p> : null}
                 </div>
               </div>
               <div className="mrow-state">

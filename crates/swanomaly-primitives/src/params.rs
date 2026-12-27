@@ -18,8 +18,10 @@ pub const ADDRESS_VERSION_HYBRID: u8 = 0x01;
 pub const ADDRESS_PAYLOAD_LEN: usize = 20;
 /// Consensus. Full address length: version byte plus payload (B.3).
 pub const ADDRESS_LEN: usize = 21;
-/// Consensus. Protocol version at genesis (§6.4).
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Consensus. Protocol version at genesis (§6.4). Every header carries it and validation accepts no other, and the genesis header carries it,
+/// so the genesis hash differs too. 2: the share rule of ADR 0177; programs of version 1 must not take part (their blocks are refused,
+/// and they answer the handshake with another genesis).
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Consensus. Target block interval T (§6.1).
 pub const TARGET_BLOCK_TIME: u64 = 120;
 /// Consensus. Maximum serialised block size in bytes (§6.10).
@@ -47,8 +49,9 @@ pub const ALPHA_DEFAULT_Q16: u32 = 49_152;
 pub const CAL_STEP: i64 = 4_096;
 /// Consensus. `c_t` moves by floor(e / 32) (§6.8).
 pub const C_T_DIVISOR: i64 = 32;
-/// Consensus. `c_t` is clamped to ±4 bits (§6.8).
-pub const C_T_CLAMP: i64 = 262_144;
+/// Consensus (DRAFT-0175). `c_t` is clamped to ±0 bits: the per-table correction is held at 0 (§6.8). It was ±4 bits, and the
+/// logarithmic rule that moves it has a mean of −0.83 bit per block, so it rested at −4 bits whatever the calibration.
+pub const C_T_CLAMP: i64 = 0;
 /// Consensus (ADR 0118). The self-correcting work term `u_t` moves by floor((Δt − T) × 65,536 / (T × 64)) per block of its table.
 pub const U_T_DIVISOR: i64 = 64;
 /// Consensus (ADR 0118). `u_t` is clamped to ±4 bits before the terms are re-centred.
@@ -68,10 +71,13 @@ pub const SHARE_HASH_OFFSET: i64 = 2 * BIT_UNIT;
 /// Consensus. Maximum shares paid per round, lowest tickets first (§6.7). Every node replays each of them, so the cap is the
 /// worst-case replay work of a block: 128 (ADR 0139, OPEN-2; it was 512 when a committee did the replay).
 pub const MAX_PAID_SHARES: usize = 128;
-/// Consensus (ADR 0168). Slots of the share pool of a round: a paid share receives at most `pool / SHARE_POOL_SLOTS`, whatever the
-/// block lists, so a builder that lists only his own shares gains nothing; the unpaid part is carried into the next round pool.
-/// 64 is the expected number of shares of a round (a share is about 64 times easier than a block, §6.7).
-pub const SHARE_POOL_SLOTS: u64 = 64;
+/// Consensus (ADR 0177). The price divisor: a listed share is worth `pool / SHARE_POOL_SLOTS`, whatever the list holds. It must be at
+/// least `MAX_PAID_SHARES`, or a long list would change the price; above it, the pool holds more reserve and each share takes less of it.
+pub const SHARE_POOL_SLOTS: u64 = 1_024;
+const _: () = assert!(SHARE_POOL_SLOTS >= MAX_PAID_SHARES as u64);
+/// Consensus (ADR 0177), basis points. The part of a listed share's value paid to the builder of the block that lists it; the rest goes to
+/// the miner of the share.
+pub const SHARE_PRODUCER_BPS: u64 = 5_000;
 /// Consensus. Number of ancestors hashed into the draw beacon (§6.5).
 pub const BEACON_DEPTH: usize = 6;
 /// Default. Checkpoints per attempt (§9.5).
@@ -334,7 +340,7 @@ mod tests {
         assert_eq!(L_MIN, 12 * BIT_UNIT);
         assert_eq!(L_MAX, 160 * BIT_UNIT);
         assert_eq!(CAL_STEP, BIT_UNIT / 16);
-        assert_eq!(C_T_CLAMP, 4 * BIT_UNIT);
+        assert_eq!(C_T_CLAMP, 0);
         assert_eq!(i64::from(ALPHA_DEFAULT_Q16), BIT_UNIT * 3 / 4);
     }
 

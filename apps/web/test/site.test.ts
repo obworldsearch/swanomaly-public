@@ -15,7 +15,8 @@ test("the token page's figures", () => {
 test("the download page publishes the committed release key and recognises systems", async () => {
   const { readFileSync } = await import("node:fs");
   const { RELEASE_KEY_ID, RELEASE_PUBLIC_KEY, megabytes, platformOf } = await import("../lib/release.ts");
-  const pub = readFileSync(new URL("../../../tools/release/keys/swanomaly-release.pub", import.meta.url), "utf8").split("\n");
+  const pub = readFileSync(new URL("../../../tools/release/keys/swanomaly-release-mainnet.pub", import.meta.url), "utf8").split("\n");
+  assert.equal(pub[0], `untrusted comment: minisign public key ${RELEASE_KEY_ID}`);
   assert.equal(pub[1], RELEASE_PUBLIC_KEY);
   assert.ok(pub[0]!.endsWith(RELEASE_KEY_ID));
   assert.equal(platformOf("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), "windows");
@@ -34,7 +35,7 @@ const ROOT = new URL("../", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, 
 
 function sources(dir: string): string[] {
   return readdirSync(join(ROOT, dir)).flatMap((name) => {
-    const path = join(dir, name);
+    const path = `${dir}/${name}`; // forward slashes on every system: the tests below compare these names with "lib/site.ts" and the like
     if (statSync(join(ROOT, path)).isDirectory()) return name === "node_modules" || name === ".next" ? [] : sources(path);
     return /\.(tsx?|css)$/.test(name) ? [path] : [];
   });
@@ -72,12 +73,11 @@ test("every legal page of the list is written, and none keeps a placeholder", as
 });
 
 test("the launch tables match the chain's table ids", async () => {
-  const { LAUNCH_TABLES, TESTNET_TABLES } = await import("../lib/site.ts");
-  // ADR 0157 and ADR 0166: the mainnet launch set is seven tables (the same list as LAUNCH_TABLES in crates/swanomaly-node/src/genesis_file.rs); the testnet keeps its own twelve (ADR 0135).
+  const { LAUNCH_TABLES } = await import("../lib/site.ts");
+  // ADR 0157 and ADR 0166: the mainnet launch set is seven tables (the same list as LAUNCH_TABLES in crates/swanomaly-node/src/genesis_file.rs).
   assert.equal(LAUNCH_TABLES.length, 7);
   assert.deepEqual(LAUNCH_TABLES.map((t) => t.code), ["ATM-03", "ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"]);
-  assert.equal(TESTNET_TABLES.length, 12);
-  for (const t of [...LAUNCH_TABLES, ...TESTNET_TABLES]) {
+  for (const t of LAUNCH_TABLES) {
     const [code, n] = t.code.split("-") as [string, string];
     const fam = FAMILIES.find((f) => f.code === code);
     assert.ok(fam, `${t.code}: unknown family`);
@@ -96,12 +96,12 @@ test("the launch set is the one of the node, and the real-data wording keeps its
   const learns = LAUNCH_TABLES.map((t) => t.learns).join("\n");
   const credits = DATA_CREDITS.join("\n");
   // The Kepler task is described exactly as ADR 0166 words it; neither vetting task is a planet search.
-  assert.ok(learns.includes("a vetting task on public Kepler candidates: it predicts the archive's confirmed or false-positive disposition for stars held out at random"));
+  assert.ok(learns.includes("a vetting task on public Kepler candidates: it predicts the catalogue's confirmed or false-positive disposition for stars held out at random"));
   assert.ok(learns.includes("a vetting task on public TESS candidates"));
   assert.ok(!/\b(find|finds|found|discover)\b[^.]*planet/i.test(learns + credits));
   // Data providers are credited and none is presented as an endorsement.
-  assert.ok(credits.includes("This research has made use of the NASA Exoplanet Archive, which is operated by the California Institute of Technology"));
-  assert.ok(credits.includes("NASA and the archive do not endorse"));
+  assert.ok(credits.includes("Lissauer et al. 2024") && credits.includes("Guerrero et al. 2021") && credits.includes("CC BY 4.0"));
+  assert.ok(credits.includes("The authors and MAST do not endorse"));
   assert.ok(credits.includes("CERN and the CMS experiment do not endorse"));
   assert.ok(!/\bscore|skill|AUC|\+0\.\d/i.test(learns + credits), "no model score goes in a public text");
 });
@@ -213,13 +213,12 @@ test("the money split on the site is the one of ADR 0140, and no Discovery Pool 
 });
 
 test("public texts keep no committee, gateway, vault, sealed-result or discovery-pool statement", () => {
-  // A plain denial ("no committee", "no Discovery Pool") is allowed; anything else with these words is a stale statement.
+  // A plain denial ("no committee") is allowed; anything else with these words is a stale statement.
   const DENIALS = [
     /no committee,? gateway or vault/gi,
     /no committee (takes part|or other trusted party)/gi,
     /without trusting a committee/gi,
     /core without a committee/gi,
-    /there is no discovery pool and no discovery bonus/gi,
     /encrypted wallet vault/gi,
   ];
   const STALE = /committee|gateway|\bvault\b|attestation|\bdkg\b|sealing|sealed|secret seed|discovery pool|discovery bonus|envelope \(/i;
@@ -235,9 +234,10 @@ test("the miner command on the site names no Gateway and no submission key", asy
   const { minerCommand } = await import("../lib/site.ts");
   assert.ok(/--payout/.test(minerCommand()) && !/--gateway|--submission-key/.test(minerCommand({ gpu: true })));
   for (const p of ["app/mine/page.tsx", "app/testnet/page.tsx"]) {
+    // The testnet page no longer prints a miner command (the testnet is closed); the old Gateway options must still be absent from both.
     const src = text(p);
     assert.ok(!/--gateway|--submission-key|gatewayHost/.test(src), `${p}: an option of the old Gateway protocol`);
-    assert.ok(/--payout|minerCommand\(/.test(src), `${p}: the miner command should name the payout address`);
+    if (p === "app/mine/page.tsx") assert.ok(/--payout|minerCommand\(/.test(src), `${p}: the miner command should name the payout address`);
   }
 });
 
@@ -260,4 +260,59 @@ test("the mainnet facts of the site are the ones of the node", async () => {
     assert.ok(!/\b(score|skill|AUC|brier)\b|\+0\.\d/i.test([t.simulates, t.source, t.credit].join(" ")), `${t.code}: no model score in a public text`);
   }
   assert.ok(DATA_CREDITS.length >= 3);
+});
+
+test("the network block is the mainnet's and the pre-genesis state of the site says the testnet is closed", async () => {
+  const site = await import("../lib/site.ts");
+  assert.equal(site.NETWORK.chainId, 1);
+  assert.equal(site.NETWORK.addressPrefix, "swnm1");
+  assert.equal(site.NETWORK.coin, "SWNM");
+  assert.equal(site.NETWORK.packageKey, "4fa1afae038876e113e212edcf5e5432f70022f2bee503cb2996a00be0ecc5c1");
+  assert.equal(site.MAINNET.addressPrefix, site.NETWORK.addressPrefix);
+  assert.ok(site.minerCommand().includes("--payout <your swnm1 address>"));
+  assert.ok(!/tswnm|tSWNM/.test(site.minerCommand()), "the miner command names no testnet value");
+  // The frozen ledger and the deadline are stated once, in lib/site.ts, and the testnet page reads them there.
+  assert.equal(site.TESTNET_FINAL.block, 6_138);
+  assert.equal(site.TESTNET_FINAL.addresses, 41);
+  assert.match(site.TESTNET_FINAL.merkleRoot, /^[0-9a-f]{64}$/);
+  assert.equal(site.LINK_DEADLINE, "25 December, 23:59 UTC");
+  const page = text("app/testnet/page.tsx").replace(/\s+/g, " ");
+  assert.ok(page.includes('id="link"') && page.includes("swanomaly-link sign --same-words --out claim.json") && page.includes("--index N"));
+  assert.ok(page.includes("A wrong mainnet address loses the payout") && page.includes("Never post your 24 words"));
+  assert.ok(page.includes("20 tSWNM earned = 1 SWNM") && page.includes("131,400 blocks") && page.includes("at least 6 of the 9 periods"));
+  const layout = text("app/layout.tsx").replace(/\s+/g, " ");
+  // Until the mainnet works, the notice is the launch banner: the founder's words, held in one place for the three web applications.
+  const { MAINNET_BANNER } = await import("@swanomaly/ui/phase");
+  assert.ok(layout.includes("<MainnetBanner initial={mainnet}") && layout.includes("/testnet#link"));
+  assert.ok(MAINNET_BANNER.linking.join(" ").includes("The public testnet has successfully concluded"));
+  assert.ok(MAINNET_BANNER.closed.join(" ").includes("Address linking is now closed."));
+  assert.ok(!/Start in four steps|Public testnet running/.test(text("app/testnet/page.tsx") + text("app/roadmap/page.tsx")));
+});
+
+test("linking is open up to the deadline and closed after it, and every page that invites to link asks which", async () => {
+  const site = await import("../lib/site.ts");
+  assert.equal(new Date(site.LINK_DEADLINE_AT).toISOString(), "2026-12-26T00:00:00.000Z");
+  assert.equal(site.linkingOpen(Date.UTC(2026, 11, 25, 23, 59, 59)), !site.MAINNET_LIVE);
+  assert.equal(site.linkingOpen(site.LINK_DEADLINE_AT), false);
+  for (const p of ["app/page.tsx", "app/testnet/page.tsx", "app/mine/page.tsx", "app/roadmap/page.tsx", "app/faq/page.tsx", "app/token/page.tsx", "app/wallet/page.tsx"]) {
+    assert.ok(text(p).includes("linkingOpen("), `${p}: an invitation to link must end with the deadline`);
+  }
+});
+
+test("the sponsorship wording of the gallery is the one of the enterprise page and ADR 0171", () => {
+  const gallery = text("components/TableGallery.tsx");
+  assert.ok(!/Sponsored weight is closed/.test(gallery));
+  assert.ok(gallery.includes("at most 5 % of the draw to one table, and 40 % in total"));
+  assert.ok(text("app/enterprise/page.tsx").includes("capped at 5 % of the draw, and all sponsorships together at 40 %"));
+});
+
+test("server reads of the website carry the visitor's address", () => {
+  const api = text("lib/api.ts");
+  assert.ok(api.includes("forwardedFor(await headers())") && api.includes("createClient({ baseUrl, fetch: serverFetch })"));
+});
+
+test("the pages close linking at the same instant as the launch banner", async () => {
+  const { LINK_DEADLINE_AT } = await import("../lib/site.ts");
+  const { LINK_CLOSE_AT } = await import("@swanomaly/ui/phase");
+  assert.equal(LINK_DEADLINE_AT, LINK_CLOSE_AT);
 });

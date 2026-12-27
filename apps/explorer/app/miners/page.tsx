@@ -3,7 +3,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { Badge, EmptyState, ErrorState, Hash, StatTile } from "@swanomaly/ui/components";
+import { Badge, EmptyState, Hash, StatTile } from "@swanomaly/ui/components";
 
 import { Crumbs } from "@/components/Crumbs";
 import { DataTable, type Col } from "@/components/DataTable";
@@ -15,6 +15,7 @@ import { loadNetworkHistory } from "@/lib/net-load";
 import { networkOfAddress } from "@/lib/net-name";
 
 import "../net.css";
+import { LoadError } from "@/components/Phase";
 
 export const metadata: Metadata = { title: "Miners" };
 export const dynamic = "force-dynamic";
@@ -32,7 +33,7 @@ async function latest(): Promise<{ height: number; miner: string }[] | null> {
     const page = await client.blocks({ before, limit: PAGE }).catch(() => null);
     if (page === null) return all.length > 0 ? all : null;
     if (page.length === 0) break;
-    all.push(...page.map((b) => ({ height: b.height, miner: b.miner })));
+    all.push(...page.filter((b) => b.height > 0).map((b) => ({ height: b.height, miner: b.miner })));
     const oldest = page[page.length - 1]?.height ?? 0;
     if (oldest <= 0) break;
     before = oldest;
@@ -63,9 +64,9 @@ export default async function MinersPage() {
     return (
       <div className="ex-main ex-stack">
         {head}
-        <ErrorState title="The miners did not load" headingLevel={2}>
+        <LoadError title="The miners did not load" headingLevel={2}>
           The explorer could not reach the public API. Reload the page to try again.
-        </ErrorState>
+        </LoadError>
       </div>
     );
   }

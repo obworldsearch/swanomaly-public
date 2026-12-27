@@ -12,7 +12,7 @@ const now = () => Math.floor(Date.now() / 1000);
 
 const fresh = () => ({
   scenario: "running",
-  config: { network: "mainnet", node: "http://localhost:28546", api: "http://localhost:38550", wallet_address: HYBRID, pool: null, classical_address: CLASSICAL, payout_address: null, power: "balanced", theme: "ink", onboarded: true, benchmark: 48200 },
+  config: { network: "mainnet", node: "http://localhost:28546", api: "http://localhost:38550", wallet_address: HYBRID, pool: null, classical_address: CLASSICAL, payout_address: null, local_node: false, mine_at_sign_in: false, help_network: false, help_manual: false, help_port: 18600, help_max_peers: 16, help_upload_mb: 200, power: "balanced", theme: "ink", onboarded: true, benchmark: 48200 },
   wallet: { exists: true, unlocked: false, address: HYBRID, classical_address: CLASSICAL, payout_only: null },
   running: true, started: now(), attempts: 412_000, shares: 9, verified: 8, blocks: 0, last: null,
   height: 3_000, table: [1003, 1], bits: 1_441_792, ai: "scored", engine: "mixed",
@@ -35,11 +35,15 @@ const scenarios = {
   pool: () => ({ config: { ...fresh().config, pool: "swnm1qrtxmdy6kquvpzhssh0alzatcq4yynvweyeqldjn", node: "http://localhost:28556" } }),
   "no-gpu-engine": () => ({ engine: "no-gpu-engine" }),
   "gpu-engine": () => ({ engine: "gpu" }),
+  "cpu-gpu": () => ({ devSettings: { ...fresh().devSettings, simultaneous: true } }),
+  "two-cards": () => ({ twoCards: true, devSettings: { ...fresh().devSettings, simultaneous: true, gpus_off: 2, cpu_threads: 6 } }),
   "card-only": () => ({ engine: "card-only", devSettings: { ...fresh().devSettings, cpu_enabled: false }, table: [8006, 1] }),
   "ai-waiting": () => ({ ai: "waiting", height: 340, attempts: 90_000, shares: 2, verified: 2 }),
   "ai-before": () => ({ ai: "before", height: 60, attempts: 12_000, shares: 0, verified: 0 }),
   "ai-down": () => ({ ai: "down" }),
   "ai-one-window": () => ({ ai: "one-window", height: 1_240 }),
+  "eighth-task": () => ({ eighth: true }),
+  "test-build": () => ({ testNetwork: true, config: { ...fresh().config, local_node: true } }),
   testnet: () => ({ config: { ...fresh().config, network: "testnet", wallet_address: "tswnm1" + HYBRID.slice(5), classical_address: "tswnm1" + CLASSICAL.slice(5) }, ai: "testnet", table: [1011, 1], height: 5_200 }),
   unlocked: () => ({ wallet: { ...fresh().wallet, unlocked: true } }),
 };
@@ -53,10 +57,11 @@ setInterval(() => {
 
 const minerStatus = () => ({
   running: S.running && !S.error, network: S.running ? S.config.network : null, payout: S.config.wallet_address, height: S.running ? S.height : null,
-  table: S.running ? S.table : null, difficulty_bits: S.running ? S.bits : null, mining_table: S.running && S.engine !== "card-only", attempts_per_second: S.running ? rate() : 0, attempts: S.attempts,
+  table: S.running ? S.table : null, difficulty_bits: S.running ? S.bits : null, mining_table: S.running && S.engine !== "card-only", loading_engine: false, attempts_per_second: S.running ? rate() : 0, attempts: S.attempts,
   shares: S.shares, shares_verified: S.verified, blocks: S.blocks, last_block_unix: S.last?.unix ?? null, last_block_height: S.last?.height ?? null, last_block_hash: S.last?.hash ?? null, last_block_table: S.last?.table ?? null, error: S.error,
 });
-const state = () => ({ config: S.config, wallet: S.wallet, miner: minerStatus(), cores: 8, mainnet: { open: true, missing: [], node: "http://localhost:28546", api: "http://localhost:38550" } });
+const localNodeStatus = () => null;
+const state = () => ({ test_network: Boolean(S.testNetwork), start_with_windows: Boolean(S.startWithWindows), config: S.config, wallet: S.wallet, miner: minerStatus(), cores: 8, mainnet: { open: true, missing: [], node: "http://localhost:28546", api: "http://localhost:38550" } });
 const PREFIX = { mainnet: "swnm", testnet: "tswnm", devnet: "dswnm" };
 const acct = (address, balance, spendable) => ({ address, balance, spendable, nonce: 3 });
 const tx = (i, kind, sender, recipient, amount) => ({ id: hex(900 + i), height: 1200 - i * 17, sender, fee: 12_300, kind, recipient, amount });
@@ -91,6 +96,7 @@ function aiData() {
     return { table_id: id, code, version: steps, task_version: 1, k: 4, h: 2, model_hash: hex(id).slice(0, 64), open_window: windowOf(closed, null), last_frozen: last };
   });
   const history = S.ai === "scored" || S.ai === "testnet" ? { recorded_from_height: 600, persisted: true, window_blocks: 720, models: tableIds.map(([id, code], i) => ({ table_id: id, code, windows: (SKILL[id] ?? [0.02, 0.03, 0.035, 0.04]).slice(0, Math.max(1, closed)).map((s, w) => windowOf(w, s)) })) } : null;
+  if (S.eighth) models.push({ table_id: 8010, code: "SPA-10", version: S.height - 100, task_version: 1, k: 4, h: 2, model_hash: hex(8010).slice(0, 64), training_only: true, open_window: windowOf(closed, null), last_frozen: null });
   return { ai: { height: S.height, training_start_height: 100, window_blocks: 720, first_scored_height: 720, models }, history };
 }
 
@@ -128,12 +134,15 @@ const LOGS = [
 
 const devices = () => ({
   cpu: { name: "AMD Ryzen 7 5800X 8-Core Processor", cores: 8, threads: 4, attempts_per_second: S.running ? rate() : 0, temperature_c: S.pausedHeat ? 88 : S.running ? 71 : 42, engine: "ATM-11 v1 (built-in reference engine)" },
-  gpus: S.gpus ? [{ name: "NVIDIA GeForce RTX 4070", vendor: "NVIDIA", temperature_c: 64, power_w: 118, fan_percent: 46, utilization_percent: S.running ? 93 : 2, memory_mb: 12282, driver: "566.14", engine: null }] : [],
+  gpus: S.gpus ? [{ name: "NVIDIA GeForce RTX 4070", vendor: "NVIDIA", temperature_c: 64, power_w: 118, fan_percent: 46, utilization_percent: S.running ? 93 : 2, memory_mb: 12282, driver: "566.14", engine: null }, ...(S.twoCards ? [{ name: "NVIDIA GeForce RTX 4060", vendor: "NVIDIA", temperature_c: 48, power_w: 14, fan_percent: 30, utilization_percent: 1, memory_mb: 8188, driver: "566.14", engine: null }] : [])] : [],
   settings: S.devSettings, paused_for_heat: S.pausedHeat, mining: S.running && !S.error,
+  device_rates: S.running ? [{ device: "cpu", attempts_per_second: rate() }, ...(S.gpus && S.devSettings.simultaneous ? [{ device: "gpu0", attempts_per_second: rate() * 12 }] : [])] : [],
+  attempts_per_second: S.running ? rate() * (S.gpus && S.devSettings.simultaneous ? 13 : 1) : 0,
 });
 
 const handlers = {
   state: () => state(),
+  autostart_set: (a) => { S.startWithWindows = a.on; return state(); },
   config_save: (a) => { S.config = { ...S.config, ...a, wallet_address: S.config.wallet_address, payout_address: S.config.payout_address, classical_address: S.config.classical_address }; return state(); },
   wallet_new_phrase: () => ({ phrase: PHRASE }),
   wallet_store: () => { S.wallet = { exists: true, unlocked: true, address: HYBRID, classical_address: CLASSICAL, payout_only: null }; S.config = { ...S.config, wallet_address: HYBRID, classical_address: CLASSICAL }; return state(); },
@@ -156,6 +165,7 @@ const handlers = {
   miner_start: () => { if (!S.wallet.address && !S.wallet.payout_only) throw new Error("no payout address: create a wallet first"); S.running = true; S.error = null; return state(); },
   miner_stop: () => { S.running = false; return state(); },
   miner_status: () => minerStatus(),
+  local_node_status: () => localNodeStatus(),
   benchmark: () => new Promise((r) => setTimeout(() => r({ attempts_per_second: 48_200, threads: 4, table: "ATM-11 v1" }), 2500)),
   connection_health: () => ({ api: S.nodeDown ? { ok: false, error: "connection refused" } : { ok: true, height: S.height - 2 }, node: S.nodeDown ? { ok: false, error: "connection refused" } : { ok: true, network: PREFIX[S.config.network], height: S.height } }),
   logs: () => ({ lines: S.noLogs ? [] : [...LOGS, ...engineLines()] }),

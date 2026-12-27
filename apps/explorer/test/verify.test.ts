@@ -210,6 +210,9 @@ test("altering the Rust block's shares, nonce or rewards fails", () => {
   // A share whose ticket was not derived from its own trace digest.
   const forged = first.slice(0, -2) + (first.endsWith("00") ? "01" : "00");
   assert.equal(of({ ...rust.proof, share_leaves: [forged, second, third] }, "paid shares"), "fail");
+  // A share of the block below (its height, at byte 8 of its template): a block lists only shares of its own round.
+  const older = first.slice(0, 16) + "06" + first.slice(18);
+  assert.match(verifyBlock({ ...rust.proof, share_leaves: [older, second, third] }, null).checks.find((c) => c.name === "paid shares")?.detail ?? "", /another round/);
   assert.equal(of({ ...rust.proof, nonce: "00".repeat(32) }, "header"), "fail");
   assert.equal(of({ ...rust.proof, rewards: { ...rust.proof.rewards, winner: rust.proof.rewards.winner + 1 } }, "reward split"), "fail");
 });

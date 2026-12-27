@@ -173,16 +173,16 @@ export interface Verdict {
 const ticketOf = (traceDigest: Uint8Array, templateBytes: Uint8Array) =>
   taggedHash("swanomaly/v1/ticket", traceDigest, taggedHash("swanomaly/v1/template", templateBytes));
 
-/** One paid share is self-contained: its ticket follows from its own template and trace digest, and its payout address is the template's miner. */
+/** One paid share is self-contained: its ticket follows from its own template and trace digest, and its payout address is the template's miner.
+ * A block lists shares of its own round only (same height and parent, ADR 0177). */
 function checkShares(leaves: Uint8Array[], header: Header): Check {
   const name = "paid shares";
-  const round = header.height - 1n;
   for (const [i, leaf] of leaves.entries()) {
     const template = leaf.slice(0, TEMPLATE_BYTES);
     const trace = leaf.slice(TEMPLATE_BYTES + 32, TEMPLATE_BYTES + 64);
     const ticket = leaf.slice(TEMPLATE_BYTES + 64);
     const fields = readTemplate(template);
-    if (fields.chainId !== header.chainId || fields.height !== round)
+    if (fields.chainId !== header.chainId || fields.height !== header.height || !same(fields.prevHash, header.prevHash))
       return { name, status: "fail", detail: `share ${i + 1} belongs to another round` };
     if (!same(ticketOf(trace, template), ticket))
       return { name, status: "fail", detail: `share ${i + 1}: the ticket does not follow from its trace digest and template` };

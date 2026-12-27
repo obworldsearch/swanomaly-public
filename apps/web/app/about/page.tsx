@@ -34,13 +34,13 @@ export default function About() {
         <Cards>
           <Card title="Honest about limits">
             <p>
-              We say what is not proven: the replay rules are new and not yet audited, and the accuracy of the model trained by mining is not measured on this network yet. We claim no discovery, and we promise no result and no return.
+              We say what is not proven: the replay rules are new and not yet audited, and the accuracy of the on-chain models is not measured on this network yet. We claim no discovery, and we promise no result and no return.
             </p>
           </Card>
           <Card title="Simple, verifiable consensus">
             <p>
-              The rules that decide who is paid are published, and any node can check a block by replaying it. No committee takes part. Heavy machinery, such
-              as rare-event algorithms or AI analysts, stays on the project’s own servers.
+              The rules that decide who is paid are published, and any node can check a block by replaying it. No committee takes part. Heavier tools, such
+              as rare-event algorithms or AI analysts, are not part of consensus.
             </p>
           </Card>
           <Card title="Public attempts, no rights over results">
@@ -53,7 +53,7 @@ export default function About() {
             <p>Every parameter of a table cites its source. A value without a source is marked open and the table stays off.</p>
           </Card>
           <Card title="Humans decide">
-            <p>The AI proposes. Only the founder confirms a discovery, the protocol and the miners never announce one, and publishing anything about one is a deliberate act.</p>
+            <p>Software may propose. Only the founder confirms a discovery, the protocol and the miners never announce one, and publishing anything about one is a deliberate act.</p>
           </Card>
           <Card title="Keys stay yours">
             <p>Wallets are non-custodial. We never hold your coins and never ask for your recovery phrase.</p>

@@ -562,7 +562,8 @@ async fn one_client(i: u32, ip: IpAddr, env: Arc<ClientEnv>) -> anyhow::Result<(
             let mut last_height = 0u64;
             while !env.stop.load(Ordering::Relaxed) {
                 let started = Instant::now();
-                let opened = client.subscribe_work(pb::TemplateRequest { miner: miner.clone() }).await;
+                let opened =
+                    client.subscribe_work(pb::TemplateRequest { miner: miner.clone(), ..Default::default() }).await;
                 let mut stream = match opened {
                     Ok(r) => r.into_inner(),
                     Err(s) => {
@@ -637,7 +638,10 @@ async fn one_client(i: u32, ip: IpAddr, env: Arc<ClientEnv>) -> anyhow::Result<(
             while !env.stop.load(Ordering::Relaxed) {
                 jitter_sleep(env.poll_ms, &mut rng).await;
                 let t = Instant::now();
-                let r = client.get_template(pb::TemplateRequest { miner: miner.clone() }).await.map(|_| None);
+                let r = client
+                    .get_template(pb::TemplateRequest { miner: miner.clone(), ..Default::default() })
+                    .await
+                    .map(|_| None);
                 env.stats.record("get_template", t.elapsed(), from_status(r));
             }
         });

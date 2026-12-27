@@ -11,8 +11,8 @@ export const addressPrefix = (n: Network): string => `${HRP[n]}1`;
 export function networkNote(n: Network): { title: string; body: string } {
   if (n === "mainnet")
     return {
-      title: "A chain that does useful work",
-      body: "Every block is mined by running a scientific simulation, and every block also trains a small AI model that every node recomputes. Seven launch tables share the work equally, and the supply is capped at 20,000,000 SWNM.",
+      title: "Proof of work made of simulations",
+      body: "Every block is mined by running a scientific simulation, and every block also advances a small AI model that every full node computes, and one more that belongs to no mined table: eight training tasks in all. Seven launch tables share the mining equally, and the supply is capped at 20,000,000 SWNM.",
     };
   if (n === "testnet")
     return {

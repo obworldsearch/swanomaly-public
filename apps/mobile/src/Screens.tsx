@@ -9,11 +9,12 @@ import { FAMILY_NAMES, ago, hashrate, short, swnm } from "@swanomaly/ui";
 import { api } from "./api.ts";
 import { usePoll } from "./chain.tsx";
 import type { Ctx } from "./ctx.ts";
+import { pairingOffered } from "./rigs.ts";
 import { Rise, WaxChip } from "./motion.tsx";
 import { confirmWithBiometrics } from "./platform.ts";
 import { Scanner } from "./Scanner.tsx";
 import { Seals } from "./Seals.tsx";
-import { LAUNCH_TABLES, tableGroup, tableLabel, tableName } from "./tables.ts";
+import { LAUNCH_TABLES, countWord, tableGroup, tableLabel, tableName, trainingOnlyNote } from "./tables.ts";
 import { usePalette } from "./theme.ts";
 import { Alert, Body, Button, Card, Field, H1, Segmented } from "./ui.tsx";
 
@@ -44,7 +45,7 @@ export function Rigs({ ctx }: { ctx: Ctx }) {
   };
   return (
     <Rise>
-      <H1 lead="A rig mines a block by running a scientific simulation. The same block also trains the small AI model of its table, and every node recomputes it.">Rigs</H1>
+      <H1 lead="A rig mines a block by running a scientific simulation. The same block also advances the small AI model of its table; full nodes compute that step, not the rig.">Rigs</H1>
       {ctx.rigs.map((r) => (
         <Card key={r.mailbox} title={r.name}>
           <WaxChip tone={r.state === "online" ? (r.stats?.status === "stopped" ? "warn" : "live") : r.state === "refused" ? "bad" : "neutral"} label={r.state} />
@@ -67,8 +68,13 @@ export function Rigs({ ctx }: { ctx: Ctx }) {
           </View>
         </Card>
       ))}
+      {!pairingOffered(ctx.network) ? (
+        <Card title="Pairing is not available yet">
+          <Body muted>Watching a mining computer from the phone is not part of this version: neither the desktop app nor the miner can show a pairing code yet.</Body>
+        </Card>
+      ) : (
       <Card title="Pair a rig">
-        <Body muted>On the rig, open pairing in the desktop app or run the miner's pairing command, then scan its QR code or paste the code here.</Body>
+        <Body muted>Test builds only: paste or scan the pairing code of a simulated rig. No released desktop app or miner shows one yet.</Body>
         {scanning ? (
           <Scanner
             network={ctx.network}
@@ -87,6 +93,7 @@ export function Rigs({ ctx }: { ctx: Ctx }) {
         <Button label={busy ? "Pairing…" : "Pair"} disabled={busy || !code.trim()} onPress={() => void pair()} testID="pair" />
         {error ? <Alert>{error}</Alert> : null}
       </Card>
+      )}
     </Rise>
   );
 }
@@ -95,6 +102,8 @@ export function Explorer({ ctx }: { ctx: Ctx }) {
   const a = useMemo(() => api(ctx.apiBase), [ctx.apiBase]);
   const load = useCallback(() => a.blocks(15), [a]);
   const { data, error } = usePoll(load, 6_000);
+  const loadAi = useCallback(() => a.ai(), [a]);
+  const { data: ai } = usePoll(loadAi, 60_000);
   const [q, setQ] = useState("");
   const [found, setFound] = useState<string | null>(null);
   const lookup = async () => {
@@ -114,7 +123,7 @@ export function Explorer({ ctx }: { ctx: Ctx }) {
   return (
     <Rise>
       <H1>Explorer</H1>
-      <LaunchTables />
+      <LaunchTables note={trainingOnlyNote(ai?.models ?? [])} />
       <Card title="Look up">
         <Field label="Height, block hash or address" value={q} onChangeText={setQ} />
         <Button label="Look up" disabled={!q.trim()} onPress={() => void lookup()} />
@@ -146,30 +155,33 @@ export function Explore({ ctx }: { ctx: Ctx }) {
   );
 }
 
-/** The seven launch tables of the mainnet and what the AI score of each one means, in the words of the project. */
-export function LaunchTables() {
+/** The mined launch tables of the mainnet and what the AI score of each one means, in the words of the project. */
+export function LaunchTables({ note }: { note?: string | null }) {
   const p = usePalette();
+  const count = countWord(LAUNCH_TABLES.length);
+  const share = `1/${LAUNCH_TABLES.length}`;
   return (
-    <Card title="Seven launch tables">
-      <Body muted>Every block is mined by running one of these simulations, and each table has the same weight: one seventh.</Body>
+    <Card title={`${count.charAt(0).toUpperCase()}${count.slice(1)} launch tables`}>
+      <Body muted>Every block is mined by running one of these simulations, and each table has the same weight: one in {count}.</Body>
       <View style={{ gap: 0 }}>
         {LAUNCH_TABLES.map((id, i) => {
           const label = tableLabel(id) ?? String(id);
           const group = tableGroup(id);
           const color = group ? p[`family-${group}`] : p["text-secondary"];
           return (
-            <View key={id} testID={`launch-table-${id}`} accessible accessibilityLabel={`${label}, ${FAMILY_NAMES[label.slice(0, 3)] ?? ""}, one seventh of the weight`} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, borderBottomWidth: i === LAUNCH_TABLES.length - 1 ? 0 : 1, borderBottomColor: p.hairline }}>
+            <View key={id} testID={`launch-table-${id}`} accessible accessibilityLabel={`${label}, ${FAMILY_NAMES[label.slice(0, 3)] ?? ""}, one of ${count} equal shares of the weight`} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, borderBottomWidth: i === LAUNCH_TABLES.length - 1 ? 0 : 1, borderBottomColor: p.hairline }}>
               <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: color }} />
               <Body strong>{label}</Body>
               <View style={{ flex: 1 }}>
                 <Body muted small>{FAMILY_NAMES[label.slice(0, 3)] ?? ""}</Body>
               </View>
-              <Body muted small>1/7</Body>
+              <Body muted small>{share}</Body>
             </View>
           );
         })}
       </View>
-      <Body muted small>Each block also trains the small AI model of its table. Every 720 blocks a model is scored on simulation runs it never trained on, against a constant guess. The score is a measurement only: it changes nothing that is accepted or paid.</Body>
+      <Body muted small>Each block also advances the small AI model of its table. Every 720 blocks a model is scored on records it never trained on, against a constant guess. The score is a measurement only: it changes nothing that is accepted or paid.</Body>
+      {note ? <Body muted small testID="training-only">{note}</Body> : null}
     </Card>
   );
 }

@@ -38,7 +38,7 @@ allow = [
 ]
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
-# Workspace crates are proprietary and never published (`publish = false`).
+# Workspace crates are not published to a crate registry (`publish = false`).
 private = { ignore = true }
 exceptions = []
 

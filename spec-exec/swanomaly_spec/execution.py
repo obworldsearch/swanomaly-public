@@ -21,6 +21,7 @@ DEV_FUND_VESTING = h.protocol_account("DEV_FUND_VESTING")
 SPONSORSHIP_POOL = h.protocol_account("SPONSORSHIP_POOL")
 BURN = h.protocol_account("BURN")
 TABLE_COUNCIL = h.protocol_account("TABLE_COUNCIL")
+FOUNDER_ACCOUNTS = (TABLE_COUNCIL, DEV_FUND, DEV_FUND_VESTING)
 
 
 class TxError(Exception):
@@ -85,7 +86,49 @@ def check_stateless(stx: dict[str, Any], chain_id: int) -> bytes:
         raise TxError("memo_too_long")
     if kind in ("MultisigCreate", "MultisigUpdate") and not policy_ok(body["policy"]):
         raise TxError("invalid_policy")
+    if kind == "MultisigRotate":
+        _check_proofs(tx, body)
     return ident
+
+
+def key_rotation_message(chain_id: int, sender: bytes, nonce: int, policy: dict[str, Any]) -> bytes:
+    """What each new key of a replacement signs (ADR 0176)."""
+    data = s.KEY_ROTATION.to_bytes({"chain_id": chain_id, "sender": sender, "nonce": nonce, "policy": policy})
+    return h.tagged_hash(h.KEY_ROTATION, data)
+
+
+def _check_proofs(tx: dict[str, Any], body: dict[str, Any]) -> None:
+    """One valid signature per key of the new policy, in key order."""
+    policy, proofs = body["policy"], body["proofs"]
+    if not policy_ok(policy) or len(proofs) != len(policy["keys"]):
+        raise TxError("invalid_policy")
+    message = key_rotation_message(tx["chain_id"], tx["sender"], tx["nonce"], policy)
+    if not all(_signature_ok(key, message, proof) for key, proof in zip(policy["keys"], proofs, strict=True)):
+        raise TxError("invalid_signature")
+
+
+def founder_policy_floor(policy: dict[str, Any]) -> bool:
+    """The floor of a founder policy (ADR 0176): threshold 2 or more, a spare key, no required key, and no key half used
+    twice."""
+    keys = policy["keys"]
+    ed_halves = [_ed25519_half(k) for k in keys]
+    ml_halves = [bytes(body["ml_dsa_65"]) for scheme, body in keys if scheme == "Hybrid"]
+    return (
+        policy["threshold"] >= 2
+        and len(keys) > policy["threshold"]
+        and not list(policy["required"])
+        and len(set(ed_halves)) == len(ed_halves)
+        and len(set(ml_halves)) == len(ml_halves)
+    )
+
+
+def rotation_allowed(current: dict[str, Any], new: dict[str, Any]) -> bool:
+    """The floor, and an account that holds only hybrid keys never goes back to a key without the post-quantum half."""
+
+    def hybrid(policy: dict[str, Any]) -> bool:
+        return all(scheme == "Hybrid" for scheme, _ in policy["keys"])
+
+    return founder_policy_floor(new) and (hybrid(new) or not hybrid(current))
 
 
 def _satisfies(policy: dict[str, Any], sigs: list[dict[str, Any]]) -> bool:
@@ -112,8 +155,12 @@ def _authorise(sender: bytes, policy: dict[str, Any] | None, kind: str, body: An
 
 
 def _check_sender(sender: bytes, kind: str) -> None:
-    if kind == "RegistryUpdate" and sender != TABLE_COUNCIL:
+    founder = sender in FOUNDER_ACCOUNTS
+    if (kind == "RegistryUpdate" and sender != TABLE_COUNCIL) or (kind == "MultisigRotate" and not founder):
         raise TxError("wrong_sender")
+    # A founder policy is replaced only with proof that the new keys sign (ADR 0176).
+    if kind == "MultisigUpdate" and founder:
+        raise TxError("invalid_policy")
 
 
 def apply(state: State, chain_id: int, height: int, stx: dict[str, Any]) -> int:
@@ -135,6 +182,8 @@ def apply(state: State, chain_id: int, height: int, stx: dict[str, Any]) -> int:
     if spend > state.spendable(tx["sender"], account, height, sponsor):
         raise TxError("insufficient_funds")
 
+    if kind == "MultisigRotate" and not (account["multisig"] and rotation_allowed(account["multisig"], body["policy"])):
+        raise TxError("invalid_policy")
     effects = _plan(state, height, ident, kind, body)
     if sponsor and tx["sender"] == DEV_FUND_VESTING:
         fv = state.founder_vesting()
@@ -143,7 +192,7 @@ def apply(state: State, chain_id: int, height: int, stx: dict[str, Any]) -> int:
 
     account["balance"] -= spend
     account["nonce"] += 1
-    if kind in ("MultisigCreate", "MultisigUpdate"):
+    if kind in ("MultisigCreate", "MultisigUpdate", "MultisigRotate"):
         account["multisig"] = body["policy"]
     state.set_account(tx["sender"], account)
     for effect in effects:
@@ -157,7 +206,7 @@ Effect = Any  # Callable[[State], None]
 def _plan(state: State, height: int, ident: bytes, kind: str, body: Any) -> list[Effect]:
     if kind == "Transfer":
         return [lambda st: st.credit(body["to"], body["amount"])]
-    if kind in ("MultisigCreate", "MultisigUpdate"):
+    if kind in ("MultisigCreate", "MultisigUpdate", "MultisigRotate"):
         return []
     if kind == "SponsorTable":
         return _plan_sponsor(state, height, ident, body)
@@ -203,9 +252,22 @@ def _plan_sponsor(state: State, height: int, ident: bytes, body: Any) -> list[Ef
     return [write]
 
 
+def _another_table_can_be_drawn(state: State, table_id: int) -> bool:
+    """With no drawable table no block can be made again, so the last one is never deprecated (ADR 0174)."""
+    return any(
+        t["entry"]["table_id"] != table_id and t["status"] == p.TABLE_ACTIVE and t["entry"]["base_weight"] > 0
+        for t in state.tables()
+    )
+
+
 def _plan_registry(state: State, height: int, action: Any) -> list[Effect]:
     name, a = action
     delayed = height + p.REGISTRY_ACTIVATION_DELAY
+    # An Upgrade carries a base weight too: it would give a training-only table the draw weight a Reweight is refused.
+    if name == "Upgrade" and a["base_weight"] > 0:
+        upgraded = state.table(a["table_id"])
+        if upgraded is not None and upgraded["entry"]["base_weight"] == 0:
+            raise TxError("training_only_table")
 
     def live(table_id: int) -> dict[str, Any]:
         t = state.table(table_id)
@@ -213,43 +275,30 @@ def _plan_registry(state: State, height: int, action: Any) -> list[Effect]:
             raise TxError("unknown_table")
         return t
 
-    def schedule(at: int, extra: dict[str, Any] | None = None) -> list[Effect]:
+    def schedule(at: int) -> list[Effect]:
         def write(st: State) -> None:
-            if extra is not None:
-                st.set_table(extra)
             st.push_schedule(at, ("Registry", action))
 
         return [write]
 
-    if name == "Add":
-        if not c.entry_ok(a):
-            raise TxError("consensus:invalid_table_entry")
-        if state.table(a["table_id"]) is not None:
-            raise TxError("invalid_registry_action")
-        if a["activation_height"] < delayed:
-            raise TxError("activation_too_early")
-        return schedule(
-            a["activation_height"], {"entry": a, "status": p.TABLE_SCHEDULED, "c_t": 0, "u_t": 0, "sponsored_weight": 0}
-        )
-    if name == "Upgrade":
-        if not c.entry_ok(a):
-            raise TxError("consensus:invalid_table_entry")
-        current = live(a["table_id"])
-        if current["status"] == p.TABLE_DEPRECATED or a["version"] <= current["entry"]["version"]:
-            raise TxError("invalid_registry_action")
-        if a["activation_height"] < delayed:
-            raise TxError("activation_too_early")
-        return schedule(a["activation_height"])
+    # A table or a version needs node software consensus cannot see: neither arrives by a transaction (ADR 0174).
+    if name in ("Add", "Upgrade"):
+        raise TxError("invalid_registry_action")
     if name == "Reweight":
-        live(a["table_id"])
+        current = live(a["table_id"])
         if a["base_weight"] == 0:
             raise TxError("invalid_registry_action")
+        # A table of weight 0 is training only (ADR 0127): drawn, it stops the chain.
+        if current["entry"]["base_weight"] == 0:
+            raise TxError("training_only_table")
         if a["activation_height"] < delayed:
             raise TxError("activation_too_early")
         return schedule(a["activation_height"])
     if name == "Deprecate":
         current = live(a["table_id"])
         if current["status"] not in (p.TABLE_ACTIVE, p.TABLE_SCHEDULED):
+            raise TxError("invalid_registry_action")
+        if not _another_table_can_be_drawn(state, a["table_id"]):
             raise TxError("invalid_registry_action")
         if a["emergency"]:
             current["status"] = p.TABLE_DEPRECATED
@@ -277,7 +326,11 @@ def apply_scheduled_registry(state: State, action: Any) -> None:
         table["u_t"] = 0
     elif name == "Reweight":
         table["entry"]["base_weight"] = a["base_weight"]
-    elif name == "Deprecate" and table["status"] in (p.TABLE_ACTIVE, p.TABLE_SCHEDULED):
+    elif (
+        name == "Deprecate"
+        and table["status"] in (p.TABLE_ACTIVE, p.TABLE_SCHEDULED)
+        and _another_table_can_be_drawn(state, a["table_id"])
+    ):
         table["status"] = p.TABLE_DEPRECATED
     else:
         return

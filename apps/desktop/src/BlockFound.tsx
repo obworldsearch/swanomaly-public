@@ -1,6 +1,7 @@
 // Block found (premium direction, signature moment 6): a light sweep over a card with the new block's seal and details.
 // No sound unless the user turned the chime on; no motion with reduced motion; Escape or the button closes it, focus returns
-// to where it was. With the celebration turned off in Settings a quiet toast says the same in one line.
+// to where it was. With the celebration turned off in Settings, or when blocks come quickly, a toast says the same in one
+// line, covers no control and closes by itself.
 import { useEffect } from "react";
 
 import { useTween, WaxSeal } from "@swanomaly/ui/react";
@@ -13,6 +14,9 @@ import { type BlockEvent, type Prefs, effects } from "./celebration.ts";
 import { useReducedMotion } from "./hooks.ts";
 import { useLive } from "./live.tsx";
 import { familyColor, tableInfo } from "./table-view.ts";
+
+/** How long the one-line notice stays. */
+const TOAST_MS = 8_000;
 
 /** Two soft notes through the Web Audio API: nothing to download, nothing played unless the user asked for it. */
 function chime(): void {
@@ -47,6 +51,15 @@ export function BlockFound({ block, prefs, onClose, onSeals }: { block: BlockEve
   const info = tableInfo([block.tableId, 1]);
   const L = useLive();
   const model = modelOf(L.ai, block.tableId);
+  const oneLine = !prefs.celebrate || block.quiet === true;
+
+  useEffect(() => {
+    if (!oneLine) return;
+    const t = window.setTimeout(onClose, TOAST_MS);
+    return () => window.clearTimeout(t);
+    // Keyed on the block: `onClose` is a new function at every reading, which would restart the delay for ever.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [block.hash, oneLine]);
 
   useEffect(() => {
     if (fx.chime) chime();
@@ -54,6 +67,8 @@ export function BlockFound({ block, prefs, onClose, onSeals }: { block: BlockEve
   }, [block.hash]);
 
   useEffect(() => {
+    // The one-line notice takes no focus: the user keeps typing or clicking where they were.
+    if (oneLine) return;
     const before = document.activeElement as HTMLElement | null;
     document.querySelector<HTMLElement>(".dk-celebrate [data-autofocus]")?.focus();
     const onKey = (e: KeyboardEvent) => {
@@ -78,12 +93,12 @@ export function BlockFound({ block, prefs, onClose, onSeals }: { block: BlockEve
       window.removeEventListener("keydown", onKey);
       before?.focus?.();
     };
-  }, [onClose]);
+  }, [onClose, oneLine]);
 
-  if (!prefs.celebrate) {
+  if (oneLine) {
     return (
       <ToastRegion label="Block found">
-        <Toast tone="success" title={`Block ${block.height.toLocaleString("en-US")} found`} description={info ? `Drawn from ${info.name}. Once confirmed, it trains that table's AI by one step.` : undefined} onDismiss={onClose} />
+        <Toast tone="success" title={`Block ${block.height.toLocaleString("en-US")} found`} description={info ? `Drawn from ${info.name}. Once confirmed, it adds one training step to that table's AI model.` : undefined} onDismiss={onClose} />
       </ToastRegion>
     );
   }
@@ -109,7 +124,7 @@ export function BlockFound({ block, prefs, onClose, onSeals }: { block: BlockEve
               <ModelLattice pulse={1} group={info?.family?.group ?? null} />
             </div>
             <p>
-              <strong>This block also trains an AI.</strong> Once the network confirms it, it is one training step for the model of {info ? info.name : `table ${block.tableId}`}, which every node recomputes.
+              <strong>This block also advances an AI model.</strong> Once the network confirms it, it is one training step for the model of {info ? info.name : `table ${block.tableId}`}, computed by full nodes, not by your miner.
               {model ? ` That model has ${stepsText(model.version)} in all, as last read from the network.` : ""}
             </p>
           </div>

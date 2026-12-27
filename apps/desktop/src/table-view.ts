@@ -26,7 +26,7 @@ export interface TableInfo {
   tableId: number;
   version: number;
   family: Family | null;
-  /** The launch table (mainnet), when the id is one of the seven. */
+  /** The launch table (mainnet), when the id is one of the mined launch tables. */
   launch: LaunchTable | null;
   /** "Extreme rainfall" for a launch table, else the family ("Hydrology and water"), else "Table 2011". */
   name: string;

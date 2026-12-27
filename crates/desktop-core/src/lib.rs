@@ -2,9 +2,13 @@
 //! vault, chain reads, miner control, logs, and [`App::dispatch`], the one entry point the Tauri
 //! shell and the development bridge call with a command name and JSON arguments.
 
+pub mod autostart;
 pub mod chain;
 pub mod devices;
+pub mod hardware;
+pub mod instance;
 pub mod link;
+mod science;
 pub mod update_guard;
 pub mod vault;
 pub mod wallet;
@@ -13,11 +17,12 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use swanomaly_crypto::ed25519::KeyPair;
+use swanomaly_miner::node::{self, LocalNode, NodeSettings, NodeState, NodeStatus};
 use swanomaly_miner::{MinerStatus, Settings, StatusCell};
 use swanomaly_primitives::{Address, Network};
 use tokio::sync::oneshot;
@@ -66,6 +71,12 @@ pub struct DeviceSettings {
     pub gpu_power_limit_w: Option<u32>,
     /// Temperature limit for the GPU engine.
     pub gpu_temp_limit_c: u32,
+    /// The processor and the cards mine at the same time; otherwise, with both on, each table goes to the faster side.
+    pub simultaneous: bool,
+    /// Cards turned off: bit `i` for the NVIDIA card of CUDA index `i`. Zero: every card mines.
+    pub gpus_off: u32,
+    /// Processor threads that mine; zero follows the power profile.
+    pub cpu_threads: u32,
 }
 
 impl Default for DeviceSettings {
@@ -76,12 +87,36 @@ impl Default for DeviceSettings {
             gpu_enabled: false,
             gpu_power_limit_w: None,
             gpu_temp_limit_c: 83,
+            simultaneous: false,
+            gpus_off: 0,
+            cpu_threads: 0,
         }
     }
 }
 
 impl DeviceSettings {
+    /// Processor threads for `cores` logical cores: the number chosen, else the profile's.
+    #[must_use]
+    pub fn threads(&self, profile: PowerProfile, cores: usize) -> usize {
+        match self.cpu_threads {
+            0 => profile.threads(cores),
+            n => usize::try_from(n).unwrap_or(cores).clamp(1, cores.max(1)),
+        }
+    }
+
+    /// The cards to mine on among the `found` NVIDIA cards (none found: card 0, whose engine then says why it cannot be used).
+    fn cards(&self, found: usize) -> Vec<u32> {
+        if !self.gpu_enabled {
+            return Vec::new();
+        }
+        let found = u32::try_from(found.clamp(1, 32)).unwrap_or(1);
+        (0..found).filter(|i| self.gpus_off & (1 << i) == 0).collect()
+    }
+
     fn check(&self) -> Result<(), String> {
+        if usize::try_from(self.cpu_threads).map_or(true, |n| n > swanomaly_miner::config::max_threads()) {
+            return Err("too many processor threads for this computer".into());
+        }
         if !self.cpu_enabled && !self.gpu_enabled {
             return Err("turn on the processor or the graphics card: with both off nothing would mine".into());
         }
@@ -98,17 +133,41 @@ impl DeviceSettings {
     }
 }
 
+/// The port of "Help the network" unless the user picks another: the peer-to-peer port of the mainnet.
+const HELP_PORT: u16 = 18_600;
+
 /// How often the thermal guard reads the CPU temperature.
 const GUARD_EVERY: Duration = Duration::from_secs(5);
+/// How long after the app's own node stopped it is started again; tripled after each try, up to [`RESTART_MAX`].
+const RESTART_AFTER: Duration = Duration::from_secs(60);
+/// The longest such pause.
+const RESTART_MAX: Duration = Duration::from_mins(30);
 
 /// Saved settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools, reason = "independent switches the user sets")]
 pub struct AppConfig {
     /// Network: devnet, testnet, or mainnet once its launch values are set.
     pub network: String,
     /// Node gRPC endpoint.
     pub node: String,
+    /// Run a full node on this computer and mine on it (solo only); `node` stands in while it cannot mine. On by default
+    /// when the download carries the node and the computer has room for it ([`hardware`]).
+    pub local_node: bool,
+    /// "Help the network": let other nodes connect to the node on this computer. Off unless the user turns it on.
+    pub help_network: bool,
+    /// The user forwards the port on the router by hand; otherwise the app asks the router (`UPnP`).
+    pub help_manual: bool,
+    /// The one port opened, TCP and UDP.
+    pub help_port: u16,
+    /// Nodes accepted from outside at once.
+    pub help_max_peers: u32,
+    /// Ceiling on what is served to them, MB per hour.
+    pub help_upload_mb: u32,
+    /// When Windows starts the app, resume mining if it was on as the computer stopped. Off unless the user ticks it: starting
+    /// the app with Windows does not by itself start mining.
+    pub mine_at_sign_in: bool,
     /// Public API endpoint (balance, history, broadcast).
     pub api: String,
     /// Primary wallet address, once a wallet exists (shown while locked): the hybrid (version 0x01) address of the account
@@ -139,6 +198,13 @@ impl Default for AppConfig {
         AppConfig {
             network: "devnet".into(),
             node: "http://127.0.0.1:28546".into(),
+            local_node: false,
+            help_network: false,
+            help_manual: false,
+            help_port: HELP_PORT,
+            help_max_peers: 16,
+            help_upload_mb: 200,
+            mine_at_sign_in: false,
             api: "http://127.0.0.1:38550".into(),
             wallet_address: None,
             classical_address: None,
@@ -153,7 +219,7 @@ impl Default for AppConfig {
     }
 }
 
-/// The public testnet: where the app points on a first run of a release build, and the sources of the signed table packages.
+/// The public testnet, now closed: its endpoints and the sources of its signed table packages.
 pub const TESTNET_NODE: &str = "https://node-us-central.swanomaly.org";
 /// The public API of the public testnet.
 pub const TESTNET_API: &str = "https://api.swanomaly.org";
@@ -162,15 +228,12 @@ pub const TESTNET_PACKAGES: &str = "https://swanomaly.org/packages";
 /// The public key (hex) the testnet packages are signed with. A public key, not a secret.
 pub const TESTNET_RELEASE_KEY: &str = "26d5646af248c59231e3d1645289897bd78a7d75862bdbc88855bcb02fd84bf1";
 
-/// The public mainnet's node endpoint, filled in at launch (an internal working paper); `None` until the founder has set it.
-pub const MAINNET_NODE: Option<&str> = None;
-/// The public API of the public mainnet; `None` until set.
-pub const MAINNET_API: Option<&str> = None;
-/// Where the public mainnet serves its signed table packages; `None` until set.
-pub const MAINNET_PACKAGES: Option<&str> = None;
-/// The public key (hex) the mainnet packages are signed with: the public half of the founder's mainnet release key, made on his computer on 2026-12-16
-/// (`tools/make-release-key.sh`). A public value, not a secret.
-pub const MAINNET_RELEASE_KEY: Option<&str> = Some("c06f18ddc0f45b32e35ff9bacc81de19f5144153ca6c3c4b94aa4bfda3848cb2");
+use swanomaly_miner::launch::{
+    LAG_CHECK_EVERY, RECONNECT_PAUSE, left_behind, mainnet_nodes, node_to_dial, nodes_to_try, pool_unreachable,
+    reconnect_pause, run_seed,
+};
+/// The public mainnet's addresses and package key: one place for the app and the command-line miner.
+pub use swanomaly_miner::launch::{MAINNET_API, MAINNET_NODE, MAINNET_PACKAGES, MAINNET_RELEASE_KEY};
 
 /// What the mainnet still lacks in this build, in plain words; empty when the app can join the mainnet. The coin type (D-13) is held by
 /// `Network::coin_type`; the rest are the launch values above. An app that joined the mainnet with one of them missing would mine nothing or
@@ -232,6 +295,47 @@ impl AppConfig {
             api: MAINNET_API?.into(),
             ..AppConfig::default()
         })
+    }
+
+    /// The settings of a first run: always the mainnet, also when a launch value is still missing (the app then says what is missing
+    /// and never falls back to the testnet, which is closed). A download that carries a test network starts with its own node.
+    #[must_use]
+    pub fn first_run(network_dir: &std::path::Path) -> AppConfig {
+        let mainnet = AppConfig::public_mainnet().unwrap_or_else(|| AppConfig {
+            network: "mainnet".into(),
+            node: String::new(),
+            api: String::new(),
+            ..AppConfig::default()
+        });
+        AppConfig { local_node: network_dir.join("genesis.json").is_file(), ..mainnet }
+    }
+
+    /// These first-run settings on a computer measured as `hw`: its own node stays off where there is no room for it.
+    #[must_use]
+    pub fn fitted(self, hw: hardware::Hardware) -> AppConfig {
+        AppConfig { local_node: self.local_node && hw.runs_a_node(), ..self }
+    }
+
+    /// [`AppConfig::fitted`] for this computer, measured only when the settings ask for the own node; `dir` holds the app's data.
+    fn fitted_to(self, dir: &std::path::Path) -> AppConfig {
+        if self.local_node { self.fitted(hardware::Hardware::measure(dir)) } else { self }
+    }
+
+    /// Saved settings that still point at the closed public testnet, taken to the mainnet once it is open (`mainnet`); any other
+    /// settings are kept. The testnet wallet stays in the keychain under its network; the addresses of the settings are cleared,
+    /// so the app asks for the wallet again.
+    #[must_use]
+    pub fn leave_closed_testnet(self, mainnet: Option<AppConfig>) -> AppConfig {
+        match mainnet {
+            Some(m) if self.network == "testnet" && self.node == TESTNET_NODE => AppConfig {
+                power: self.power,
+                theme: self.theme,
+                benchmark: self.benchmark,
+                devices: self.devices,
+                ..m
+            },
+            _ => self,
+        }
     }
 
     /// The configured network.
@@ -298,6 +402,95 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
     }
 }
 
+/// The local node while mining runs on it.
+type LocalNodeCell = Arc<Mutex<Option<NodeWatch>>>;
+
+/// What the screens follow of a running local node.
+struct NodeWatch {
+    figures: tokio::sync::watch::Receiver<NodeStatus>,
+    endpoint: String,
+    reach: tokio::sync::watch::Receiver<String>,
+}
+
+/// The node on this computer as the screens show it.
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalNodeView {
+    /// Its sync figures.
+    #[serde(flatten)]
+    pub figures: NodeStatus,
+    /// Mining goes through the remote node meanwhile.
+    pub fallback: bool,
+    /// With "Help the network": where the request to be reachable stands (`searching`, `no_router`, `shared_address`,
+    /// `opened`, `confirmed`, `closed`); empty otherwise.
+    pub reach: String,
+}
+
+/// The `network` directory shipped with the app (`SWANOMALY_NETWORK_DIR` overrides it for tests).
+#[must_use]
+pub fn network_dir() -> PathBuf {
+    std::env::var_os("SWANOMALY_NETWORK_DIR").map_or_else(node::default_network_dir, PathBuf::from)
+}
+
+/// How the app starts a local node: the node program and the `network` directory are shipped next to the app, the database lives
+/// in the app's data directory.
+fn local_node_settings(dir: &std::path::Path, c: &AppConfig) -> NodeSettings {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    NodeSettings {
+        binary: var("SWANOMALY_NODE_BIN").unwrap_or_else(node::default_binary),
+        network_dir: network_dir(),
+        data_dir: dir.join("node"),
+        peers: Vec::new(),
+        // The app's node accepts no connection from another computer (and so raises no firewall question): it listens on this
+        // computer only, which its outgoing connections do not depend on.
+        listen: Some("/ip4/127.0.0.1/tcp/0".to_owned()),
+        prune: true,
+        fast_sync: None,
+        genesis_hash: None,
+        help: c.help_network.then_some(node::HelpSettings {
+            upnp: !c.help_manual,
+            port: c.help_port,
+            max_peers: c.help_max_peers,
+            upload_mb_per_hour: c.help_upload_mb,
+        }),
+    }
+}
+
+/// The settings that change how the node meets the network.
+fn help_of(c: &AppConfig) -> (bool, bool, u16, u32, u32) {
+    (c.help_network && c.local_node, c.help_manual, c.help_port, c.help_max_peers, c.help_upload_mb)
+}
+
+/// Starts the local node and makes it visible to the screens.
+async fn start_local_node(settings: NodeSettings, cell: &LocalNodeCell) -> Result<LocalNode, String> {
+    let local = blocking(move || LocalNode::start(&settings).map_err(|e| format!("{e:#}"))).await?;
+    if let Ok(mut c) = cell.lock() {
+        *c = Some(NodeWatch { figures: local.status(), endpoint: local.endpoint().to_owned(), reach: local.reach() });
+    }
+    Ok(local)
+}
+
+/// Completes `after` the node has ended; without a node (it did not start), `after` now.
+async fn node_ended(figures: Option<tokio::sync::watch::Receiver<NodeStatus>>, after: Duration) {
+    if let Some(mut figures) = figures {
+        while figures.borrow_and_update().state != NodeState::Stopped {
+            if figures.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+    tokio::time::sleep(after).await;
+}
+
+/// Stops the local node, if one runs, and takes it off the screens.
+async fn close_local_node(local: Option<LocalNode>, cell: &LocalNodeCell) {
+    if let Some(mut n) = local {
+        let _ = tokio::task::spawn_blocking(move || n.stop()).await;
+    }
+    if let Ok(mut c) = cell.lock() {
+        *c = None;
+    }
+}
+
 struct Running {
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
@@ -307,14 +500,26 @@ struct Running {
 pub struct App {
     dir: PathBuf,
     secrets: SecretStore,
-    config: Mutex<AppConfig>,
+    config: Arc<Mutex<AppConfig>>,
     key: Mutex<Option<zeroize::Zeroizing<[u8; 32]>>>,
     status: StatusCell,
-    miner: Mutex<Option<Running>>,
+    miner: Arc<Mutex<Option<Running>>>,
     logs: LogBuffer,
+    local_node: LocalNodeCell,
+    /// Mining goes through the remote node although the app is set to run its own.
+    on_remote: Arc<AtomicBool>,
     heat_paused: Arc<AtomicBool>,
     temp_limit: Arc<AtomicU32>,
+    /// What the running miner uses, for the optional scientific computing to stay out of its way.
+    mining_use: Arc<Mutex<science::MiningUse>>,
+    /// A benchmark is under way.
+    measuring: Arc<AtomicBool>,
+    /// Optional volunteer scientific computing; off unless the user turned it on.
+    science: swanomaly_science::Science,
 }
+
+/// Present in the data folder while the user wants mining on (see [`App::resume_mining`]).
+const RESUME_FILE: &str = "resume-mining";
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -468,24 +673,53 @@ impl App {
         App::with_default(dir, secrets, logs, AppConfig::default())
     }
 
-    /// Like [`App::new`], with the settings a first run starts from (a release build passes [`AppConfig::public_testnet`]).
+    /// Like [`App::new`], with the settings a first run starts from (the app passes [`AppConfig::first_run`]).
     #[must_use]
     pub fn with_default(dir: PathBuf, secrets: SecretStore, logs: LogBuffer, first_run: AppConfig) -> App {
-        let config: AppConfig = std::fs::read_to_string(dir.join("config.json"))
-            .ok()
-            .and_then(|j| serde_json::from_str(&j).ok())
-            .unwrap_or(first_run);
+        let saved: Option<AppConfig> =
+            std::fs::read_to_string(dir.join("config.json")).ok().and_then(|j| serde_json::from_str(&j).ok());
+        // The own node is a default of a first run (and of the move off the closed testnet), never forced on saved settings.
+        let config = match saved {
+            None => first_run.fitted_to(&dir),
+            Some(c) if c.network == "testnet" && c.node == TESTNET_NODE => {
+                let mainnet = AppConfig::public_mainnet()
+                    .map(|m| AppConfig { local_node: first_run.local_node, ..m }.fitted_to(&dir));
+                c.leave_closed_testnet(mainnet)
+            }
+            Some(c) => c,
+        };
         let limit = config.devices.cpu_temp_limit_c;
+        let config = Arc::new(Mutex::new(config));
+        let miner: Arc<Mutex<Option<Running>>> = Arc::new(Mutex::new(None));
+        let heat_paused = Arc::new(AtomicBool::new(false));
+        let temp_limit = Arc::new(AtomicU32::new(limit));
+        let mining_use = Arc::new(Mutex::new(science::MiningUse::default()));
+        let measuring = Arc::new(AtomicBool::new(false));
+        let science = science::start(
+            dir.clone(),
+            science::Watched {
+                miner: Arc::clone(&miner),
+                mining_use: Arc::clone(&mining_use),
+                measuring: Arc::clone(&measuring),
+                heat_paused: Arc::clone(&heat_paused),
+                temp_limit: Arc::clone(&temp_limit),
+            },
+        );
         App {
             dir,
             secrets,
-            config: Mutex::new(config),
+            config,
             key: Mutex::new(None),
             status: Arc::new(Mutex::new(MinerStatus::default())),
-            miner: Mutex::new(None),
+            miner,
             logs,
-            heat_paused: Arc::new(AtomicBool::new(false)),
-            temp_limit: Arc::new(AtomicU32::new(limit)),
+            local_node: Arc::new(Mutex::new(None)),
+            on_remote: Arc::new(AtomicBool::new(false)),
+            heat_paused,
+            temp_limit,
+            mining_use,
+            measuring,
+            science,
         }
     }
 
@@ -511,12 +745,27 @@ impl App {
         self.status.lock().map_or_default(|s| s.clone())
     }
 
+    /// The figures of the local node, while mining runs on one.
+    #[must_use]
+    pub fn local_node_status(&self) -> Option<LocalNodeView> {
+        let fallback = self.on_remote.load(Ordering::Relaxed);
+        let running = self.local_node.lock().ok()?.as_ref().map(|n| (*n.figures.borrow(), n.reach.borrow().clone()));
+        // A node that could not be started is still said while the remote one stands in for it.
+        let stopped = NodeStatus { state: NodeState::Stopped, height: 0, best_height: 0, peers: 0 };
+        running.or_else(|| fallback.then(|| (stopped, String::new()))).map(|(figures, reach)| LocalNodeView {
+            figures,
+            fallback,
+            reach,
+        })
+    }
+
     fn state(&self) -> Result<Value, String> {
         let c = self.config();
         let has_vault = self.secrets.load(&c.network).map_err(err)?.is_some();
         let unlocked = self.key.lock().map_err(err)?.is_some();
         Ok(json!({
             "config": c,
+            "start_with_windows": autostart::enabled(),
             "wallet": {
                 "exists": has_vault,
                 "unlocked": unlocked,
@@ -525,7 +774,11 @@ impl App {
                 "payout_only": c.payout_address,
             },
             "miner": self.miner_status(),
+            "local_node": self.local_node_status(),
+            // The download carries a node and its network: the screens offer to run it.
+            "own_node_available": network_dir().join("genesis.json").is_file(),
             "cores": cores(),
+            "test_network": node::is_test_network(&network_dir()),
             // What the Network screen needs to offer the mainnet: open only when every launch value is set, never half-way.
             "mainnet": {
                 "open": mainnet_missing().is_empty(),
@@ -562,7 +815,27 @@ impl App {
         blocking(move || vault::open(&record, &password).map_err(err)).await
     }
 
+    /// Resumes mining after Windows started the app ([`autostart::ARG`]), when the user asked for it
+    /// ([`AppConfig::mine_at_sign_in`]) and it was on as the app last closed. The network may not be up yet right after signing
+    /// in: this run keeps trying instead of stopping at the first failure.
+    ///
+    /// # Errors
+    /// Mining was on and cannot be started (no payout address any more, a setting refused).
+    pub fn resume_mining(&self) -> Result<(), String> {
+        if self.config().mine_at_sign_in && self.dir.join(RESUME_FILE).exists() {
+            self.logs.push("started with Windows: resuming mining".into());
+            self.run_miner(true)?;
+        }
+        Ok(())
+    }
+
     fn start_miner(&self) -> Result<Value, String> {
+        self.run_miner(false)
+    }
+
+    /// Starts mining; `resumed`: started by the app itself after a sign-in, not by the user now.
+    #[allow(clippy::too_many_lines, reason = "the settings and the loop of one miner, read together")]
+    fn run_miner(&self, resumed: bool) -> Result<Value, String> {
         let mut slot = self.miner.lock().map_err(err)?;
         if slot.as_ref().is_some_and(|r| !r.task.is_finished()) {
             return self.state();
@@ -574,29 +847,50 @@ impl App {
             .clone()
             .or_else(|| c.wallet_address.clone())
             .ok_or("set up a wallet or a payout address first")?;
+        if c.local_node && c.pool.is_some() {
+            return Err("a pool gives the work itself: turn off the local node to mine for a pool".into());
+        }
+        // The own node, with the public one standing in while it cannot mine.
+        let wants_own = c.local_node;
+        let local = wants_own.then(|| local_node_settings(&self.dir, &c));
+        // A new run counts from zero. A local node takes a while to be ready: the screens must show mining as on, so that it can be stopped.
+        if let Ok(mut st) = self.status.lock() {
+            *st = MinerStatus { running: wants_own, ..MinerStatus::default() };
+        }
         let cfg = c.clone();
+        let found = if c.devices.gpu_enabled { nvidia_temperatures().len() } else { 0 };
+        let cards = c.devices.cards(found);
+        if cards.is_empty() && !c.devices.cpu_enabled {
+            return Err("turn on at least one graphics card, or the processor".into());
+        }
+        let threads = c.devices.threads(c.power, cores());
+        // Watched while mining: a card above its limit pauses the miner as a hot processor does.
+        let card_guard = CardGuard { cards: cards.clone(), limit_c: c.devices.gpu_temp_limit_c };
         let settings = move || Settings {
             endpoint: cfg.node.clone(),
             payout: payout.clone(),
-            threads: cfg.power.threads(cores()),
+            threads,
             batch: 8,
             blocks: None,
             cache: swanomaly_miner::default_cache(),
             // On the testnet and the mainnet the engines come from the signed packages (the built-in ones cover few tables).
             sources: match network {
                 Network::Testnet => vec![TESTNET_PACKAGES.to_string()],
-                Network::Mainnet => MAINNET_PACKAGES.map(str::to_owned).into_iter().collect(),
+                Network::Mainnet => {
+                    swanomaly_miner::launch::mainnet_package_sources().into_iter().map(str::to_owned).collect()
+                }
                 Network::Devnet => Vec::new(),
             },
-            local_packages: Vec::new(),
+            local_packages: node::bundled_packages(&network_dir()),
             release_key: match network {
                 Network::Testnet => key_from_hex(TESTNET_RELEASE_KEY),
                 Network::Mainnet => MAINNET_RELEASE_KEY.and_then(key_from_hex),
                 Network::Devnet => None,
             },
             builtin: true,
-            gpu: cfg.devices.gpu_enabled.then_some(0),
-            gpu_only: cfg.devices.gpu_enabled && !cfg.devices.cpu_enabled,
+            gpus: cards.clone(),
+            gpu_only: !cfg.devices.cpu_enabled,
+            simultaneous: cfg.devices.simultaneous && cfg.devices.cpu_enabled,
             pool: cfg.pool.clone(),
         };
         let (stop, stopped) = oneshot::channel::<()>();
@@ -604,17 +898,42 @@ impl App {
         let logs = self.logs.clone();
         let heat = Arc::clone(&self.heat_paused);
         let limit = Arc::clone(&self.temp_limit);
+        let cell = Arc::clone(&self.local_node);
+        let on_remote = Arc::clone(&self.on_remote);
         let task = tokio::spawn(async move {
             let mut stopped = stopped;
-            let mut pause = 2u64;
-            let mut connected_once = false;
+            // A node that stops, or does not start, is started again after a growing pause; the public one stands in meanwhile.
+            let node_settings = local.clone();
+            let mut restart_after = RESTART_AFTER;
+            let mut node_started = Instant::now();
+            // The local node runs for as long as mining is on, also while mining pauses for heat.
+            let mut local_node = match local {
+                Some(node_settings) => match start_local_node(node_settings, &cell).await {
+                    Ok(n) => Some(n),
+                    Err(e) => {
+                        logs.push(format!("local node not started: {e}; mining on the remote node"));
+                        None
+                    }
+                },
+                None => None,
+            };
+            let mut pause = RECONNECT_PAUSE;
+            let mut connected_once = resumed;
+            // The public node of the mainnet has others to fall back on: each new connection goes to the next one.
+            let mut attempt = 0usize;
             loop {
                 // Thermal guard (§17.3 Devices): wait until the CPU is 5 °C under its limit.
-                while devices::too_hot(devices::cpu_temperature(), limit.load(Ordering::Relaxed), true) {
+                while devices::too_hot(devices::cpu_temperature(), limit.load(Ordering::Relaxed), true)
+                    || card_guard.too_hot(true).await
+                {
                     heat.store(true, Ordering::Relaxed);
                     tokio::select! {
                         _ = &mut stopped => {
                             heat.store(false, Ordering::Relaxed);
+                            close_local_node(local_node.take(), &cell).await;
+                            if let Ok(mut st) = status.lock() {
+                                st.running = false;
+                            }
                             return;
                         }
                         () = tokio::time::sleep(GUARD_EVERY) => {}
@@ -622,46 +941,140 @@ impl App {
                 }
                 heat.store(false, Ordering::Relaxed);
                 let by_user = AtomicBool::new(false);
+                // The public node of this attempt (with the own node, [`node::mine_with_fallback`] picks the node itself).
+                let nodes = mainnet_nodes();
+                let dialled = node_to_dial(&nodes, &settings().endpoint, run_seed(), attempt);
+                let behind = AtomicBool::new(false);
+                let restart = AtomicBool::new(false);
+                let figures = local_node.as_ref().map(LocalNode::status);
                 let shutdown = async {
                     tokio::select! {
                         _ = &mut stopped => by_user.store(true, Ordering::Relaxed),
                         () = overheat(&limit) => {}
+                        () = card_guard.overheat() => {}
+                        () = node_ended(figures, restart_after), if wants_own => restart.store(true, Ordering::Relaxed),
+                        () = left_behind(&nodes, &dialled, LAG_CHECK_EVERY), if !wants_own => behind.store(true, Ordering::Relaxed),
                     }
                 };
-                if let Err(e) = swanomaly_miner::mine(settings(), shutdown, Arc::clone(&status)).await {
+                let mined = if wants_own {
+                    let endpoint = settings().endpoint;
+                    let remote = node::Remote {
+                        endpoints: (0..nodes_to_try(&nodes, &endpoint))
+                            .map(|a| node_to_dial(&nodes, &endpoint, run_seed(), a))
+                            .collect(),
+                        genesis_hash: std::fs::read_to_string(network_dir().join("genesis.hash"))
+                            .ok()
+                            .map(|h| h.trim().to_owned()),
+                    };
+                    let own = local_node.as_ref().map(LocalNode::own);
+                    let (status, on_remote) = (Arc::clone(&status), Arc::clone(&on_remote));
+                    Box::pin(node::mine_with_fallback(own, remote, || Ok(settings()), shutdown, status, on_remote))
+                        .await
+                } else {
+                    let mut s = settings();
+                    s.endpoint.clone_from(&dialled);
+                    Box::pin(swanomaly_miner::mine(s, shutdown, Arc::clone(&status))).await
+                };
+                if let Err(e) = mined {
                     // Losing a node that was connected (restart, network drop) is retried with a growing pause
-                    // (2 s up to 30 s); a failure before the first connection stops the miner with its error.
+                    // (2 s up to 30 s); a failure before the first connection stops the miner with its error, unless it mines for a pool
+                    // that cannot be reached: it waits for it.
                     connected_once |= status.lock().is_ok_and(|st| st.network.is_some());
-                    if by_user.load(Ordering::Relaxed) || !connected_once {
+                    attempt += 1;
+                    let untried = attempt < nodes_to_try(&nodes, &settings().endpoint);
+                    // With the own node, the lost links are handled inside: an error that reaches this point is not one of them.
+                    // A pool that cannot be reached is waited for, also before a first connection.
+                    let waiting = settings().pool.is_some() && pool_unreachable(&dialled, &e);
+                    if by_user.load(Ordering::Relaxed) || (!connected_once && !untried && !waiting) || wants_own {
                         logs.push(format!("miner stopped: {e:#}"));
-                        return;
+                        if let Ok(mut st) = status.lock() {
+                            st.error = Some(format!("{e:#}"));
+                        }
+                        break;
                     }
-                    logs.push(format!("miner lost its node: {e:#}; reconnecting in {pause} s"));
+                    // The status is that of the connection that ended: a height in it means work was received.
+                    let had_work = status.lock().is_ok_and(|st| st.height.is_some());
+                    let wait = reconnect_pause(&mut pause, had_work);
+                    logs.push(if waiting {
+                        format!("the pool at {dialled} cannot be reached: {e:#}; trying again in {} s", wait.as_secs())
+                    } else {
+                        format!("miner lost its node: {e:#}; reconnecting in {} s", wait.as_secs())
+                    });
+                    reconnecting(&status);
                     tokio::select! {
-                        _ = &mut stopped => return,
-                        () = tokio::time::sleep(std::time::Duration::from_secs(pause)) => {}
+                        _ = &mut stopped => {
+                            if let Ok(mut st) = status.lock() {
+                                st.running = false;
+                            }
+                            break;
+                        }
+                        () = tokio::time::sleep(wait) => {}
                     }
-                    pause = (pause * 2).min(30);
                     continue;
                 }
-                pause = 2;
+                pause = RECONNECT_PAUSE;
                 if by_user.load(Ordering::Relaxed) {
-                    return;
+                    break;
                 }
-                logs.push(format!("mining paused: the processor passed {} °C", limit.load(Ordering::Relaxed)));
+                if restart.load(Ordering::Relaxed) {
+                    if let Ok(mut st) = status.lock() {
+                        st.running = true;
+                    }
+                    // A node that had run for long starts again as soon as the first time.
+                    if local_node.is_some() && node_started.elapsed() >= RESTART_MAX {
+                        restart_after = RESTART_AFTER;
+                    }
+                    restart_after = restart_after.saturating_mul(3).min(RESTART_MAX);
+                    close_local_node(local_node.take(), &cell).await;
+                    logs.push("starting the node on this computer again".into());
+                    if let Some(node_settings) = &node_settings {
+                        match start_local_node(node_settings.clone(), &cell).await {
+                            Ok(n) => local_node = Some(n),
+                            Err(e) => logs.push(format!("local node not started: {e}; mining on the remote node")),
+                        }
+                    }
+                    node_started = Instant::now();
+                    continue;
+                }
+                if behind.load(Ordering::Relaxed) {
+                    attempt += 1;
+                    logs.push(format!("{dialled} is behind the chain: moving to another node"));
+                    continue;
+                }
+                logs.push(format!(
+                    "mining paused: the processor passed {} °C or a graphics card passed {} °C",
+                    limit.load(Ordering::Relaxed),
+                    card_guard.limit_c
+                ));
             }
+            close_local_node(local_node.take(), &cell).await;
         });
         *slot = Some(Running { stop, task });
-        self.logs.push(format!("miner started ({:?}, {} threads)", c.power, c.power.threads(cores())));
+        // Remembered until the user stops it: a restart of the computer resumes it (only if the app starts with Windows).
+        if let Err(e) =
+            std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(self.dir.join(RESUME_FILE), b""))
+        {
+            tracing::warn!("mining will not resume after a restart: {e}");
+        }
+        if let Ok(mut used) = self.mining_use.lock() {
+            *used = science::MiningUse::of(&c.devices, threads);
+        }
+        self.logs.push(format!("miner started ({:?}, {threads} threads)", c.power));
         drop(slot);
         self.state()
     }
 
+    fn is_mining(&self) -> bool {
+        self.miner.lock().is_ok_and(|slot| slot.as_ref().is_some_and(|r| !r.task.is_finished()))
+    }
+
     async fn stop_miner(&self) -> Result<Value, String> {
         let running = self.miner.lock().map_err(err)?.take();
+        let _ = std::fs::remove_file(self.dir.join(RESUME_FILE));
         if let Some(r) = running {
             let _ = r.stop.send(());
-            let _ = tokio::time::timeout(Duration::from_secs(10), r.task).await;
+            // A local node takes a moment to close its database.
+            let _ = tokio::time::timeout(Duration::from_secs(45), r.task).await;
             self.logs.push("miner stopped by the user".into());
         }
         self.state()
@@ -674,6 +1087,17 @@ impl App {
         // A network that cannot be opened (the mainnet before its launch values are set, an unknown name) is refused, so a bad save never
         // leaves the app unable to start its miner.
         c.network()?;
+        if c.help_network {
+            if c.help_port < 1_024 {
+                return Err("help the network: choose a port from 1024 to 65535".into());
+            }
+            if !(1..=64).contains(&c.help_max_peers) {
+                return Err("help the network: 1 to 64 nodes".into());
+            }
+            if !(10..=10_000).contains(&c.help_upload_mb) {
+                return Err("help the network: 10 to 10,000 MB per hour".into());
+            }
+        }
         c.wallet_address = old.wallet_address;
         c.payout_address = old.payout_address;
         c.pool = match c.pool.take().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()) {
@@ -957,13 +1381,16 @@ impl App {
     fn devices(&self) -> Value {
         let c = self.config();
         let m = self.miner_status();
-        let threads = c.power.threads(cores());
+        let threads = c.devices.threads(c.power, cores());
+        let cpu_rate = m.device_rates.iter().find(|r| r.device == "cpu").map_or(0, |r| r.attempts_per_second);
         json!({
+            "device_rates": m.device_rates,
+            "attempts_per_second": m.attempts_per_second,
             "cpu": {
                 "name": cpu_name(),
                 "cores": cores(),
                 "threads": threads,
-                "attempts_per_second": m.attempts_per_second,
+                "attempts_per_second": cpu_rate,
                 "temperature_c": devices::cpu_temperature(),
                 "engine": "ATM-11 v1 (built-in reference engine)",
             },
@@ -1027,11 +1454,23 @@ impl App {
         let c = self.config();
         let api = Api::new(&c.api);
         let api_state = blocking(move || api.tip().map_err(err)).await;
-        let node = c.node.clone();
-        let node_state = match tokio::time::timeout(Duration::from_secs(5), node_info(&node)).await {
-            Ok(r) => r,
-            Err(_) => Err("timed out".into()),
-        };
+        // While mining runs on a local node, that node is the one to check; not while the remote one stands in.
+        let local = self.local_node.lock().ok().and_then(|l| l.as_ref().map(|n| n.endpoint.clone()));
+        let local = local.filter(|_| !self.on_remote.load(Ordering::Relaxed));
+        let node = local.unwrap_or_else(|| c.node.clone());
+        // The public node has others behind it: the network is reached when one of them answers.
+        let mut node_state = Err("timed out".into());
+        let nodes = mainnet_nodes();
+        for attempt in 0..nodes_to_try(&nodes, &node) {
+            let target = node_to_dial(&nodes, &node, run_seed(), attempt);
+            node_state = match tokio::time::timeout(Duration::from_secs(5), node_info(&target)).await {
+                Ok(r) => r,
+                Err(_) => Err("timed out".into()),
+            };
+            if node_state.is_ok() {
+                break;
+            }
+        }
         json!({
             "api": match api_state { Ok(t) => json!({ "ok": true, "height": t.height }), Err(e) => json!({ "ok": false, "error": e }) },
             "node": match node_state { Ok((n, h)) => json!({ "ok": true, "network": n, "height": h }), Err(e) => json!({ "ok": false, "error": e }) },
@@ -1042,10 +1481,21 @@ impl App {
     ///
     /// # Errors
     /// Unknown commands, bad arguments, or the command's own failure.
+    #[allow(clippy::too_many_lines, reason = "one arm per command of the app")]
     pub async fn dispatch(&self, command: &str, args: Value) -> Result<Value, String> {
         match command {
             "state" => self.state(),
-            "config_save" => self.save_settings(arg(args)?),
+            "config_save" => {
+                let before = self.config();
+                let saved = self.save_settings(arg(args)?)?;
+                // Turning "Help the network" off (or changing it) restarts a running node at once: the old one stops and takes
+                // its forwarding off the router.
+                if help_of(&before) != help_of(&self.config()) && self.is_mining() {
+                    self.stop_miner().await?;
+                    return self.start_miner();
+                }
+                Ok(saved)
+            }
             "wallet_new_phrase" => Ok(json!({ "phrase": wallet::new_phrase().as_str() })),
             "wallet_store" => self.store_wallet(arg(args)?).await,
             "wallet_payout_only" => self.set_payout(&arg::<Payout>(args)?.address),
@@ -1083,17 +1533,32 @@ impl App {
             "wallet_link" => self.link(&arg::<LinkArgs>(args)?),
             "wallet_quantum" => self.quantum_status().await,
             "wallet_quantum_convert" => self.quantum_convert().await,
+            "autostart_set" => {
+                #[derive(Deserialize)]
+                struct A {
+                    on: bool,
+                }
+                autostart::set(arg::<A>(args)?.on)?;
+                // Each time this is switched, mining at sign-in is off until the user ticks it.
+                self.save_config(AppConfig { mine_at_sign_in: false, ..self.config() })?;
+                self.state()
+            }
             "miner_start" => self.start_miner(),
             "miner_stop" => self.stop_miner().await,
             "miner_status" => Ok(json!(self.miner_status())),
+            "local_node_status" => Ok(json!(self.local_node_status())),
             "benchmark" => {
                 let b: Bench = arg(args)?;
-                let threads = self.config().power.threads(cores());
+                let c = self.config();
+                let threads = c.devices.threads(c.power, cores());
                 let seconds = b.seconds.clamp(1, 60);
+                self.measuring.store(true, Ordering::Relaxed);
                 let attempts = blocking(move || {
                     miner_core::benchmark(1011, 1, threads, Duration::from_secs(seconds)).map_err(err)
                 })
-                .await?;
+                .await;
+                self.measuring.store(false, Ordering::Relaxed);
+                let attempts = attempts?;
                 let per_s = attempts / seconds;
                 let mut c = self.config();
                 c.benchmark = Some(per_s);
@@ -1116,6 +1581,16 @@ impl App {
                 Ok(self.devices())
             }
             "earnings" => self.earnings().await,
+            "science_state" => Ok(json!(self.science.view())),
+            "science_save" => {
+                self.science.save(&arg(args)?)?;
+                self.logs.push(format!("scientific computing {}", if self.science.running() { "on" } else { "off" }));
+                Ok(json!(self.science.view()))
+            }
+            "science_forget" => {
+                self.science.forget()?;
+                Ok(json!(self.science.view()))
+            }
             "ai" => self.ai().await,
             "export_save" => self.export(&arg(args)?),
             "update_check" | "update_install" => Err("updates are checked by the installed app".into()),
@@ -1125,7 +1600,51 @@ impl App {
     }
 }
 
+/// What the screens read between two connections: the miner is still on and tries again by itself, so it offers to stop, not to start,
+/// keeps the figures of the run, and shows nothing else of the connection that ended (its error is in the log).
+fn reconnecting(status: &StatusCell) {
+    if let Ok(mut st) = status.lock() {
+        *st = st.between_connections();
+    }
+}
+
 /// Completes when the CPU passes the temperature limit (checked every few seconds).
+/// The temperature of each NVIDIA card, by index.
+fn nvidia_temperatures() -> Vec<Option<i64>> {
+    devices::gpus().into_iter().filter(|g| g.vendor == "NVIDIA").map(|g| g.temperature_c).collect()
+}
+
+/// The thermal guard of the cards that mine (a card whose driver reports no temperature is not watched).
+struct CardGuard {
+    cards: Vec<u32>,
+    limit_c: u32,
+}
+
+impl CardGuard {
+    async fn too_hot(&self, paused: bool) -> bool {
+        if self.cards.is_empty() {
+            return false;
+        }
+        let temperatures = tokio::task::spawn_blocking(nvidia_temperatures).await.unwrap_or_default();
+        self.cards
+            .iter()
+            .any(|&i| devices::too_hot(temperatures.get(i as usize).copied().flatten(), self.limit_c, paused))
+    }
+
+    /// Ends when a card reaches its limit.
+    async fn overheat(&self) {
+        if self.cards.is_empty() {
+            return std::future::pending().await;
+        }
+        loop {
+            tokio::time::sleep(GUARD_EVERY).await;
+            if self.too_hot(false).await {
+                return;
+            }
+        }
+    }
+}
+
 async fn overheat(limit: &AtomicU32) {
     loop {
         tokio::time::sleep(GUARD_EVERY).await;

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
+import { otherNetworkMessage,
   accountKey,
   addressLength,
   checkAmount,
@@ -11,6 +11,8 @@ import {
   confirmationsOf,
   describeTx,
   deviceLockRequired,
+  dueForRebroadcast,
+  REBROADCAST_AFTER_MS,
   mergeActivity,
   normalizeAddress,
   stillPending,
@@ -93,4 +95,20 @@ test("the device lock is on unless it was turned off", () => {
   assert.equal(deviceLockRequired(null), true);
   assert.equal(deviceLockRequired("on"), true);
   assert.equal(deviceLockRequired("off"), false);
+});
+
+test("a waiting payment is sent again after a while, only if its signed bytes were kept", () => {
+  const entry = { id: "a", from: "x", to: "y", amount: 1, fee: 1, at: 1_000, raw: "00ff" };
+  const none = new Map<string, number>();
+  assert.deepEqual(dueForRebroadcast([entry], none, 1_000 + REBROADCAST_AFTER_MS - 1), []);
+  assert.deepEqual(dueForRebroadcast([entry], none, 1_000 + REBROADCAST_AFTER_MS), [entry]);
+  assert.deepEqual(dueForRebroadcast([entry], new Map([["a", 2_000]]), 1_000 + REBROADCAST_AFTER_MS), []);
+  const { raw: _raw, ...withoutBytes } = entry;
+  assert.deepEqual(dueForRebroadcast([withoutBytes], none, 10 * REBROADCAST_AFTER_MS), []);
+});
+
+test("a server of another network is said in plain words; any other failure is not taken for it", () => {
+  assert.match(otherNetworkMessage("address prefix does not match the network")!, /another network than this wallet/);
+  assert.equal(otherNetworkMessage("invalid bech32m address"), null);
+  assert.equal(otherNetworkMessage("unreachable"), null);
 });

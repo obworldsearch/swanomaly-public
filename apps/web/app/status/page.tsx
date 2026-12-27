@@ -5,6 +5,8 @@ import Link from "next/link";
 
 import { utc } from "@swanomaly/ui";
 
+import { NO_DATA } from "@swanomaly/ui/phase";
+
 import { AiPulse } from "@/components/AiBits";
 import { Callout, Page, PageHero, Section } from "@/components/blocks";
 import { PulseFacts, readPulse } from "@/components/NetworkPulse";
@@ -18,7 +20,7 @@ export const metadata: Metadata = { title: "Network status", description: "Live 
 export const dynamic = "force-dynamic";
 
 export default async function StatusPage() {
-  const [pulse, blocks, ai] = await Promise.all([readPulse(), api().blocks({ limit: 10 }).catch(() => []), api().ai().catch(() => null)]);
+  const [pulse, blocks, ai] = await Promise.all([readPulse(), api().blocks({ limit: 10 }).catch(() => null), api().ai().catch(() => null)]);
   const now = Math.floor(Date.now() / 1000);
   const tables = new Map((pulse.tables ?? []).map((t) => [t.table_id, t]));
   const active = (pulse.tables ?? []).filter((t) => t.status === "active");
@@ -32,10 +34,14 @@ export default async function StatusPage() {
         <PulseFacts pulse={pulse} now={now} />
       </Section>
       <Section id="blocks" title="Latest blocks">
-        {blocks.length === 0 ? (
-          <p className="text-14">No block to show: the chain has none yet, or the API does not answer.</p>
+        {blocks === null && pulse.waiting ? (
+          <p className="text-14">{NO_DATA.body}</p>
+        ) : blocks === null ? (
+          <p className="text-14">The latest blocks cannot be read right now: the API does not answer.</p>
+        ) : blocks.length === 0 ? (
+          <p className="text-14">No block yet: the chain has none.</p>
         ) : (
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="Latest blocks">
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Latest blocks, table">
             <table className="ledger text-14">
               <caption className="sr-only">The ten latest blocks</caption>
               <thead>
@@ -103,14 +109,14 @@ export default async function StatusPage() {
       <Section id="ai" eyebrow="The AI" title="The windows of the models" lead="Each table's small model is graded every 720 blocks. Until the first window closes there is no score.">
         <AiPulse ai={ai} />
         <p className="text-14">
-          What the models learn and how they are graded: <Link href="/ai">the AI trained by the miners</Link>.
+          What the models learn and how they are graded: <Link href="/ai">the AI trained block by block</Link>.
         </p>
       </Section>
 
       <Section id="quiet" eyebrow="Good to know" title="A quiet chain is not always a broken one">
       <Callout tone="note">
         <p>
-          A test network can be restarted, reset or paused for upgrades, and on every network the block time is a target, not a promise. If the figures above look stale for a long
+          The block time is a target, not a promise. If the figures above look stale for a long
           time, the explorer shows the chain itself, and the contact page says how to reach us.
         </p>
       </Callout>

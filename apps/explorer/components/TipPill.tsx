@@ -8,8 +8,10 @@ import { figure } from "@/lib/format";
 
 import { useChain } from "./ChainProvider";
 
-export function TipPill() {
+export function TipPill({ waiting: notStarted }: { waiting: boolean }) {
   const { tip, link } = useChain();
+  // With no block before the mainnet works there is no tip to show: the banner says why, and the header keeps its room.
+  if (tip === null && notStarted) return null;
   const state = link === "offline" ? "offline" : tip === null ? "connecting" : "live";
   const text = tip === null ? (link === "offline" ? "Offline" : "Connecting") : `Block ${figure(tip)}`;
   return (

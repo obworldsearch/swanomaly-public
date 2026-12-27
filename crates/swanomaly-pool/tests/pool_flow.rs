@@ -72,18 +72,25 @@ async fn workers_get_pool_work_and_pool_shares_are_verified_and_counted_once() {
 
     // Work: the template of the pool, to a worker that says who it is.
     let (mut node_a, mut pool_a) = worker(&pool.url, Some(&a)).await;
-    let mut stream =
-        node_a.subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone() }).await.unwrap().into_inner();
+    let mut stream = node_a
+        .subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone(), ..Default::default() })
+        .await
+        .unwrap()
+        .into_inner();
     let first = stream.message().await.unwrap().unwrap();
     assert_eq!(first.template_hash, t10.hash().unwrap());
     let sent: Template = borsh::from_slice(&first.template).unwrap();
     assert_eq!(sent.miner, pool_address, "the pool hands out its own address and nothing else");
 
     // A request for another address, and a call without a worker, are refused.
-    let wrong = node_a.subscribe_work(pb::TemplateRequest { miner: a.clone() }).await.unwrap_err();
+    let wrong =
+        node_a.subscribe_work(pb::TemplateRequest { miner: a.clone(), ..Default::default() }).await.unwrap_err();
     assert_eq!(wrong.code(), Code::InvalidArgument);
     let (mut anonymous, mut anonymous_pool) = worker(&pool.url, None).await;
-    let e = anonymous.subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone() }).await.unwrap_err();
+    let e = anonymous
+        .subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone(), ..Default::default() })
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Code::Unauthenticated);
     let share = find(&t10, Class::PoolOnly, 0);
     assert_eq!(anonymous_pool.submit_pool_share(raw(&share)).await.unwrap_err().code(), Code::Unauthenticated);
@@ -184,7 +191,10 @@ async fn a_pool_does_not_hand_out_a_template_that_pays_someone_else() {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(pool.state.current_round().is_none());
     let (mut node, _) = worker(&pool.url, Some(&text(&address(21)))).await;
-    let e = node.get_template(pb::TemplateRequest { miner: pool.pool_text.clone() }).await.unwrap_err();
+    let e = node
+        .get_template(pb::TemplateRequest { miner: pool.pool_text.clone(), ..Default::default() })
+        .await
+        .unwrap_err();
     assert_eq!(e.code(), Code::Unavailable);
 }
 
@@ -221,8 +231,11 @@ async fn a_hybrid_pool_address_and_hybrid_worker_addresses_are_accepted() {
     let pool = start_pool(&url, pool_address, Arc::new(Stand), BITS, 0, 10_000, dir.path()).await;
     wait_round(&pool, 10).await;
     let (mut node, mut pool_client) = worker(&pool.url, Some(&text(&worker_address))).await;
-    let mut stream =
-        node.subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone() }).await.unwrap().into_inner();
+    let mut stream = node
+        .subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone(), ..Default::default() })
+        .await
+        .unwrap()
+        .into_inner();
     let first = stream.message().await.unwrap().unwrap();
     let sent: Template = borsh::from_slice(&first.template).unwrap();
     assert_eq!(sent.miner, pool_address);
@@ -279,7 +292,7 @@ async fn one_client_cannot_take_all_the_work_streams_of_the_pool() {
     let mut refused = 0;
     for i in 0..8u8 {
         let (mut node, _) = worker(&pool.url, Some(&text(&address(30 + i)))).await;
-        match node.subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone() }).await {
+        match node.subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone(), ..Default::default() }).await {
             Ok(stream) => kept.push((node, stream)),
             Err(e) => {
                 assert_eq!(e.code(), Code::ResourceExhausted);
@@ -396,4 +409,129 @@ async fn one_client_does_not_take_every_replay_slot() {
         }
     }
     assert_eq!((taken, turned), (2, 2), "a client holds two of the four slots");
+}
+
+/// A block the node puts on a side chain counts no share, but who sent it stays on record (the solo scheme pays that worker if the block
+/// ends up on the chain); a block the node refuses leaves no trace.
+#[tokio::test]
+async fn the_sender_of_a_block_is_recorded_even_when_the_node_keeps_it_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, work) = start().await;
+    let t = template(address(9), 10, [1; 32], L, B);
+    work.send_replace(Some(template_reply(&t)));
+    chain.lock().unwrap().block_status = "side_chain".to_string();
+    let pool = start_pool(&url, address(9), Arc::new(Stand), BITS, 0, 10_000, dir.path()).await;
+    wait_round(&pool, 10).await;
+    let a = text(&address(21));
+    let (mut node, _) = worker(&pool.url, Some(&a)).await;
+    let block = swanomaly_primitives::block::Block {
+        header: t.clone().into_header([5; 32], [6; 32]),
+        body: swanomaly_primitives::block::BlockBody { transactions: vec![], share_payouts: vec![] },
+    };
+    node.submit_block(pb::RawRequest { raw: encode(&block).unwrap() }).await.unwrap();
+    let key = swanomaly_consensus::lottery::attempt_seed(&t.hash().unwrap(), &[6; 32]);
+    let round = (10, hex::encode([1u8; 32]));
+    assert_eq!(pool.shares.lock().unwrap().owner(&round, &key).as_deref(), Some(a.as_str()));
+    assert!(pool.shares.lock().unwrap().counts(&round).is_empty(), "no share for a block that is not on the chain");
+    let on_disk: Vec<ShareEntry> = read_entries(&pool.ledger.shares_path()).unwrap();
+    assert_eq!(on_disk.len(), 1);
+    assert!(on_disk[0].uncounted && on_disk[0].worker == a);
+
+    // Another worker sends the same block again once it is on the chain: the first sender stays, and the second gets nothing.
+    chain.lock().unwrap().block_status = "extended".to_string();
+    let (mut other, _) = worker(&pool.url, Some(&text(&address(22)))).await;
+    other.submit_block(pb::RawRequest { raw: encode(&block).unwrap() }).await.unwrap();
+    assert!(pool.shares.lock().unwrap().counts(&round).is_empty());
+    assert_eq!(pool.shares.lock().unwrap().owner(&round, &key).as_deref(), Some(a.as_str()));
+    // The first sender again: its share is counted now, once.
+    node.submit_block(pb::RawRequest { raw: encode(&block).unwrap() }).await.unwrap();
+    node.submit_block(pb::RawRequest { raw: encode(&block).unwrap() }).await.unwrap();
+    assert_eq!(pool.shares.lock().unwrap().counts(&round)[&a], 1);
+}
+
+/// The node stops sending templates (it is catching up, or the link died): the pool used to go on handing out the last one for ever, and the
+/// workers mined a round that was over. Their streams end with `UNAVAILABLE` now, and no share is taken until a template arrives.
+#[tokio::test]
+async fn work_the_node_no_longer_refreshes_is_dropped_and_the_workers_are_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _chain, work) = start().await;
+    let t = template(address(9), 10, [1; 32], L, B);
+    work.send_replace(Some(template_reply(&t)));
+    let journal = swanomaly_pool::ledger::Ledger::open(dir.path()).unwrap().shares().unwrap();
+    let pool = start_pool_stale(&url, address(9), dir.path(), journal, std::time::Duration::from_secs(2)).await;
+    wait_round(&pool, 10).await;
+    let (mut node, mut pool_client) = worker(&pool.url, Some(&text(&address(21)))).await;
+    let mut stream = node
+        .subscribe_work(pb::TemplateRequest { miner: pool.pool_text.clone(), short_body: false })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(stream.message().await.unwrap().is_some());
+    // From here the node is silent, also to a stream opened again (the fake node skips an empty value).
+    work.send_replace(None);
+    let end = tokio::time::timeout(std::time::Duration::from_secs(20), stream.message())
+        .await
+        .expect("the pool ends the stream when its work is stale")
+        .unwrap_err();
+    assert_eq!(end.code(), Code::Unavailable);
+    let share = find(&t, Class::PoolOnly, 0);
+    assert_eq!(pool_client.submit_pool_share(raw(&share)).await.unwrap_err().code(), Code::Unavailable);
+}
+
+/// The node allows one address 50 calls a second, and the pool is one address: its blocks, its shares and its booking share that budget. The
+/// pool passed every worker's `GetNetworkInfo` and `GetTableRegistry` on to the node, so one client (allowed 100 calls a second by the pool)
+/// could spend all of it. The pool answers them from a copy a few seconds old.
+#[tokio::test]
+async fn the_read_calls_of_the_workers_do_not_spend_the_rate_limit_of_the_pool_at_its_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, work) = start().await;
+    work.send_replace(Some(template_reply(&template(address(9), 10, [1; 32], L, B))));
+    let pool = start_pool(&url, address(9), Arc::new(Stand), BITS, 0, 10_000, dir.path()).await;
+    wait_round(&pool, 10).await;
+    let (mut node, _) = worker(&pool.url, Some(&text(&address(21)))).await;
+    for _ in 0..100 {
+        assert_eq!(node.get_network_info(pb::Empty {}).await.unwrap().into_inner().chain_id, NET.chain_id());
+        node.get_table_registry(pb::Empty {}).await.unwrap();
+    }
+    let c = chain.lock().unwrap();
+    assert!(c.info_calls <= 3, "GetNetworkInfo reached the node {} times for 100 calls", c.info_calls);
+    assert!(c.registry_calls <= 3, "GetTableRegistry reached the node {} times for 100 calls", c.registry_calls);
+}
+
+/// The break at an upgrade: the pool kept its own protocol version for every round, so from the upgrade height it refused every share of the
+/// templates it handed out itself. The version and the flags of a share are those of the template the node serves.
+#[tokio::test]
+async fn the_pool_follows_the_protocol_version_of_the_nodes_template_across_an_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _chain, work) = start().await;
+    let pool_address = address(9);
+    let below = template(pool_address, 10, [1; 32], L, B);
+    work.send_replace(Some(template_reply(&below)));
+    let pool = start_pool(&url, pool_address, Arc::new(Stand), BITS, 0, 10_000, dir.path()).await;
+    wait_round(&pool, 10).await;
+    let worker_address = text(&address(21));
+    let (_, mut miner) = worker(&pool.url, Some(&worker_address)).await;
+    let first = miner.submit_pool_share(raw(&find(&below, Class::PoolOnly, 0))).await.unwrap();
+    assert_eq!(first.into_inner().status, "pool_share");
+
+    // From the upgrade height the node's templates are version 2, with a header flag.
+    let mut upgraded = template(pool_address, 11, [2; 32], L, B);
+    upgraded.version = 2;
+    upgraded.flags = 1;
+    work.send_replace(Some(template_reply(&upgraded)));
+    wait_round(&pool, 11).await;
+    let share = find(&upgraded, Class::PoolOnly, 0);
+    assert_eq!(miner.submit_pool_share(raw(&share)).await.unwrap().into_inner().status, "pool_share");
+    // A late share of the round before the upgrade is stale, not a fault.
+    let late = miner.submit_pool_share(raw(&find(&below, Class::PoolOnly, 1))).await.unwrap();
+    assert_eq!(late.into_inner().status, "stale");
+    // Another version or other flags than the served template's are refused in that round.
+    let mut old_version = upgraded.clone();
+    old_version.version = 1;
+    let mut other_flags = upgraded.clone();
+    other_flags.flags = 0;
+    for wrong in [old_version, other_flags] {
+        let e = miner.submit_pool_share(raw(&find(&wrong, Class::PoolOnly, 0))).await.unwrap_err();
+        assert_eq!(e.code(), Code::InvalidArgument);
+    }
 }

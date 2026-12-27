@@ -69,7 +69,10 @@ TX_KIND = enum(
     ("MultisigUpdate", struct(("policy", MULTISIG_POLICY))),
     ("SponsorTable", struct(("table_id", U32), ("amount", U64), ("duration_blocks", U32))),
     ("RegistryUpdate", struct(("action", REGISTRY_ACTION))),
+    ("MultisigRotate", struct(("policy", MULTISIG_POLICY), ("proofs", Vec(AUTH_SIG)))),
 )
+# ADR 0176: what a new key signs when a founder policy is replaced.
+KEY_ROTATION = struct(("chain_id", U32), ("sender", ADDRESS), ("nonce", U64), ("policy", MULTISIG_POLICY))
 TRANSACTION = struct(("chain_id", U32), ("sender", ADDRESS), ("nonce", U64), ("fee", U64), ("kind", TX_KIND))
 KEY_SIGNATURE = struct(("key_index", U8), ("key", AUTH_KEY), ("signature", AUTH_SIG))
 SIGNED_TRANSACTION = struct(("tx", TRANSACTION), ("signatures", Vec(KEY_SIGNATURE)))

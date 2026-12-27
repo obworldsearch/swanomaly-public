@@ -33,7 +33,7 @@ export default function Security() {
         ) : (
           <Callout tone="info" title="Report privately">
             <p>
-              The private reporting address is being published on this page. Until it appears, send a private message to the project on the{" "}
+              No dedicated reporting address is published yet. Send a private message to the project through a channel of the{" "}
               <Link href="/contact" className="underline">
                 contact page
               </Link>
@@ -61,7 +61,7 @@ export default function Security() {
           ]}
         />
         <p>
-          Test only against your own accounts and the public testnet. Do not access other people’s data, and do not degrade the network for others. See the{" "}
+          Test only against your own accounts and a local development network. Do not access other people’s data, and do not degrade the network for others. See the{" "}
           <Link href="/legal/terms" className="underline">
             terms
           </Link>
@@ -71,12 +71,8 @@ export default function Security() {
 
       <Section id="rewards" title="Rewards">
         <p>
-          A bug bounty with published terms is part of the mainnet checklist (see the{" "}
-          <Link href="/roadmap" className="underline">
-            roadmap
-          </Link>
-          ). Until those terms are published, no reward is promised for a report. On the testnet, exploiting a bug instead of reporting it can cost you
-          testnet rewards under the{" "}
+          No bug bounty is offered and no reward is promised for a report. Exploiting a bug instead of reporting it can cost you testnet program rewards under
+          the{" "}
           <Link href="/legal/testnet" className="underline">
             testnet rules
           </Link>
@@ -87,16 +83,19 @@ export default function Security() {
         <ul className="list-disc pl-24">
           <li>A winning attempt is public. Every full node replays it, and every paid share, and accepts a block only if its own result matches the header. No committee, gateway or vault is trusted to say a block is valid.</li>
           <li>The miner address is part of the block template that the seed comes from, so a found attempt cannot be redirected to another address.</li>
-          <li>The miner verifies every table package against a public release key before it mines with it. Releases and the desktop app’s updates are signed, and the <Link href="/download" className="underline">download page</Link> publishes the signing key.</li>
+          <li>The miner verifies every table package against a public release key before it mines with it. Releases, new versions of the desktop app included, are signed, and the <Link href="/download" className="underline">download page</Link> publishes the signing key.</li>
           <li>Wallets are non-custodial: keys never leave your device. Accounts can move to hybrid signatures that add a post-quantum signature.</li>
-          <li>Consensus rules are fixed at genesis; a change would mean a new network, announced in advance.</li>
+          <li>Consensus rules change only by an announced protocol upgrade, which each node operator chooses to install. It is meant to keep the history and the balances; nodes that do not install it can end up on a separate chain.</li>
+          <li>An ordinary upgrade is announced at least 30 days ahead. A critical security flaw may be fixed on shorter notice under a strictly limited emergency procedure: the smallest fix only, never a change to the monetary rules or to balances, and a public report afterwards. The code does not enforce this procedure.</li>
+          <li>Today the founder holds all the Table Council keys: the two-out-of-three rule is control by one person, not decentralised governance. Bringing in independent holders is an intention, not a feature.</li>
+          <li>The code refuses the Council three things: deprecating the last table that can be drawn, adding a table or a version by transaction, and giving a draw weight to a training-only table. With two keys it can still change the weights and switch off every other table for good.</li>
         </ul>
       </Section>
 
       <Section id="not-proven" eyebrow="Honesty" title="What is not proven yet">
         <ul className="list-disc pl-24">
           <li>The replay rules are new and have not had an external review yet.</li>
-          <li>Two engines that disagree on one seed would split the chain. Every table has golden test vectors, and Windows and Linux builds of every engine must pass them before a package is signed; this gate is still being built.</li>
+          <li>Two engines that disagree on one seed would split the chain. Every table has golden test vectors. All seven launch tables pass them on one Linux machine and one Windows laptop (processor and NVIDIA engines); no other hardware or operating system has been checked.</li>
           <li>Replay costs every node time: one winning attempt and at most 128 paid shares per block. The cost is an estimate from the specification and is still to be measured.</li>
           <li>A pool operator holds the payouts of its miners. The chain does not protect you from a pool that does not pay.</li>
         </ul>

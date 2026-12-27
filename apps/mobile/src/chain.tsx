@@ -6,7 +6,7 @@ import { type ReactNode, createContext, useContext, useEffect, useMemo, useRef, 
 import { type Account, type Tx, api } from "./api.ts";
 import type { Ctx } from "./ctx.ts";
 import { outbox } from "./outbox.ts";
-import { type OutboxEntry, type TxLike, mergeActivity } from "@swanomaly/wallet";
+import { type OutboxEntry, type TxLike, dueForRebroadcast, mergeActivity, otherNetworkMessage, stillPending } from "@swanomaly/wallet";
 
 export interface Chain {
   hybrid: Account | null;
@@ -34,6 +34,8 @@ export const useChain = (): Chain => {
 /** The words for a failed request: what happened and nothing raw. */
 export function friendly(message: string | null): string {
   if (message === null) return "";
+  const other = otherNetworkMessage(message);
+  if (other) return other;
   return /unreachable|failed to fetch|network request failed|networkerror|load failed|abort|timed out/i.test(message) ? "The wallet cannot reach the network." : "The network answered with an error.";
 }
 
@@ -51,11 +53,21 @@ export function ChainProvider({ ctx, children, ms = 4_000 }: { ctx: Ctx; childre
   useEffect(() => {
     const a = api(base);
     let live = true;
+    const lastSent = new Map<string, number>();
+    // A node forgets waiting payments when it restarts: hand the ones still not in a block to the network again.
+    const resend = (chainTxs: readonly { id: string }[]) => {
+      const now = Date.now();
+      for (const e of dueForRebroadcast(stillPending(outbox.all(), chainTxs), lastSent, now)) {
+        lastSent.set(e.id, now);
+        void a.broadcast(e.raw!).catch(() => {}); // Already waiting, or already in a block: both answers are fine.
+      }
+    };
     const load = async () => {
       const r = await Promise.allSettled([a.account(h), a.history(h), a.account(c), a.history(c), a.status()]);
       if (!live) return;
       const ok = <T,>(x: PromiseSettledResult<T>) => (x.status === "fulfilled" ? x.value : undefined);
       const failed = r.find((x): x is PromiseRejectedResult => x.status === "rejected");
+      if (r[1].status === "fulfilled" && r[3].status === "fulfilled") resend([...r[1].value, ...r[3].value]);
       setSnap((s) => ({
         hybrid: ok(r[0]) ?? s.hybrid,
         hybridTxs: ok(r[1]) ?? s.hybridTxs,

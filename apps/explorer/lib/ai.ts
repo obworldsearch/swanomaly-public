@@ -103,16 +103,23 @@ export function firstClose(ai: Pick<Ai, "first_scored_height" | "window_blocks">
 
 /**
  * The training steps of a model now: the API's count at its height, plus one for each block won on the table since then (a block trains
- * the model of the table it was won on, from the training start height). The blocks are the feed the page already holds.
+ * the model of the table it was won on, from the training start height). A training-only table (ADR 0172) is never mined and takes one step
+ * with every block. The blocks are the feed the page already holds.
  */
 export function liveSteps(
-  m: Pick<AiModel, "table_id" | "version">,
+  m: Pick<AiModel, "table_id" | "version" | "training_only">,
   ai: Pick<Ai, "height" | "training_start_height">,
   blocks: readonly { height: number; table_id: number }[],
 ): number {
   let extra = 0;
-  for (const b of blocks) if (b.table_id === m.table_id && b.height > ai.height && b.height >= ai.training_start_height) extra += 1;
+  for (const b of blocks)
+    if ((m.training_only || b.table_id === m.table_id) && b.height > ai.height && b.height >= ai.training_start_height) extra += 1;
   return m.version + extra;
+}
+
+/** Where the training steps of a model come from, in words. No miner works on a training-only table: the nodes compute its step. */
+export function stepsSource(trainingOnly: boolean | undefined): string {
+  return trainingOnly ? "One per block of the chain. No block is mined on this table: each node computes the step as it applies the block." : "One per block won on this table.";
 }
 
 /** The newest tip known: the API's snapshot or the live feed, whichever is higher. */

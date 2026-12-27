@@ -76,3 +76,16 @@ test("account lookups take any address of the network as is, classical (version 
     ],
   );
 });
+
+test("model weights and sponsorship campaigns have their own calls", async () => {
+  const calls: Call[] = [];
+  const c = createClient({ baseUrl: "http://x", fetch: fake(200, [], calls) });
+  await c.aiWeights(1003);
+  await c.aiWeights(1003, 17);
+  await c.sponsorships();
+  await c.sponsorships(1004);
+  assert.deepEqual(
+    calls.map((x) => x.url),
+    ["http://x/v1/ai/1003/weights", "http://x/v1/ai/1003/weights?height=17", "http://x/v1/sponsorships", "http://x/v1/sponsorships?table_id=1004"],
+  );
+});

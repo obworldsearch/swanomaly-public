@@ -1,7 +1,11 @@
 // Builds every platform from the one token source (§16.13). Run: pnpm --filter @swanomaly/design-tokens build
+import { readdirSync, readFileSync } from "node:fs";
 import StyleDictionary from "style-dictionary";
 
-const BASE = ["tokens/base/**/*.json"];
+// Explicit file list, not a glob: with Node 26 Style Dictionary 5.8 matched NO file for "tokens/base/**/*.json", so every build
+// silently wrote an empty base.css and tokens.js and the sites shipped without their colours. A missing file now fails the build.
+const BASE = readdirSync("tokens/base").filter((f) => f.endsWith(".json")).sort().map((f) => `tokens/base/${f}`);
+if (BASE.length < 4) throw new Error(`design tokens: expected the base token files, found ${BASE.length}`);
 const TRANSFORMS = ["name/kebab", "cubicBezier/css"];
 const value = (t) => t.$value ?? t.value;
 const px = (v) => (typeof v === "string" && /^-?\d+(\.\d+)?px$/.test(v) ? Number(v.slice(0, -2)) : v);
@@ -110,3 +114,8 @@ for (const [name, selector] of Object.entries(THEMES)) {
   await sd.buildAllPlatforms();
 }
 console.log("design tokens built: css, tailwind, js, native");
+
+// Guard: a build that wrote empty output must fail loudly (see the note on BASE).
+if (!readFileSync("dist/css/base.css", "utf8").includes("--color-ink-950")) {
+  throw new Error("design tokens: dist/css/base.css has no colour variables, the build produced empty output");
+}

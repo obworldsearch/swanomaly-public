@@ -5,7 +5,7 @@ const config: NextConfig = {
   poweredByHeader: false,
   images: { unoptimized: true },
   reactStrictMode: true,
-  transpilePackages: ["@swanomaly/i18n", "@swanomaly/ui", "@swanomaly/wallet"],
+  transpilePackages: ["@swanomaly/i18n", "@swanomaly/sdk", "@swanomaly/ui", "@swanomaly/wallet"],
   async headers() {
     return [
       {

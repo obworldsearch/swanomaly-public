@@ -7,11 +7,11 @@ import { hashrate } from "@swanomaly/ui";
 import { Badge, Button, Input, Switch } from "@swanomaly/ui/components";
 
 import { type DeviceSettings, type Devices, type GpuInfo, type State, commands, message } from "./commands.ts";
-import { GPU_MISSING, cpuHealth, gpuHealth, threadsText } from "./devices-view.ts";
+import { GPU_MISSING, MINING_MODES, cardOn, cpuHealth, deviceRate, gpuHealth, miningMode, nvidiaIndexes, threadsText, withCard, withMode } from "./devices-view.ts";
 import { EngineCallout } from "./EngineCallout.tsx";
 import { engineBadge } from "./engine-view.ts";
 import { Glyph } from "./glyphs.tsx";
-import { LAUNCH_TABLES } from "./launch-tables.ts";
+import { LAUNCH_TABLES, MINED_COUNT } from "./launch-tables.ts";
 import { useLive } from "./live.tsx";
 import { PowerChoice } from "./Onboarding.tsx";
 import { tableInfo } from "./table-view.ts";
@@ -23,9 +23,26 @@ function Reading({ label, v, unit }: { label: string; v: number | null; unit: st
   return <Figure label={label} value={v === null ? null : `${Math.round(v)}`} unit={v === null ? undefined : unit} />;
 }
 
-function GpuSettings({ g, settings, onChange, running }: { g: GpuInfo; settings: DeviceSettings; onChange: (s: DeviceSettings) => void; running: boolean }) {
+function ModeChoice({ settings, onChange, hasCard }: { settings: DeviceSettings; onChange: (s: DeviceSettings) => void; hasCard: boolean }) {
+  const current = miningMode(settings);
+  return (
+    <Card title="Mining mode" description="Which devices mine. Save, then stop and start mining to apply. Mining on several graphics cards is experimental.">
+      <div role="radiogroup" aria-label="Mining mode" className="dk-row" data-testid="mining-mode">
+        {MINING_MODES.map((m) => (
+          <Button key={m.mode} role="radio" aria-checked={current === m.mode} variant={current === m.mode ? "primary" : "secondary"} disabled={!hasCard && m.mode !== "cpu"} onClick={() => onChange(withMode(settings, m.mode))}>
+            {m.label}
+          </Button>
+        ))}
+      </div>
+      <p className="dk-muted">{MINING_MODES.find((m) => m.mode === current)?.detail}</p>
+    </Card>
+  );
+}
+
+function GpuSettings({ g, index, cards, rate, settings, onChange, running }: { g: GpuInfo; index: number | null; cards: number; rate: number | null; settings: DeviceSettings; onChange: (s: DeviceSettings) => void; running: boolean }) {
   const L = useLive();
-  const health = gpuHealth(g, { enabled: settings.gpu_enabled, mining: running, limitC: settings.gpu_temp_limit_c, engine: L.engine });
+  const used = index !== null && cardOn(settings, index);
+  const health = gpuHealth(g, { enabled: used, mining: running, limitC: settings.gpu_temp_limit_c, engine: L.engine });
   return (
     <Card as="article">
       <div className="dk-device__head">
@@ -33,7 +50,7 @@ function GpuSettings({ g, settings, onChange, running }: { g: GpuInfo; settings:
           <Glyph name="gpu" size={20} />
         </span>
         <div className="dk-device__names">
-          <p className="dk-device__kind">{t("desktop.devices.gpu")} · {g.vendor}</p>
+          <p className="dk-device__kind">{t("desktop.devices.gpu")} · {g.vendor}{index === null ? "" : ` · card ${index}`}</p>
           <h2 className="dk-device__name">{g.name}</h2>
         </div>
         <Badge tone={health.tone === "live" ? "live" : health.tone} dot>
@@ -41,6 +58,7 @@ function GpuSettings({ g, settings, onChange, running }: { g: GpuInfo; settings:
         </Badge>
       </div>
       <dl className="dk-figs dk-figs--six">
+        <Figure label={t("desktop.devices.rate")} value={rate === null ? null : hashrate(rate)} />
         <Reading label={t("desktop.devices.temperature")} v={g.temperature_c} unit="°C" />
         <Reading label={t("desktop.devices.power")} v={g.power_w} unit="W" />
         <Reading label={t("desktop.devices.fan")} v={g.fan_percent} unit="%" />
@@ -52,14 +70,14 @@ function GpuSettings({ g, settings, onChange, running }: { g: GpuInfo; settings:
       <div className="dk-grid-3">
         <Switch
           label="Use this device"
-          checked={settings.gpu_enabled}
-          disabled={settings.gpu_enabled && !settings.cpu_enabled}
-          onChange={(e) => onChange({ ...settings, gpu_enabled: e.target.checked })}
-          description={settings.gpu_enabled && !settings.cpu_enabled ? "The processor is off: switch it back on to turn the card off." : undefined}
+          checked={used}
+          disabled={index === null}
+          onChange={(e) => index !== null && onChange(withCard(settings, index, e.target.checked, cards))}
+          description={index === null ? "Only NVIDIA cards can mine." : undefined}
         />
         <Input
           label={t("desktop.devices.powerLimit")}
-          hint="Optional. Leave it empty to keep the card's own limit."
+          hint="Saved, but not applied by this version: set it with the NVIDIA tools."
           type="number"
           min={30}
           max={600}
@@ -98,7 +116,7 @@ function EngineTable() {
           })}
         </ul>
       ) : null}
-      <p className="dk-muted">A table is only listed as "Not seen yet" until the miner has been given it by the node.{net === "mainnet" ? " Each of the seven launch tables is drawn one block in seven." : ""}</p>
+      <p className="dk-muted">A table is only listed as "Not seen yet" until the miner has been given it by the node.{net === "mainnet" ? ` Each of the ${MINED_COUNT} launch tables is drawn one block in ${MINED_COUNT}.` : ""}</p>
     </Card>
   );
 }
@@ -169,6 +187,7 @@ export function DevicesScreen({ state, onState }: Props) {
   const health = cpuHealth({ mining: data.mining, pausedForHeat: data.paused_for_heat, temperatureC: cpu.temperature_c, limitC: settings.cpu_temp_limit_c });
   return (
     <Page title={t("desktop.devices.title")} subtitle={t("desktop.devices.intro")}>
+      <ModeChoice settings={settings} onChange={change} hasCard={data.gpus.some((g) => g.vendor === "NVIDIA")} />
       <EngineTable />
       <Card as="article">
         <div className="dk-device__head">
@@ -186,7 +205,8 @@ export function DevicesScreen({ state, onState }: Props) {
           </Badge>
         </div>
         <dl className="dk-figs">
-          <Figure label={t("desktop.devices.rate")} value={data.mining ? hashrate(cpu.attempts_per_second) : null} />
+          <Figure label={t("desktop.devices.rate")} value={data.mining && cpu.attempts_per_second > 0 ? hashrate(cpu.attempts_per_second) : null} />
+          <Figure label="All devices" value={data.mining && (data.attempts_per_second ?? 0) > 0 ? hashrate(data.attempts_per_second ?? 0) : null} />
           <Reading label={t("desktop.devices.temperature")} v={cpu.temperature_c} unit="°C" />
           <Figure label="Threads" value={`${cpu.threads}`} unit={`of ${cpu.cores}`} />
         </dl>
@@ -199,6 +219,15 @@ export function DevicesScreen({ state, onState }: Props) {
             <PowerChoice value={state.config.power} cores={state.cores} onChange={(power) => void commands.saveConfig({ ...state.config, power }).then(onState)} />
             <p className="dk-muted">{t("desktop.devices.intensityHint")} Applies the next time mining starts.</p>
           </div>
+          <Input
+            label="Processor threads"
+            hint={`Empty: follows the power profile. At most ${cpu.cores}.`}
+            type="number"
+            min={1}
+            max={cpu.cores}
+            value={settings.cpu_threads ? settings.cpu_threads : ""}
+            onChange={(e) => change({ ...settings, cpu_threads: e.target.value === "" ? 0 : Math.max(0, Math.min(cpu.cores, Math.round(Number(e.target.value)))) })}
+          />
           <Input label={t("desktop.devices.tempLimit")} hint={t("desktop.devices.tempLimitHint")} type="number" min={50} max={100} value={settings.cpu_temp_limit_c} onChange={(e) => change({ ...settings, cpu_temp_limit_c: Number(e.target.value) })} />
         </div>
         <Switch
@@ -214,7 +243,11 @@ export function DevicesScreen({ state, onState }: Props) {
         />
       </Card>
       {data.gpus.length ? (
-        data.gpus.map((g) => <GpuSettings key={g.name} g={g} settings={settings} onChange={change} running={data.mining} />)
+        data.gpus.map((g, i) => {
+          const indexes = nvidiaIndexes(data.gpus);
+          const index = indexes[i] ?? null;
+          return <GpuSettings key={`${g.name}-${i}`} g={g} index={index} cards={indexes.filter((n) => n !== null).length} rate={index === null || !data.mining ? null : deviceRate(data.device_rates, `gpu${index}`)} settings={settings} onChange={change} running={data.mining} />;
+        })
       ) : (
         <Card as="article" title={t("desktop.devices.gpu")}>
           <Note icon="info" testId="gpu-missing">

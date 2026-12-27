@@ -8,11 +8,11 @@ import { CHAIN_ID, type Network, accountKey, isRecoveryPhrase, newRecoveryPhrase
 
 import { HybridNote } from "./bits.tsx";
 import { Rise, Stamp } from "./motion.tsx";
-import { isWeb, kv, savePhrase } from "./platform.ts";
+import { canDeviceLock, isWeb, kv, savePhrase } from "./platform.ts";
 import { usePalette } from "./theme.ts";
 import { AddressChunks, Banner, Body, Button, Card, Check, Field, H1, HiddenH1, Icon, type IconName, Stepper, Toggle, Words } from "./ui.tsx";
 import { SealImage } from "./wow.tsx";
-import { addressPrefix, networkLine } from "./words.ts";
+import { addressPrefix, networkLine, deviceLockHelp } from "./words.ts";
 
 type Step =
   | { kind: "start" }
@@ -203,7 +203,8 @@ function RestoreCheck({ network, phrase, onBack, onNext }: { network: Network; p
 
 function Lock({ network, phrase, origin, onBack, onDone }: { network: Network; phrase: string; origin: "create" | "import"; onBack: () => void; onDone: (phrase: string) => void }) {
   const [password, setPassword] = useState("");
-  const [deviceLock, setDeviceLock] = useState(true);
+  const [canLock] = useState(canDeviceLock);
+  const [deviceLock, setDeviceLock] = useState(canLock);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const steps = origin === "create" ? CREATE_STEPS : IMPORT_STEPS;
@@ -235,8 +236,8 @@ function Lock({ network, phrase, origin, onBack, onDone }: { network: Network; p
           </>
         ) : (
           <>
-            <Body muted>The phrase goes to the phone's secure storage. You can ask for Face ID, Touch ID, the fingerprint sensor or your passcode each time the wallet opens.</Body>
-            <Toggle label="Device lock" help={deviceLock ? "Opening the wallet and sending a payment ask for your biometrics or passcode." : "The wallet opens without asking. Payments still ask you to confirm."} value={deviceLock} onChange={setDeviceLock} testID="device-lock" />
+            <Body muted>The phrase goes to the phone's secure storage. You can ask for your fingerprint or face each time the wallet opens.</Body>
+            <Toggle label="Device lock" help={deviceLockHelp(canLock, deviceLock)} value={deviceLock} onChange={(v) => setDeviceLock(canLock && v)} testID="device-lock" />
           </>
         )}
         {error ? <Banner tone="danger" title="Could not protect the wallet">{error}</Banner> : null}

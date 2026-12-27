@@ -16,6 +16,7 @@
   "dependencies": {
     "@swanomaly/design-tokens": "workspace:*",
     "@swanomaly/i18n": "workspace:*",
+    "@swanomaly/sdk": "workspace:*",
     "@swanomaly/ui": "workspace:*",
     "@swanomaly/wallet": "workspace:*",
     "next": "16.4.6",

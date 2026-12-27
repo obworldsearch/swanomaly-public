@@ -148,7 +148,9 @@ return 1
 ";
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
 }
 
 fn stamped(message: &[u8]) -> Vec<u8> {
@@ -200,7 +202,9 @@ impl Store {
                 if !boxes.contains_key(to) && boxes.len() >= limits.mailboxes {
                     // Mailboxes whose messages all expired are not counted: forget them before refusing.
                     let now = Instant::now();
-                    boxes.retain(|_, q| q.back().is_some_and(|(t, _)| now.saturating_duration_since(*t) <= limits.message_ttl));
+                    boxes.retain(|_, q| {
+                        q.back().is_some_and(|(t, _)| now.saturating_duration_since(*t) <= limits.message_ttl)
+                    });
                     if boxes.len() >= limits.mailboxes {
                         return Err(StoreError::Busy);
                     }
@@ -247,8 +251,11 @@ impl Store {
                 // A mailbox emptied by the pop no longer exists, and a push to a missing key gives it no expiry: without this the message
                 // stayed for ever (review 2026-12-19, F7).
                 let key = mb_key(id);
-                let _: () =
-                    redis::pipe().lpush(&key, stamped(&message)).expire(&key, secs(limits.message_ttl)).query_async(&mut c.clone()).await?;
+                let _: () = redis::pipe()
+                    .lpush(&key, stamped(&message))
+                    .expire(&key, secs(limits.message_ttl))
+                    .query_async(&mut c.clone())
+                    .await?;
                 Ok(())
             }
         }

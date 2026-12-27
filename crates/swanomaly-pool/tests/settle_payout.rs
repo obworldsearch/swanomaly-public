@@ -11,11 +11,15 @@ use swanomaly_pool::keyfile::PoolKey;
 use swanomaly_pool::ledger::{Books, Kind, Ledger, ShareBook};
 use swanomaly_pool::payout;
 use swanomaly_pool::settle::{Settler, Upstream, expected_winner};
-use swanomaly_pool::split::Fee;
+use swanomaly_pool::split::{ALL_BPS, Fee, Scheme};
 use swanomaly_primitives::Address;
 use swanomaly_primitives::block::ShareLeaf;
 use swanomaly_primitives::params::BIT_UNIT;
-use swanomaly_primitives::transaction::{AuthKey, AuthSig, MultisigPolicy, SignedTransaction, TxKind};
+use swanomaly_primitives::transaction::{
+    AuthKey, AuthSig, MultisigPolicy, RegistryAction, SignedTransaction, Transaction, TxKind,
+};
+use swanomaly_state::BlockError;
+use swanomaly_state::transition::check_block_cheap;
 
 const L: i64 = 20 * BIT_UNIT;
 const B: i64 = 6 * BIT_UNIT;
@@ -89,8 +93,8 @@ async fn credits_are_booked_split_matured_voided_on_reorg_and_paid() {
     let (a, b) = (text(&wa), text(&wb));
     let other = address(200);
 
-    // The chain: the pool's workers won block 5; block 6 pays two paid shares of round 5; block 7 is won by the pool again and pays one
-    // paid share of round 6.
+    // The chain: the pool's workers won block 5; block 6, of another miner, pays two of the pool's shares of its round; block 7 is won by
+    // the pool again and lists one share of its own, worth 600: the pool has the builder's half and the miner's half of it.
     let w7 = expected_winner(NET, 7, 0);
     {
         let mut c = chain.lock().unwrap();
@@ -101,17 +105,17 @@ async fn credits_are_booked_split_matured_voided_on_reorg_and_paid() {
         let x7 = [7u8; 32];
         c.blocks.insert(5, (block_of(pool, 5, x5, vec![]), hash_of(0xa5, 5)));
         c.blocks
-            .insert(6, (block_of(other, 6, x6, vec![leaf(pool, 5, x5, 1), leaf(pool, 5, x5, 2)]), hash_of(0xa6, 6)));
-        c.blocks.insert(7, (block_of(pool, 7, x7, vec![leaf(pool, 6, x6, 3)]), hash_of(0xa7, 7)));
+            .insert(6, (block_of(other, 6, x6, vec![leaf(pool, 6, x6, 1), leaf(pool, 6, x6, 2)]), hash_of(0xa6, 6)));
+        c.blocks.insert(7, (block_of(pool, 7, x7, vec![leaf(pool, 7, x7, 3)]), hash_of(0xa7, 7)));
         c.balances.insert(4, 1_000);
         c.balances.insert(5, 1_000 + 270);
         c.balances.insert(6, 1_270 + 800);
-        c.balances.insert(7, 2_070 + w7 + 300);
+        c.balances.insert(7, 2_070 + w7 + 600);
         c.spendable = 10_000_000_000_000;
     }
     let mut book = ShareBook::default();
     add_shares(&mut book, (5, [5; 32]), &a, 3, &b, 1);
-    add_shares(&mut book, (6, [6; 32]), &a, 1, &b, 1);
+    add_shares(&mut book, (6, [6; 32]), &a, 3, &b, 1);
     add_shares(&mut book, (7, [7; 32]), &a, 2, &b, 2);
     let shares = Arc::new(Mutex::new(book));
     let channel = tonic::transport::Endpoint::from_shared(url.clone()).unwrap().connect().await.unwrap();
@@ -124,6 +128,7 @@ async fn credits_are_booked_split_matured_voided_on_reorg_and_paid() {
         pool,
         network: NET,
         fee: Fee::new(1_000).unwrap(),
+        scheme: Scheme::Proportional,
         start_height: Some(0),
         final_heights: Mutex::default(),
     };
@@ -131,23 +136,23 @@ async fn credits_are_booked_split_matured_voided_on_reorg_and_paid() {
     // 1. Booking: blocks 1..=9 (one block of lag below the tip 10).
     let report = settler.run_once().await.unwrap();
     assert_eq!((report.blocks, report.voided), (9, 0));
-    assert_eq!(report.credited, 270 + 800 + w7 + 300);
+    assert_eq!(report.credited, 270 + 800 + w7 + 600);
     let books = ledger.books().unwrap();
     assert_eq!(books.cursor, Some(9));
     let kinds: Vec<(u64, Kind, u64)> = books.settled.iter().map(|s| (s.height, s.kind, s.amount)).collect();
     assert_eq!(
         kinds,
-        vec![(5, Kind::Winner, 270), (6, Kind::Shares, 800), (7, Kind::Winner, w7), (7, Kind::Shares, 300)]
+        vec![(5, Kind::Winner, 270), (6, Kind::Shares, 800), (7, Kind::Winner, w7 + 300), (7, Kind::Shares, 300)]
     );
     // Block 5: 10 % fee = 27, net 243 split 3:1 = 182 and 60, remainder 1.
     let s5 = &books.settled[0];
     assert_eq!((s5.fee, s5.remainder), (27, 1));
     assert_eq!((s5.parts[0].worker.as_str(), s5.parts[0].amount, s5.parts[1].amount), (a.as_str(), 182, 60));
-    // Block 6 pays the shares of round 5 (3:1), not of round 6: net 720 -> 540 and 180.
+    // Block 6 pays shares of its own round (3:1): net 720 -> 540 and 180.
     let s6 = &books.settled[1];
-    assert_eq!((s6.round, s6.fee, s6.remainder, s6.parts[0].amount, s6.parts[1].amount), (5, 80, 0, 540, 180));
-    // Block 7: the winner part uses round 7 (2:2), the share part round 6 (1:1).
-    assert_eq!((books.settled[2].round, books.settled[3].round), (7, 6));
+    assert_eq!((s6.round, s6.fee, s6.remainder, s6.parts[0].amount, s6.parts[1].amount), (6, 80, 0, 540, 180));
+    // Block 7: both parts use round 7 (2:2).
+    assert_eq!((books.settled[2].round, books.settled[3].round), (7, 7));
     // Conservation: every cygnet booked is a part, a fee or a remainder.
     for s in &books.settled {
         assert_eq!(s.parts.iter().map(|p| p.amount).sum::<u64>() + s.fee + s.remainder, s.amount);
@@ -523,6 +528,7 @@ async fn a_credit_whose_block_left_the_chain_while_the_pool_was_down_is_voided_a
         pool,
         network: NET,
         fee: Fee::new(0).unwrap(),
+        scheme: Scheme::Proportional,
         start_height: Some(0),
         final_heights: Mutex::default(),
     };
@@ -539,9 +545,510 @@ async fn a_credit_whose_block_left_the_chain_while_the_pool_was_down_is_voided_a
     let second = new_settler(&ledger, ShareBook::default());
     let report = second.run_once().await.unwrap();
     assert_eq!(report.voided, 1);
-    assert!(ledger.books().unwrap().settled.iter().all(|s| s.hash != hex::encode(hash_of(0xa5, 5))), "the credit of the removed block is gone");
+    assert!(
+        ledger.books().unwrap().settled.iter().all(|s| s.hash != hex::encode(hash_of(0xa5, 5))),
+        "the credit of the removed block is gone"
+    );
     // A credit still on the chain is looked at once after maturity and then left alone by that process.
     let third = new_settler(&ledger, ShareBook::default());
     let r = third.run_once().await.unwrap();
     assert_eq!(r.voided, 0);
+}
+
+/// Solo: the block reward to the worker the pool recorded as its finder, the pay of each paid share to the worker who sent it, found again
+/// from the block itself; and the same after a restart, from the shares file.
+#[tokio::test]
+async fn solo_books_a_block_to_its_finder_and_paid_shares_to_their_senders() {
+    let [finder, first, second, loyal] = solo_block(Scheme::Solo { finder_bps: ALL_BPS, loyalty_rounds: 0 }).await;
+    // The block reward and the builder's half of the two listed shares, worth 800 each.
+    let winner = expected_winner(NET, 6, 0) + 800;
+    assert_eq!(finder, winner - winner / 50, "the finder has the block reward, less 2 %");
+    assert_eq!((first, second), (392, 392), "each paid share pays its sender");
+    assert_eq!(loyal, 0, "work of an earlier round earns nothing in a plain solo pool");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn solo_loyalty_splits_the_rest_of_a_block_over_the_shares_of_the_last_rounds() {
+    let [finder, first, second, loyal] = solo_block(Scheme::Solo { finder_bps: 9_000, loyalty_rounds: 3 }).await;
+    let winner = expected_winner(NET, 6, 0) + 800;
+    let net = winner - winner / 50;
+    let ninety = net * 9 / 10;
+    // Rounds 4 to 6 hold: three shares of "d" (round 4), one of "a", one of "b" and the winning one of "c" (round 6).
+    let rest = net - ninety;
+    assert_eq!(finder, ninety + rest / 6);
+    assert_eq!(loyal, rest * 3 / 6, "a worker who stayed earns a part of a block found by another");
+    assert_eq!((first, second), (392 + rest / 6, 392 + rest / 6));
+}
+
+/// Block 6 of the pool: found by "c", with two paid shares of its round sent by "a" and "b"; "d" worked in round 4 only. What
+/// [c, a, b, d] are owed under `scheme`, with a 2 % fee.
+async fn solo_block(scheme: Scheme) -> [u64; 4] {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let pool = PoolKey::from_secret([4; 32]).address();
+    let (a, b, c_) = (text(&address(21)), text(&address(22)), text(&address(23)));
+    let (x5, x6) = ([5u8; 32], [6u8; 32]);
+    let winning = block_of(pool, 6, x6, vec![leaf(pool, 6, x6, 1), leaf(pool, 6, x6, 2)]);
+    let expected = expected_winner(NET, 6, 0);
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 8;
+        c.other_miner = Some(address(200));
+        c.blocks.insert(5, (block_of(address(200), 5, x5, vec![]), hash_of(0xa5, 5)));
+        c.blocks.insert(6, (winning.clone(), hash_of(0xa6, 6)));
+        c.balances.insert(5, 1_000);
+        c.balances.insert(6, 1_000 + expected + 1_600);
+    }
+    let key_of = |t: &swanomaly_primitives::block::Template, nonce: &[u8; 32]| {
+        swanomaly_consensus::lottery::attempt_seed(&t.hash().unwrap(), nonce)
+    };
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let mut lines = Vec::new();
+    let mut line = |round: (u64, [u8; 32]), worker: &str, key: [u8; 32], uncounted: bool| {
+        lines.push(swanomaly_pool::ledger::ShareEntry {
+            h: round.0,
+            prev: hex::encode(round.1),
+            worker: worker.to_string(),
+            key: hex::encode(key),
+            uncounted,
+        });
+    };
+    for (share, worker) in winning.body.share_payouts.iter().zip([&a, &b]) {
+        line((6, x6), worker, key_of(&share.template, &share.nonce), false);
+    }
+    line((6, x6), &c_, key_of(&winning.header.template(), &winning.header.nonce), false);
+    let d = text(&address(24));
+    for i in 0..3u8 {
+        line((4, [4u8; 32]), &d, [0x40 + i; 32], false);
+    }
+    ledger.shares().unwrap().append(&lines, true).unwrap();
+
+    let settler = Settler {
+        upstream: upstream_of(url).await,
+        ledger: ledger.clone(),
+        shares: Arc::new(Mutex::new(ledger.load_shares(0).unwrap())),
+        pool,
+        network: NET,
+        fee: Fee::new(200).unwrap(),
+        scheme,
+        start_height: Some(0),
+        final_heights: Mutex::default(),
+    };
+    settler.run_once().await.unwrap();
+    let books = ledger.books().unwrap();
+    let all = books.balances(10_000);
+    assert_eq!(books.retained().unattributed, 0);
+    for s in &books.settled {
+        assert_eq!(s.parts.iter().map(|p| p.amount).sum::<u64>() + s.fee + s.remainder, s.amount);
+    }
+    [c_, a, b, d].map(|w| all.get(&w).map_or(0, |x| x.earned))
+}
+
+/// Booking reads the whole block: every kind of transaction the chain has today in a block the pool won must be read, and must not
+/// change what the block is worth to the pool. A transfer to the pool in the same block is not a reward.
+#[tokio::test]
+async fn a_block_with_every_kind_of_transaction_is_read_and_booked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let pool = PoolKey::from_secret([4; 32]).address();
+    let other = address(200);
+    let policy = MultisigPolicy::ed25519(1, &[[1; 32]], vec![]);
+    let kinds = [
+        TxKind::Transfer { to: pool, amount: 50, memo: vec![] },
+        TxKind::MultisigCreate { policy: policy.clone() },
+        TxKind::MultisigUpdate { policy },
+        TxKind::SponsorTable { table_id: 1011, amount: 1_000_000, duration_blocks: 720 },
+        TxKind::RegistryUpdate { action: RegistryAction::Retire { table_id: 1011 } },
+    ];
+    let x5 = [5u8; 32];
+    let mut block = block_of(pool, 5, x5, vec![]);
+    block.body.transactions = kinds
+        .into_iter()
+        .enumerate()
+        .map(|(nonce, kind)| SignedTransaction {
+            tx: Transaction { chain_id: NET.chain_id(), sender: other, nonce: nonce as u64, fee: 7, kind },
+            signatures: vec![],
+        })
+        .collect();
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 8;
+        c.other_miner = Some(other);
+        c.blocks.insert(5, (block, hash_of(0xa5, 5)));
+        c.balances.insert(4, 1_000);
+        c.balances.insert(5, 1_000 + 270 + 50);
+    }
+    let mut book = ShareBook::default();
+    let a = text(&address(21));
+    add_shares(&mut book, (5, x5), &a, 2, &text(&address(22)), 0);
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let settler = Settler {
+        upstream: upstream_of(url).await,
+        ledger: ledger.clone(),
+        shares: Arc::new(Mutex::new(book)),
+        pool,
+        network: NET,
+        fee: Fee::new(0).unwrap(),
+        scheme: Scheme::Proportional,
+        start_height: Some(0),
+        final_heights: Mutex::default(),
+    };
+    settler.run_once().await.unwrap();
+    let books = ledger.books().unwrap();
+    assert_eq!(books.cursor, Some(7), "booking went past the block");
+    assert_eq!(books.balances(10_000)[&a].earned, 270);
+}
+
+/// What a launch build cannot read cannot be on a launch chain: the node uses the same types, refuses any other header version
+/// and cannot decode a transaction kind it does not have. A change of either is an upgrade, and the pool must be upgraded with the
+/// node.
+#[test]
+fn a_launch_chain_holds_no_other_header_version_and_no_other_transaction_kind() {
+    let mut block = block_of(address(9), 5, [5; 32], vec![]);
+    let now = check_block_cheap(NET.chain_id(), &block);
+    assert!(
+        matches!(now, Err(BlockError::Header("difficulty_bits"))),
+        "this version passes the version check: {now:?}"
+    );
+    let current = block.header.version;
+    for other in [current - 1, current + 1] {
+        block.header.version = other;
+        assert!(matches!(check_block_cheap(NET.chain_id(), &block), Err(BlockError::Encoding)), "version {other}");
+    }
+    let kind = |tag: u8| borsh::from_slice::<TxKind>(&[tag, 4, 243, 3, 0, 0]);
+    assert!(kind(4).is_ok(), "the last kind of today (a registry update)");
+    assert!(kind(5).is_err());
+}
+
+/// The node's mempool takes no transaction more than 64 nonces above the account's: a run that signed one payment per worker was refused at the
+/// 66th and ended in an error on every pool with more workers than that. A run pays 64 workers and leaves the others for the next one.
+#[tokio::test]
+async fn a_payout_to_more_workers_than_the_mempool_takes_is_split_over_several_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let key = PoolKey::from_secret([4; 32]);
+    let pool_text = text(&key.address());
+    let upstream = upstream_of(url).await;
+    let ledger = Ledger::open(dir.path()).unwrap();
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 2_000;
+        c.spendable = 10_000_000_000;
+    }
+    let workers: Vec<Address> = (100..170u8).map(address).collect();
+    for (i, w) in workers.iter().enumerate() {
+        book_one(&ledger, 5 + u64::try_from(i).unwrap(), &text(w), 1_000);
+    }
+    let dry = payout::run(&upstream, &ledger, &key, &pool_text, 1, true).await.unwrap();
+    assert_eq!((dry.planned.len(), dry.deferred), (64, 6));
+    let first = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!((first.sent.len(), first.deferred), (64, 6));
+    mine_sent(&chain, 2_001, 64);
+    // Every worker earns again before the next run: the six left over go first, the others wait for their turn.
+    for (i, w) in workers.iter().enumerate() {
+        book_one(&ledger, 200 + u64::try_from(i).unwrap(), &text(w), 1_000);
+    }
+    let second = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!((second.sent.len(), second.deferred, second.lost), (64, 6, 0));
+    for (worker, amount) in &first.sent.iter().map(|(w, a, _)| (w.clone(), *a)).collect::<Vec<_>>() {
+        assert_eq!(*amount, 1_000, "{worker}");
+    }
+    let new: Vec<&(String, u64, String)> =
+        second.sent.iter().filter(|(w, ..)| first.sent.iter().all(|(f, ..)| f != w)).collect();
+    assert_eq!(new.len(), 6, "the workers left over are paid in the next run");
+    assert!(new.iter().all(|(_, amount, _)| *amount == 2_000));
+    mine_sent(&chain, 2_002, 128);
+    let third = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!((third.sent.len(), third.deferred, third.lost), (6, 0, 0));
+    let c = chain.lock().unwrap();
+    for w in &workers {
+        assert_eq!(paid_to(&c.sent, w).iter().sum::<u64>(), 2_000, "every worker got what it earned, once");
+    }
+}
+
+/// A node keeps the balance history for a limited number of blocks (1,440). A pool that was down longer met a paying block it could not read,
+/// said to start again with `--start-height`, and did not look at that option because its books had a cursor: it stayed there for good.
+#[tokio::test]
+async fn a_pool_that_was_down_too_long_starts_again_from_the_height_it_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let pool = PoolKey::from_secret([4; 32]).address();
+    let other = address(200);
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 3_000;
+        c.other_miner = Some(other);
+        // The pool's workers won a block it was not there to book, and one since.
+        c.blocks.insert(100, (block_of(pool, 100, [1; 32], vec![]), hash_of(0xa1, 100)));
+        c.blocks.insert(2_900, (block_of(pool, 2_900, [2; 32], vec![]), hash_of(0xa2, 2_900)));
+        c.balances.insert(100, 270);
+        c.balances.insert(2_900, 540);
+        c.history_from = 1_560;
+    }
+    let mut book = ShareBook::default();
+    book.credit(&(2_900, hex::encode([2u8; 32])), &text(&address(21)));
+    let ledger = Ledger::open(dir.path()).unwrap();
+    ledger.money().unwrap().append(&[swanomaly_pool::ledger::Entry::Cursor { height: 50 }], true).unwrap();
+    let mut settler = Settler {
+        upstream: upstream_of(url).await,
+        ledger: ledger.clone(),
+        shares: Arc::new(Mutex::new(book)),
+        pool,
+        network: NET,
+        fee: Fee::new(0).unwrap(),
+        scheme: Scheme::Proportional,
+        start_height: None,
+        final_heights: Mutex::default(),
+    };
+    let stuck = settler.run_once().await.unwrap_err();
+    assert!(format!("{stuck:#}").contains("--start-height"), "{stuck:#}");
+
+    // What the message says to do: start it again past that height.
+    settler.start_height = Some(1_600);
+    let report = settler.run_once().await.unwrap();
+    assert_eq!(report.credited, 270);
+    assert_eq!(ledger.books().unwrap().cursor, Some(2_999));
+    // Left in the service file, the option does nothing once the books are past it.
+    let again = settler.run_once().await.unwrap();
+    assert_eq!((again.blocks, again.credited), (0, 0));
+}
+
+// Pool review of 2026-12-26.
+
+/// One matured credit of 1,000 to one worker, on an account that has spent nothing, at tip 2,000.
+async fn one_credit() -> (tempfile::TempDir, Arc<Mutex<Chain>>, Upstream, Ledger, PoolKey, Address) {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let upstream = upstream_of(url).await;
+    let ledger = Ledger::open(dir.path()).unwrap();
+    {
+        let mut c = chain.lock().unwrap();
+        c.tip = 2_000;
+        c.spendable = 10_000_000_000;
+    }
+    let worker = address(21);
+    // Books the pool has started, as every real one is.
+    let mut settler = settler_of(&upstream, &ledger, ShareBook::default());
+    settler.start_height = None;
+    settler.run_once().await.unwrap();
+    book_one(&ledger, 5, &text(&worker), 1_000);
+    (dir, chain, upstream, ledger, PoolKey::from_secret([4; 32]), worker)
+}
+
+/// The tip was read before the account: a block arriving in between moved the nonce, the payment was not looked for in it, was taken for lost
+/// and was paid a second time.
+#[tokio::test]
+async fn a_payment_mined_while_the_payout_reads_the_node_is_not_paid_twice() {
+    let (_dir, chain, upstream, ledger, key, worker) = one_credit().await;
+    let pool_text = text(&key.address());
+    payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    chain.lock().unwrap().arrives_at_account = Some((2_001, 1));
+    let next = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!((next.lost, next.sent.len()), (0, 0));
+    assert_eq!(paid_to(&chain.lock().unwrap().sent, &worker), vec![1_000]);
+}
+
+/// A reorganisation can put a payment in a block no higher than the tip it was signed at.
+#[tokio::test]
+async fn a_payment_a_reorganisation_put_lower_than_its_signing_tip_is_not_paid_twice() {
+    let (_dir, chain, upstream, ledger, key, worker) = one_credit().await;
+    let pool_text = text(&key.address());
+    payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    mine_sent(&chain, 1_999, 1);
+    chain.lock().unwrap().tip = 2_002;
+    let next = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!((next.lost, next.sent.len()), (0, 0));
+    assert_eq!(paid_to(&chain.lock().unwrap().sent, &worker), vec![1_000]);
+}
+
+/// Books restored from a backup, or a copy made before the last payout, do not know the payment: paying from them pays twice.
+#[tokio::test]
+async fn books_that_miss_a_payment_of_the_account_pay_nothing() {
+    let (_dir, chain, upstream, ledger, key, worker) = one_credit().await;
+    let pool_text = text(&key.address());
+    payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    mine_sent(&chain, 2_001, 1);
+    let other = tempfile::tempdir().unwrap();
+    let restored = Ledger::open(other.path()).unwrap();
+    // The backup: books the pool started, holding the credit and not the payment.
+    settler_of(&upstream, &restored, ShareBook::default()).run_once().await.unwrap();
+    book_one(&restored, 5, &text(&worker), 1_000);
+    let e = payout::run(&upstream, &restored, &key, &pool_text, 1, false).await.unwrap_err();
+    assert!(format!("{e:#}").contains("accept-nonce"), "{e:#}");
+    assert_eq!(paid_to(&chain.lock().unwrap().sent, &worker), vec![1_000]);
+}
+
+/// A node that cannot be reached has not refused the payment, which may be in its mempool.
+#[tokio::test]
+async fn a_payment_is_not_voided_because_the_node_cannot_be_reached() {
+    let (_dir, chain, upstream, ledger, key, _worker) = one_credit().await;
+    let pool_text = text(&key.address());
+    chain.lock().unwrap().send_down = true;
+    payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap_err();
+    let tx = ledger.books().unwrap().paid[0].tx.clone();
+    assert!(payout::void(&upstream, &ledger, &pool_text, &tx).await.is_err());
+    assert_eq!(ledger.books().unwrap().paid.len(), 1);
+}
+
+/// A line cut short by a crash was dropped on reading, but the next append was glued to it: the file could not be read again, and the entry
+/// appended was gone with it.
+#[test]
+fn an_append_after_a_line_cut_short_by_a_crash_keeps_the_file_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(dir.path()).unwrap();
+    std::fs::write(ledger.money_path(), "{\"t\":\"cursor\",\"height\":3}\n{\"t\":\"cursor\",\"hei").unwrap();
+    book_one(&ledger, 5, "a", 7);
+    let books = ledger.books().unwrap();
+    assert_eq!((books.cursor, books.settled.len()), (Some(3), 1));
+    // A whole line that only lacks its newline is kept.
+    std::fs::write(ledger.money_path(), "{\"t\":\"cursor\",\"height\":3}").unwrap();
+    book_one(&ledger, 5, "a", 7);
+    let books = ledger.books().unwrap();
+    assert_eq!((books.cursor, books.settled.len()), (Some(3), 1));
+}
+
+fn settler_of(upstream: &Upstream, ledger: &Ledger, book: ShareBook) -> Settler {
+    Settler {
+        upstream: upstream.clone(),
+        ledger: ledger.clone(),
+        shares: Arc::new(Mutex::new(book)),
+        pool: PoolKey::from_secret([4; 32]).address(),
+        network: NET,
+        fee: Fee::new(0).unwrap(),
+        scheme: Scheme::Proportional,
+        start_height: Some(0),
+        final_heights: Mutex::default(),
+    }
+}
+
+/// Only booked blocks were compared with the chain. A reorganisation whose old branch paid the pool nothing went unseen, and a block the pool
+/// won on the new branch, below the cursor, was never booked: its workers were never paid.
+#[tokio::test]
+async fn a_pool_block_that_a_reorganisation_brings_below_the_cursor_is_booked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let upstream = upstream_of(url).await;
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let pool = PoolKey::from_secret([4; 32]).address();
+    let a = text(&address(21));
+    chain.lock().unwrap().tip = 5;
+    let mut book = ShareBook::default();
+    add_shares(&mut book, (5, [5; 32]), &a, 1, &a, 0);
+    let settler = settler_of(&upstream, &ledger, book);
+    settler.run_once().await.unwrap();
+    chain.lock().unwrap().tip = 6;
+    settler.run_once().await.unwrap();
+    assert_eq!(ledger.books().unwrap().cursor, Some(5));
+    // Blocks 4 and 5 are replaced; the new block 5 is the pool's.
+    {
+        let mut c = chain.lock().unwrap();
+        c.blocks.insert(4, (block_of(address(200), 4, [4; 32], vec![]), hash_of(0xb4, 4)));
+        c.blocks.insert(5, (block_of(pool, 5, [5; 32], vec![]), hash_of(0xb5, 5)));
+        c.balances.insert(5, 270);
+        c.tip = 7;
+    }
+    let report = settler.run_once().await.unwrap();
+    assert_eq!(report.credited, 270);
+    assert_eq!(ledger.books().unwrap().settled.len(), 1);
+}
+
+/// A node that is behind (restarted, or synchronised again) does not hold the blocks: that is no reorganisation.
+#[tokio::test]
+async fn a_node_that_is_behind_voids_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, chain, _work) = start().await;
+    let upstream = upstream_of(url).await;
+    let ledger = Ledger::open(dir.path()).unwrap();
+    book_one(&ledger, 500, "a", 7);
+    ledger.money().unwrap().append(&[swanomaly_pool::ledger::Entry::Cursor { height: 600 }], true).unwrap();
+    chain.lock().unwrap().tip = 100;
+    let mut settler = settler_of(&upstream, &ledger, ShareBook::default());
+    settler.start_height = None;
+    let report = settler.run_once().await.unwrap();
+    assert_eq!(report.voided, 0);
+    let books = ledger.books().unwrap();
+    assert_eq!((books.settled.len(), books.cursor), (1, Some(600)));
+}
+
+/// A block holding one transfer of the pool that the books did not write.
+fn mine_other(
+    chain: &Arc<Mutex<Chain>>,
+    height: u64,
+    key: &PoolKey,
+    to: Address,
+    amount: u64,
+    signing: payout::Signing,
+) {
+    let signed = payout::sign_transfer(key, key.address(), signing, NET, 0, to, amount).unwrap();
+    let mut c = chain.lock().unwrap();
+    let mut block = block_of(address(200), height, [0; 32], vec![]);
+    block.body.transactions = vec![borsh::from_slice(&signed.raw).unwrap()];
+    c.blocks.insert(height, (block, hash_of(0xc8, height)));
+    c.tip = height;
+    c.nonce = 1;
+}
+
+/// Another copy of the books paid under the same nonce and won: what these books wrote is lost, but paying on would pay the other worker a
+/// second time.
+#[tokio::test]
+async fn a_payment_of_another_copy_of_the_books_stops_the_payout() {
+    let (_dir, chain, upstream, ledger, key, worker) = one_credit().await;
+    let pool_text = text(&key.address());
+    payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    mine_other(&chain, 2_001, &key, address(22), 400, payout::Signing::Ed25519);
+    let e = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap_err();
+    assert!(format!("{e:#}").contains("another copy"), "{e:#}");
+    assert_eq!(paid_to(&chain.lock().unwrap().sent, &worker), vec![1_000]);
+}
+
+/// The same payment under another signature (hybrid signatures differ each time) is that payment.
+#[tokio::test]
+async fn the_same_payment_under_another_signature_is_not_paid_again() {
+    let (_dir, chain, upstream, ledger, key, worker) = one_credit().await;
+    let pool_text = text(&key.address());
+    payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    mine_other(&chain, 2_001, &key, worker, 1_000, payout::Signing::Hybrid);
+    let next = payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap();
+    assert_eq!((next.lost, next.sent.len()), (0, 0));
+    assert_eq!(ledger.books().unwrap().confirmed.len(), 1);
+}
+
+/// A voided payment that another node still held, and mined, is noticed.
+#[tokio::test]
+async fn a_voided_payment_that_is_mined_after_all_is_not_paid_again() {
+    let (_dir, chain, upstream, ledger, key, worker) = one_credit().await;
+    let pool_text = text(&key.address());
+    chain.lock().unwrap().refuse_send = Some("fee too low".into());
+    payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap_err();
+    let paid = ledger.books().unwrap().paid[0].clone();
+    payout::void(&upstream, &ledger, &pool_text, &paid.tx).await.unwrap();
+    {
+        let mut c = chain.lock().unwrap();
+        c.refuse_send = None;
+        let mut block = block_of(address(200), 2_001, [0; 32], vec![]);
+        block.body.transactions = vec![borsh::from_slice(&hex::decode(&paid.raw).unwrap()).unwrap()];
+        c.blocks.insert(2_001, (block, hash_of(0xc9, 2_001)));
+        c.tip = 2_001;
+        c.nonce = 1;
+    }
+    assert!(payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.is_err());
+    assert_eq!(paid_to(&chain.lock().unwrap().sent, &worker).len(), 0);
+}
+
+/// Interrupted while sending, then run again and again: one payment.
+#[tokio::test]
+async fn a_payout_interrupted_while_sending_and_repeated_pays_once() {
+    let (_dir, chain, upstream, ledger, key, worker) = one_credit().await;
+    let pool_text = text(&key.address());
+    chain.lock().unwrap().send_down = true;
+    payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap_err();
+    chain.lock().unwrap().send_down = false;
+    for _ in 0..3 {
+        assert_eq!(payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap().sent.len(), 0);
+    }
+    mine_sent(&chain, 2_001, 1);
+    for _ in 0..3 {
+        assert_eq!(payout::run(&upstream, &ledger, &key, &pool_text, 1, false).await.unwrap().sent.len(), 0);
+    }
+    assert_eq!(paid_to(&chain.lock().unwrap().sent, &worker), vec![1_000]);
 }

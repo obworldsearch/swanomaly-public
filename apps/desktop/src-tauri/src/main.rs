@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use swanomaly_desktop_core::instance::Instance;
 use swanomaly_desktop_core::vault::SecretStore;
-use swanomaly_desktop_core::{App, LogBuffer, devices};
+use swanomaly_desktop_core::{App, LogBuffer, autostart, devices};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, State};
@@ -68,11 +69,27 @@ async fn update_install(app: &AppHandle) -> Result<Value, String> {
         return Err("no update is available".into());
     };
     let version = update.version.clone();
-    swanomaly_desktop_core::update_guard::accept_update(&app.package_info().version.to_string(), &version, &update.signature)
-        .map_err(|e| format!("the update was refused: {e}"))?;
+    swanomaly_desktop_core::update_guard::accept_update(
+        &app.package_info().version.to_string(),
+        &version,
+        &update.signature,
+    )
+    .map_err(|e| format!("the update was refused: {e}"))?;
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| format!("the update was not installed: {e}"))?;
     tracing::info!(%version, "update installed; restarting");
     app.restart();
+}
+
+/// Brings the window in front: another start of the app asked for it.
+fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        // On top for an instant, so that Windows does not leave it behind the other windows.
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_always_on_top(false);
+        let _ = w.set_focus();
+    }
 }
 
 /// Hashes per second with the usual prefixes (one hash is one attempt, an internal working paper); integer arithmetic only.
@@ -112,12 +129,7 @@ fn tray(app: &tauri::App, core: &Arc<App>) -> tauri::Result<()> {
                     let _ = core.dispatch("miner_stop", Value::Null).await;
                 });
             }
-            "show" => {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
-            }
+            "show" => show_window(app),
             "quit" => app.exit(0),
             _ => {}
         }
@@ -154,9 +166,27 @@ fn main() -> anyhow::Result<()> {
     let builder = tauri::Builder::default();
     #[cfg(feature = "updater")]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    // Started by Windows at sign-in (the user's choice): the window starts minimised and mining resumes if it was on.
+    let at_sign_in = std::env::args().any(|a| a == autostart::ARG);
     builder
         .setup(move |app| {
             let dir = app.path().app_data_dir()?;
+            // One app on this data folder: two would run two nodes and two miners on it. A second start shows the first one.
+            let Some(instance) = Instance::claim(&dir)? else {
+                if !at_sign_in {
+                    Instance::ask_to_show(&dir)?;
+                }
+                std::process::exit(0);
+            };
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if instance.asked_to_show() {
+                        show_window(&handle);
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            });
             // The OS keychain, unless a headless run names a directory (CI, the devnet check).
             let secrets = std::env::var_os("SWANOMALY_DESKTOP_SECRETS_DIR")
                 .map_or(SecretStore::Keychain, |d| SecretStore::Dir(d.into()));
@@ -164,9 +194,20 @@ fn main() -> anyhow::Result<()> {
                 dir,
                 secrets,
                 logs.clone(),
-                swanomaly_desktop_core::AppConfig::public_testnet(),
+                swanomaly_desktop_core::AppConfig::first_run(&swanomaly_desktop_core::network_dir()),
             ));
             tray(app, &core)?;
+            if at_sign_in {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.minimize();
+                }
+                let resumed = Arc::clone(&core);
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = resumed.resume_mining() {
+                        tracing::warn!("mining was not resumed: {e}");
+                    }
+                });
+            }
             app.manage(core);
             tracing::info!("desktop app ready");
             Ok(())
@@ -199,5 +240,9 @@ mod tests {
         assert_eq!(conf["bundle"]["windows"]["nsis"]["installMode"], "currentUser");
         assert!(conf["bundle"]["targets"].as_array().is_some_and(|t| t.iter().any(|x| x == "nsis")));
         assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
+        // It names the data folders on every user's computer: final, approved by the founder on 2026-12-25.
+        assert_eq!(conf["identifier"], "org.swanomaly.miner");
+        // The uninstaller removes the start-with-Windows entry named after the product.
+        assert_eq!(conf["productName"], swanomaly_desktop_core::autostart::ENTRY);
     }
 }

@@ -30,3 +30,8 @@ test("percent from tenths", () => {
   assert.equal(percent(375), "37.5 %");
   assert.equal(percent(0), "0.0 %");
 });
+
+test("the genesis block is not a win", () => {
+  const rows = tally([{ height: 0, miner: "nobody" }, { height: 1, miner: "a" }]);
+  assert.deepEqual(rows.map((r) => [r.address, r.blocks, r.permille]), [["a", 1, 1000]]);
+});

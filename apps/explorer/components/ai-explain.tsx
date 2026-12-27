@@ -6,7 +6,7 @@ import type { AiModel } from "@swanomaly/sdk";
 
 import { famClass } from "@/lib/activity";
 import { decimal, percentText, skillNumber } from "@/lib/ai";
-import { BORROWED_TASKS, LAUNCH_LEARNS, SHARED_RESERVES } from "@/lib/ai-tables";
+import { BORROWED_TASKS, LAUNCH_LEARNS, SHARED_RESERVES, launchIntro, launchLearns } from "@/lib/ai-tables";
 import { figure } from "@/lib/format";
 
 /** The model whose real figures illustrate the formula: the first by table code that has a closed window with graded runs. */
@@ -112,8 +112,9 @@ export function AiReserves() {
   );
 }
 
-export function AiRealData({ net }: { net: string | null }) {
-  const others = LAUNCH_LEARNS.filter((t) => !BORROWED_TASKS.some((b) => b.code === t.code));
+export function AiRealData({ net, trainingOnly }: { net: string | null; trainingOnly: readonly string[] }) {
+  const listed = launchLearns(trainingOnly);
+  const others = listed.filter((t) => !BORROWED_TASKS.some((b) => b.code === t.code));
   return (
     <section className="ai-section ai-real" aria-labelledby="ai-real-h">
       <div className="ai-section__head">
@@ -122,7 +123,7 @@ export function AiRealData({ net }: { net: string | null }) {
           Models that learn from real records
         </h2>
         <p className="ai-section__lede">
-          On the mainnet the seven models do not learn from simulations: each one learns a small question from a public file of real records, fixed at the genesis.
+          {launchIntro(listed)}
           Three of them carry a task that is not the physics of the table that hosts them, so their reserves are written out in full. None of it finds anything or claims anything.
           {net !== null && net !== "mainnet" ? ` The ${net} has its own tables: this section describes the mainnet's.` : ""}
         </p>
@@ -148,7 +149,7 @@ export function AiRealData({ net }: { net: string | null }) {
           </li>
         ))}
       </ul>
-      <h3 className="ai-minor-h">The other four</h3>
+      <h3 className="ai-minor-h">The other tasks</h3>
       <ul className="ai-others" role="list">
         {others.map((t) => (
           <li key={t.code} className={famClass(t.id)}>
@@ -161,7 +162,7 @@ export function AiRealData({ net }: { net: string | null }) {
       </ul>
       <h3 className="ai-minor-h">Data credits</h3>
       <ul className="ai-credits">
-        {LAUNCH_LEARNS.map((t) => (
+        {listed.map((t) => (
           <li key={t.code}>
             <strong>{t.code}.</strong> {t.credit}
           </li>

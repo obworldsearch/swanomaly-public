@@ -51,6 +51,9 @@ pub const ADDRESS_HYBRID: &str = "swanomaly/v1/address-hybrid";
 /// external interface). Not a hash tag; used as the signature context.
 pub const TX_ML_DSA_65: &str = "swanomaly/v1/tx-ml-dsa-65";
 
+/// Tag added by ADR 0176: what a new key signs to prove it can sign, when a founder policy is replaced.
+pub const KEY_ROTATION: &str = "swanomaly/v1/key-rotation";
+
 /// Tag added by ADR 0013: hash of a state value stored in a Jellyfish Merkle Tree leaf.
 pub const STATE_VALUE: &str = "swanomaly/v1/state-value";
 

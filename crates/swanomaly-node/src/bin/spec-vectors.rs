@@ -30,7 +30,7 @@ use swanomaly_primitives::block::{Block, BlockBody, BlockHeader, ShareLeaf, Temp
 use swanomaly_primitives::hash::{Hash, encode, tagged_hash};
 use swanomaly_primitives::params::{BIT_UNIT, CYGNETS_PER_SWNM, MAX_PAID_SHARES, REGISTRY_ACTIVATION_DELAY};
 use swanomaly_primitives::transaction::{
-    AuthSig, KeySignature, MultisigPolicy, RegistryAction, SignedTransaction, Transaction, TxKind,
+    AuthSig, KeySignature, MultisigPolicy, RegistryAction, SignedTransaction, Transaction, TxKind, key_rotation_message,
 };
 use swanomaly_primitives::{Address, Network};
 use swanomaly_state::error::{BlockError, TxError};
@@ -73,18 +73,19 @@ impl AttemptReplay for StandIn {
 /// weights, the parameters) against its own and the outputs against its own trainer.
 #[derive(Default)]
 struct Recording {
-    last: std::sync::Mutex<Option<Value>>,
+    /// Every call of the block, in order: the drawn table's step, then those of the training-only tables (ADR 0172).
+    calls: std::sync::Mutex<Vec<Value>>,
 }
 
 impl Recording {
     fn clear(&self) {
-        if let Ok(mut last) = self.last.lock() {
-            *last = None;
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.clear();
         }
     }
 
     fn take(&self) -> Value {
-        self.last.lock().ok().and_then(|mut last| last.take()).unwrap_or(Value::Null)
+        Value::Array(self.calls.lock().map_or_else(|_| Vec::new(), |mut calls| std::mem::take(&mut *calls)))
     }
 }
 
@@ -107,8 +108,8 @@ impl ModelTrainer for Recording {
             "n": out.heldout.n,
             "data_hash": r.data_hash.map(hex::encode),
         });
-        if let Ok(mut last) = self.last.lock() {
-            *last = Some(transcript);
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(transcript);
         }
         Ok(out)
     }
@@ -242,6 +243,8 @@ struct Sim {
     stall_relief_from: u64,
     stall_relief_scale: u64,
     asert_half_life: i64,
+    /// The three tables of a `council` corpus (ADR 0174): the Council signs away all of them.
+    council: Option<[u32; 3]>,
 }
 
 impl Sim {
@@ -409,7 +412,51 @@ impl Sim {
             }
         }
         self.hybrid_account(&mut txs, &mut next_nonce);
+        self.founder_rotation(&mut txs, &mut next_nonce);
         txs
+    }
+
+    /// Replacements of a founder policy (ADR 0176), valid and not: the founder's three keys stay at indexes 0 to 2, so the other
+    /// transactions of the corpus keep signing.
+    fn founder_rotation(
+        &mut self,
+        txs: &mut Vec<SignedTransaction>,
+        next_nonce: &mut impl FnMut(&Sim, Address) -> u64,
+    ) {
+        if self.council.is_some() || !self.rng.random_bool(0.08) {
+            return;
+        }
+        let account = [TABLE_COUNCIL, DEV_FUND, DEV_FUND_VESTING][self.rng.random_range(0..3usize)];
+        let choice = self.rng.random_range(0..9u32);
+        let f = &self.keys.founders;
+        let extra = KeyPair::from_secret(&[0x71; 32]);
+        let mut sender = Address::protocol_account(account);
+        let mut members: Vec<&KeyPair> = vec![&f[0], &f[1], &f[2]];
+        let mut threshold = 2;
+        match choice {
+            0 => members.push(&extra),
+            2 => threshold = 1,
+            3 => threshold = 3,
+            _ => {}
+        }
+        if choice == 7 {
+            sender = self.users[0].address();
+        }
+        let keys: Vec<[u8; 32]> = members.iter().map(|k| k.public_key()).collect();
+        let policy = MultisigPolicy::ed25519(threshold, &keys, vec![]);
+        let nonce = next_nonce(self, sender);
+        // A proof for the next nonce is a proof of another replacement.
+        let proved = nonce + u64::from(choice == 4);
+        let message = key_rotation_message(CHAIN, &sender, proved, &policy).unwrap_or_default();
+        let mut proofs: Vec<AuthSig> = members.iter().map(|k| AuthSig::Ed25519(k.sign(&message))).collect();
+        if choice == 5 {
+            proofs.pop();
+        }
+        let kind =
+            if choice == 6 { TxKind::MultisigUpdate { policy } } else { TxKind::MultisigRotate { policy, proofs } };
+        let signers: Vec<(u8, &KeyPair)> =
+            if choice == 7 { vec![(0, &self.users[0])] } else { vec![(0, &f[0]), (1, &f[1])] };
+        txs.push(build(sender, nonce, kind, &signers));
     }
 
     /// One account converts from Ed25519 to a hybrid key without changing its address (ADR 0134), then
@@ -464,6 +511,13 @@ impl Sim {
     }
 
     fn governance(&mut self, h: u64) -> Option<TxKind> {
+        if let Some(tables) = self.council {
+            // Delayed deprecations first, so that all three are pending at once and the activations meet the last table; emergency ones later.
+            let table_id = tables[self.rng.random_range(0..3usize)];
+            return Some(TxKind::RegistryUpdate {
+                action: RegistryAction::Deprecate { table_id, emergency: h > 2_200 },
+            });
+        }
         let table = [1001u32, 2005, 5003, 12_007, 29_001][self.rng.random_range(0..5usize)];
         let action = match self.rng.random_range(0..10u32) {
             9 => {
@@ -546,15 +600,14 @@ impl Sim {
         select_paid_shares(leaves)
     }
 
-    /// Paid shares for the block built on the tip: none at the genesis block (it closes no round), usually none, sometimes more
-    /// than the cap so the lowest 128 tickets are kept.
-    fn honest_shares(&mut self) -> Vec<ShareLeaf> {
-        let tip = self.tip().clone();
-        if tip.height == 0 || self.rng.random_bool(0.6) {
+    /// Paid shares for the block whose template is `round` (ADR 0177: a block lists the shares of its own round): usually none,
+    /// sometimes more than the cap so the lowest 128 tickets are kept.
+    fn honest_shares(&mut self, round: &Template) -> Vec<ShareLeaf> {
+        if self.rng.random_bool(0.6) {
             return Vec::new();
         }
         let count = if self.rng.random_bool(0.04) { MAX_PAID_SHARES + 12 } else { self.rng.random_range(1..8usize) };
-        self.shares_of(&tip.template(), count)
+        self.shares_of(round, count)
     }
 
     /// Seals an assembled template with the stand-in engine. `losing` finds an attempt whose ticket misses the target instead.
@@ -619,7 +672,7 @@ impl Sim {
     /// match unless `stale_root`, and re-sealed so the node reaches the share checks.
     #[allow(clippy::too_many_lines, reason = "one match arm per share defect, kept side by side")]
     fn broken_shares(&mut self, good: &Block, stale_root: bool) -> (Block, &'static str) {
-        let round = self.tip().template();
+        let round = good.header.template();
         let mut bad = good.clone();
         let n = self.rng.random_range(2..5usize);
         let mut list = self.shares_of(&round, n);
@@ -713,19 +766,24 @@ impl Sim {
     #[allow(clippy::too_many_lines, reason = "one match arm per invalid-block mutation, kept side by side")]
     fn step(&mut self) {
         let txs = self.transactions();
-        let payouts = self.honest_shares();
         let mut dt =
             if self.rng.random_bool(0.2) { self.rng.random_range(1..60u64) } else { self.rng.random_range(60..400u64) };
         // Under the stall relief, one block in five is late: from just inside the grace to 50 minutes past it (ADR 0151, 0165).
         if self.stall_relief_from != u64::MAX && self.rng.random_bool(0.2) {
             dt = self.rng.random_range(590..3_000u64);
         }
-        let req = TemplateRequest {
+        let mut req = TemplateRequest {
             miner: self.users[self.rng.random_range(0..self.users.len())].address(),
             timestamp: self.tip().timestamp + dt,
             candidates: txs,
-            share_payouts: payouts.clone(),
+            share_payouts: Vec::new(),
         };
+        // The round of the block (table and difficulty) is known once it is assembled; its shares are then added.
+        let Ok(open) = self.view(|v| transition::assemble(&self.store, v, &req, &StandIn, &self.trainer)) else {
+            return;
+        };
+        let payouts = self.honest_shares(&open.template);
+        req.share_payouts.clone_from(&payouts);
         let Ok(assembled) = self.view(|v| transition::assemble(&self.store, v, &req, &StandIn, &self.trainer)) else {
             return;
         };
@@ -847,7 +905,7 @@ impl Sim {
                     "share_root"
                 }
                 19 => {
-                    bad.header.version = 2;
+                    bad.header.version = swanomaly_primitives::params::PROTOCOL_VERSION - 1;
                     "version"
                 }
                 20 => {
@@ -868,8 +926,8 @@ impl Sim {
                     "future_block"
                 }
                 23 => {
-                    // Valid but different paid shares: the state root no longer matches (or, at the genesis block, no round).
-                    let round = tip.template();
+                    // Valid but different paid shares: the state root no longer matches.
+                    let round = good.header.template();
                     let n = self.rng.random_range(1..4usize);
                     bad.body.share_payouts = self.shares_of(&round, n);
                     bad.header.share_root = share_root(&bad.body.share_payouts).unwrap_or_default();
@@ -907,6 +965,42 @@ impl Sim {
     }
 }
 
+/// SPA-10 (id 8010) at base weight 0, with a small network on a bound dataset hash (ADR 0172).
+fn add_training_only(
+    config: &mut swanomaly_state::genesis::GenesisConfig,
+    models: &mut Vec<swanomaly_state::genesis::ModelGenesis>,
+) -> anyhow::Result<()> {
+    let mut e = config.tables.first().cloned().ok_or_else(|| anyhow::anyhow!("no table"))?;
+    e.table_id = 8_010;
+    e.code = *b"SPA-10";
+    e.family = *b"SPA";
+    e.sigil = 10;
+    e.base_weight = 0;
+    e.work_offset = 0;
+    config.tables.push(e);
+    config.tables.sort_by_key(|t| t.table_id);
+    models.push(swanomaly_state::genesis::ModelGenesis {
+        table_id: 8_010,
+        task_version: 2,
+        dim: 3,
+        hidden: 2,
+        params: swanomaly_primitives::state::ModelParams {
+            k: 8,
+            h: 8,
+            lr_q16: 32_768,
+            clip: 262_144,
+            baseline_q16: 30_000,
+        },
+        weights: (0..swanomaly_state::genesis::model_weights(3, 2))
+            .map(|j| i32::try_from(j * 977).unwrap_or(0) - 3_000)
+            .collect(),
+        data_hash: Some([0x43; 32]),
+    });
+    models.sort_by_key(|m| m.table_id);
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines, reason = "one optional argument after the other")]
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let seed: u64 = args.get(1).map_or(Ok(1), |s| s.parse())?;
@@ -951,6 +1045,11 @@ fn main() -> anyhow::Result<()> {
         first.task_version = 2;
         first.data_hash = Some([0x42; 32]);
     }
+    // An eighth argument `training-only` registers SPA-10 at base weight 0 with a model of its own (ADR 0172): every block of the corpus then
+    // trains it as well as the drawn table's model.
+    if args.get(7).is_some_and(|s| s == "training-only") {
+        add_training_only(&mut config, &mut models)?;
+    }
     config.training = swanomaly_state::genesis::TrainingGenesis { start_height: 5, models };
     // A seventh argument `mainnet-rules` runs the corpus under the mainnet's rules: stall relief from height 1 with a scale of 4 and the half-life of
     // 1,200 s (ADR 0151, 0153, 0165), with late blocks in the run.
@@ -962,6 +1061,15 @@ fn main() -> anyhow::Result<()> {
     // A sixth argument `payout` gives the genesis a founder payout address (ADR 0164): the corpus then covers the credits that go to it.
     if args.get(5).is_some_and(|s| s == "payout") {
         config.founder_payout = Some(KeyPair::from_secret(&[0x77; 32]).address());
+    }
+    // A seventh argument `council` keeps three tables of the registry, so that the Council's deprecations reach the last one (ADR 0174).
+    let council = args
+        .get(6)
+        .is_some_and(|s| s == "council")
+        .then(|| [config.tables[0].table_id, config.tables[1].table_id, config.tables[2].table_id]);
+    if let Some(kept) = council {
+        config.tables.retain(|t| kept.contains(&t.table_id));
+        config.training.models.retain(|m| kept.contains(&m.table_id));
     }
     let g = genesis::build(&config)?;
     let users: Vec<KeyPair> = (0..5u8).map(|i| KeyPair::from_secret(&[0x60 + i; 32])).collect();
@@ -982,6 +1090,7 @@ fn main() -> anyhow::Result<()> {
         stall_relief_from: if mainnet_rules { 1 } else { u64::MAX },
         stall_relief_scale: if mainnet_rules { 4 } else { 1 },
         asert_half_life: if mainnet_rules { 1_200 } else { swanomaly_primitives::params::ASERT_HALF_LIFE },
+        council,
     };
     while sim.headers.len() <= blocks {
         sim.step();
@@ -1001,6 +1110,11 @@ fn main() -> anyhow::Result<()> {
         "steps": sim.steps,
     });
     std::fs::write(&out, serde_json::to_string(&doc)?)?;
-    println!("{out}: {} steps, verdicts {:?}", doc["steps"].as_array().map_or(0, Vec::len), sim.stats);
+    let drawable = Overlay::new(&sim.store).draw_candidates()?.len();
+    println!(
+        "{out}: {} steps, verdicts {:?}, {drawable} drawable tables at the end",
+        doc["steps"].as_array().map_or(0, Vec::len),
+        sim.stats
+    );
     Ok(())
 }

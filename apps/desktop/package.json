@@ -15,7 +15,7 @@
     "@swanomaly/design-tokens": "workspace:*",
     "@swanomaly/i18n": "workspace:*",
     "@swanomaly/ui": "workspace:*",
-    "@tauri-apps/api": "2.12.4",
+    "@tauri-apps/api": "2.13.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "uqr": "0.1.3"

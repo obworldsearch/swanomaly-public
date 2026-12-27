@@ -20,6 +20,7 @@ swanomaly-primitives.workspace = true
 swanomaly-crypto = { path = "../swanomaly-crypto" }
 swanomaly-consensus.workspace = true
 swanomaly-miner = { path = "../swanomaly-miner" }
+swanomaly-science = { path = "../swanomaly-science" }
 swanomaly-rpc = { path = "../swanomaly-rpc" }
 tonic = { workspace = true, features = ["transport", "channel", "codegen"] }
 miner-core = { path = "../miner-core" }
@@ -42,6 +43,10 @@ zeroize = "1.9.2"
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# The user's own `Run` key (start with Windows).
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56.0"
 
 [lints]
 workspace = true

@@ -33,7 +33,8 @@ def test_asert_and_split() -> None:
     b, alert = c.split(786_432, 49_152, 0, 8 * 65_536, 40 * 65_536)
     assert (b, alert) == (9 * 65_536, False)
     assert c.correct_c_t(0, 1_120, 1_000) == 0
-    assert c.correct_c_t(0, 1_720, 1_000) > 0, "slow blocks raise c_t"
+    assert c.correct_c_t(0, 1_720, 1_000) == 0, "the per-table correction is held at 0 (DRAFT-0175)"
+    assert c.correct_c_t(-4 * 65_536, 1_001, 1_000) == 0
 
 
 def test_emission_and_allocation() -> None:
@@ -62,13 +63,14 @@ def test_emission_and_allocation() -> None:
     assert c.scheduled_subsidy(21_600, main) == 10 * SWNM
     assert c.scheduled_subsidy(1_000_000, main) == 5 * SWNM
     # ADR 0140 amended: the unpaid part of a round pool is carried, never sent to the Development Fund.
-    assert c.round_payout(651_000_000, 512) == (1_271_484, 651_000_000 - 1_271_484 * 512)
+    d = p.SHARE_POOL_SLOTS
+    per = 651_000_000 // max(512, d)
+    assert c.round_payout(651_000_000, 512) == (per, 651_000_000 - per * 512)
     assert c.round_payout(651_000_000, None) == (0, 651_000_000)
     assert c.round_payout(651_000_000, 0) == (0, 651_000_000)
-    # ADR 0168: a share is paid at most pool / 64, whatever the block lists; the unfilled slots are carried.
-    assert c.round_payout(651_000_000, 1) == (651_000_000 // 64, 651_000_000 - 651_000_000 // 64)
-    assert c.round_payout(651_000_000, 64) == (651_000_000 // 64, 651_000_000 % 64)
-    assert c.round_payout(651_000_000, 100) == (651_000_000 // 100, 651_000_000 % 100)
+    # ADR 0168, 0177: a share is paid at most pool / SHARE_POOL_SLOTS, whatever the block lists; the unfilled slots are carried.
+    for n in (1, 64, 100):
+        assert c.round_payout(651_000_000, n) == (651_000_000 // d, 651_000_000 - 651_000_000 // d * n)
     v = {"allocation": 1_000 * SWNM, "start_height": 0, "locked_bps_at_start": 9_000, "duration_blocks": 131_400}
     assert c.locked(v, 0) == 900 * SWNM
     assert c.locked(v, 65_700) == 450 * SWNM

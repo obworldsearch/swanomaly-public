@@ -2,6 +2,7 @@
 // nonce, nothing loads from a third party, and the page cannot be framed.
 import { type NextRequest, NextResponse } from "next/server";
 
+import { missingRewriteTarget } from "./lib/missing-rewrite";
 import { isSciencePath, loadScience } from "./lib/science";
 import { isMissingPage } from "./lib/site";
 
@@ -31,7 +32,7 @@ export function proxy(request: NextRequest): NextResponse {
   const path = request.nextUrl.pathname;
   const hidden = (isSciencePath(path) && !loadScience()) || isMissingPage(path);
   const response = hidden
-    ? NextResponse.rewrite(new URL("/_missing", request.url), { request: { headers } })
+    ? NextResponse.rewrite(missingRewriteTarget(request.url), { request: { headers } })
     : NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", csp);
   return response;

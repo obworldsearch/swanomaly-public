@@ -8,6 +8,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { THEME_SCRIPT } from "@swanomaly/ui";
+import { MainnetBanner } from "@swanomaly/ui/mainnet-banner";
 import { EmbossDefs, Logo } from "@swanomaly/ui/react";
 
 import interLatin from "../../../packages/ui/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2";
@@ -16,6 +17,7 @@ import { MainShell } from "@/components/MainShell";
 import { SiteNav, type Item } from "@/components/SiteNav";
 import { ThemeSwitch } from "@/components/ThemeSwitch";
 import { contact } from "@/lib/contact";
+import { mainnetState } from "@/lib/mainnet";
 import { FOOTER, MAINNET_LIVE, NAV_MAIN, NAV_MORE, indexingAllowed, linkTarget, siteOrigin, type NavLink } from "@/lib/site";
 
 import "./globals.css";
@@ -33,8 +35,9 @@ export function generateMetadata(): Metadata {
     description: DESCRIPTION,
     applicationName: "Swanomaly",
     robots: allow ? { index: true, follow: true } : { index: false, follow: false },
-    openGraph: { type: "website", siteName: "Swanomaly", title: "Swanomaly · Find the anomaly", description: DESCRIPTION },
-    twitter: { card: "summary_large_image", title: "Swanomaly · Find the anomaly", description: DESCRIPTION },
+    // No title or description here: each page then gives its own to social previews.
+    openGraph: { type: "website", siteName: "Swanomaly" },
+    twitter: { card: "summary_large_image" },
     alternates: { canonical: "./" },
   };
 }
@@ -58,6 +61,7 @@ const fontUrl = (f: string | { src: string }) => (typeof f === "string" ? f : f.
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const social = contact();
+  const mainnet = await mainnetState();
   const main = NAV_MAIN.map(toItem);
   const more = NAV_MORE.map(toItem);
   return (
@@ -73,21 +77,16 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <a href="#main" className="skip-link">
           Skip to content
         </a>
-        <div className="announce" role="region" aria-label="Network notice">
-          <p className="announce-inner">
-            <span className="live-dot" aria-hidden="true" />
-            <span>
-              {MAINNET_LIVE ? (
-                <strong>Mainnet.</strong>
-              ) : (
-                <>
-                  <strong>Public testnet.</strong> tSWNM has no value. The mainnet has not started.
-                </>
-              )}
-            </span>
-            <Link href={MAINNET_LIVE ? "/status" : "/testnet"}>{MAINNET_LIVE ? "Network status" : "Testnet details"}</Link>
-          </p>
-        </div>
+        <MainnetBanner initial={mainnet} action={<Link href="/testnet#link">How to link</Link>} />
+        {MAINNET_LIVE && mainnet.live ? (
+          <div className="announce" role="region" aria-label="Network notice">
+            <p className="announce-inner">
+              <span className="live-dot" aria-hidden="true" />
+              <strong>Mainnet.</strong>
+              <Link href="/status">Network status</Link>
+            </p>
+          </div>
+        ) : null}
         <header className="site-header">
           <div className="hdr">
             <Link href="/" className="brand" aria-label="Swanomaly, home">

@@ -42,7 +42,9 @@ fn parse(text: &str) -> Result<Version, Refused> {
         None => (text, None),
     };
     let mut parts = core.split('.').map(|p| p.parse::<u64>().map_err(|_| bad()));
-    let (Some(a), Some(b), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return Err(bad()) };
+    let (Some(a), Some(b), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err(bad());
+    };
     Ok((a?, b?, c?, pre))
 }
 
@@ -107,7 +109,8 @@ mod tests {
         // The installer is the genuine 1.0.0, the list says 1.4.0.
         assert_eq!(accept_update("1.2.0", "1.4.0", &signature("1.0.0")), Err(Refused::SignedVersionMismatch));
         // A signature with no version at all.
-        let plain = base64::engine::general_purpose::STANDARD.encode("untrusted comment: x\nAAAA\ntrusted comment: timestamp:1\nBBBB\n");
+        let plain = base64::engine::general_purpose::STANDARD
+            .encode("untrusted comment: x\nAAAA\ntrusted comment: timestamp:1\nBBBB\n");
         assert_eq!(accept_update("1.2.0", "1.4.0", &plain), Err(Refused::SignedVersionMismatch));
     }
 

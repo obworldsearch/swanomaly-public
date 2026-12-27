@@ -58,12 +58,13 @@ pub fn entry_problem(table_id: u32, version: u32, code: &str, committed: &Hash) 
     }
 }
 
-/// The problems of every Active table of a registry against this build.
+/// The problems of every Active table of a registry against this build. A table with a base weight of 0 is left out (ADR 0127, ADR
+/// 0172): it is never drawn, so nothing is ever replayed for it.
 #[must_use]
 pub fn registry_problems(tables: &[swanomaly_primitives::state::TableState]) -> Vec<String> {
     tables
         .iter()
-        .filter(|t| t.status == swanomaly_primitives::state::TABLE_ACTIVE)
+        .filter(|t| t.status == swanomaly_primitives::state::TABLE_ACTIVE && t.entry.base_weight > 0)
         .filter_map(|t| {
             let code = String::from_utf8_lossy(&t.entry.code).trim_end_matches('\0').to_string();
             entry_problem(t.entry.table_id, t.entry.version, &code, &t.entry.calibration_commitment)

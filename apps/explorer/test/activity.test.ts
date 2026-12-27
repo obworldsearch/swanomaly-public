@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { activeTables, famClass, tableActivity } from "../lib/activity.ts";
+import { activeTables, equalWeights, famClass, tableActivity } from "../lib/activity.ts";
 import { assemblySchedule, overall, proofSteps } from "../lib/proof.ts";
 import { type ProofInput, verifyBlock } from "../lib/verify.ts";
 
@@ -95,4 +95,12 @@ test("the still constellation puts every block inside the box, brighter when rar
   assert.ok(s[1]!.o > s[0]!.o, "the rarer block is brighter");
   assert.deepEqual(stillStars([]), []);
   assert.deepEqual(stillStars(blocks), s, "the same blocks give the same picture");
+});
+
+test("a table of draw weight 0 has no activity row and does not break the equal shares", () => {
+  const t = (table_id: number, weight: number) => ({ table_id, code: String(table_id), name: "t", family: "f", status: "active", weight });
+  const tables = [t(1003, 100), t(1004, 100), t(8010, 0)];
+  assert.equal(equalWeights(tables), true);
+  assert.deepEqual(tableActivity(tables, [{ height: 1, table_id: 1003 }]).rows.map((r) => r.tableId), [1003, 1004]);
+  assert.equal(activeTables(tables), 3, "the registry still lists it");
 });

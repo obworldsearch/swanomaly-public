@@ -171,12 +171,23 @@ fn a_failed_switch_restores_the_old_chain_without_validating_it_again() {
     }
     let calls = counted(&mut a);
     let (tip, root) = (a.tip_hash(), a.store().root());
+    // Since the scratch check of side blocks (an internal working paper) this block, whose parent is a side block, is refused
+    // before it is stored, with one replay to admit it and one in the scratch execution, and the old chain is never disconnected.
+    let early = a.submit(bad.clone(), CLOCK);
+    assert!(matches!(early, Err(ChainError::Invalid(BlockError::StateRoot))), "{early:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(a.header(&bad.header.hash().unwrap()).is_none(), "not stored");
+    assert_eq!((a.tip_hash(), a.store().root()), (tip, root));
+    // The failed switch itself is still reachable when the scratch check skips a block (a pruned node, a long branch): the original test, with the
+    // check switched off, expects exactly what it expected before the check existed.
+    a.set_scratch_check(false);
+    let before = calls.load(Ordering::SeqCst);
     let result = a.submit(bad, CLOCK);
     assert!(matches!(result, Err(ChainError::Invalid(BlockError::StateRoot))), "{result:?}");
     assert_eq!((a.tip_hash(), a.store().root()), (tip, root), "the old chain is back");
     // The winning attempt of the bad block (once to admit it, once when it is connected) and of the five branch blocks that connect
     // before it; the five blocks put back are not replayed.
-    assert_eq!(calls.load(Ordering::SeqCst), 7);
+    assert_eq!(calls.load(Ordering::SeqCst) - before, 7);
     // The restored chain is whole: it extends.
     let next = mine_on(&a, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120 * 11);
     assert!(matches!(a.submit(next, CLOCK).unwrap(), Accepted::Extended { height: 11, .. }));
@@ -260,7 +271,12 @@ fn the_size_of_the_side_blocks_survives_a_restart() {
     }
     let tip = mine_on(&a, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 360);
     a.submit(tip, CLOCK).unwrap();
-    let sibling = mine_on(&other, &keys, Address::from_ed25519_public_key(&keys.founders[1].public_key()), DEVNET_GENESIS_TIME + 361);
+    let sibling = mine_on(
+        &other,
+        &keys,
+        Address::from_ed25519_public_key(&keys.founders[1].public_key()),
+        DEVNET_GENESIS_TIME + 361,
+    );
     assert!(matches!(a.submit(sibling, CLOCK).unwrap(), Accepted::SideChain { .. }));
     let (count, bytes) = (a.side_count(), a.side_bytes());
     assert!(count == 1 && bytes > 0);

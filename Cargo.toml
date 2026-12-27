@@ -52,6 +52,7 @@ members = [
     "crates/indexer",
     "crates/public-api",
     "crates/device-relay",
+    "crates/swanomaly-science",
     "crates/desktop-core",
     "apps/desktop/src-tauri",
 ]

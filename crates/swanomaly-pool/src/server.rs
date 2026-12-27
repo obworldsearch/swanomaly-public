@@ -6,10 +6,13 @@
 //!
 //! Work: the pool calls the node's `SubscribeWork` once, for the pool address, and fans the templates out to every worker. A worker is
 //! identified by its payout address, which it sends as the metadata `x-swanomaly-worker` on every call; the identity is a claim, not a
-//! login (see an internal working paper for what that means).
+//! login (see `docs/POOL-OPERATORS.md` for what that means).
 //!
 //! Shares: a pool share is verified by the pool itself (replay, see [`crate::rule`]) and counted once per attempt. A pool share that is also
 //! a network share is forwarded to the node. A block is forwarded at once; when the node takes it, the finder gets a pool share for it.
+//!
+//! Stale work: the node sends a template at least every 30 seconds. When none has come for `stale_after`, the pool stops handing out the
+//! last one and ends the workers' streams with `UNAVAILABLE`, so that they reconnect instead of mining a round that is over.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -17,14 +20,17 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use swanomaly_consensus::lottery::attempt_seed;
 use swanomaly_primitives::block::{Block, ShareLeaf, Template};
 use swanomaly_primitives::{Address, Network};
+use swanomaly_rpc::TemplateInfo;
+use swanomaly_rpc::delta::{IdCache, Sent};
 use swanomaly_rpc::grpc::pb;
 use swanomaly_rpc::grpc::pb::node_server::{Node, NodeServer};
 use swanomaly_rpc::grpc::pb::pool_server::{Pool, PoolServer};
 use swanomaly_rpc::server::RateLimiter;
+use swanomaly_rpc::silent::Guard;
 use swanomaly_state::replay::AttemptReplay;
 use swanomaly_state::transition::RoundParams;
 use tokio::sync::{Semaphore, watch};
@@ -35,7 +41,7 @@ use crate::gate::{Gate, Turned};
 use crate::ledger::{Journal, RoundKey, ShareBook, ShareEntry};
 use crate::rule::{self, PoolRound, ShareClass, ShareError};
 use crate::settle::{Upstream, retry};
-use crate::split::{Fee, SCHEME};
+use crate::split::{Fee, Scheme};
 
 /// What the operator sets.
 #[derive(Debug, Clone)]
@@ -50,6 +56,10 @@ pub struct ServerConfig {
     pub bits: u32,
     /// The fee.
     pub fee: Fee,
+    /// The accounting scheme, stated to the workers.
+    pub scheme: Scheme,
+    /// How long the pool keeps handing out a template when the node sends no new one.
+    pub stale_after: Duration,
     /// The smallest payout, cygnets (stated to the workers).
     pub min_payout: u64,
     /// Calls a client IP may make per second (burst: twice that); a share that costs a replay counts four.
@@ -77,13 +87,56 @@ pub struct Counters {
     pub refused: AtomicU64,
 }
 
+/// The template being handed out: as the node sent it, and decoded for the streams that send only what changed.
+struct Current {
+    reply: pb::TemplateReply,
+    info: TemplateInfo,
+}
+
+/// How long the node's answer to `GetNetworkInfo` is handed to the workers before it is asked again.
+const INFO_KEPT: Duration = Duration::from_secs(2);
+/// The same for `GetTableRegistry`: tables change with a release or a sponsorship, not from one block to the next.
+const REGISTRY_KEPT: Duration = Duration::from_secs(10);
+
+/// An answer of the node kept for a short time. The node allows one address a limited number of calls a second, and the pool is one
+/// address: its blocks, its shares and its booking come out of the same budget as anything it passes on for a worker.
+struct Kept<T>(tokio::sync::Mutex<Option<(Instant, T)>>);
+
+impl<T: Clone> Kept<T> {
+    fn new() -> Kept<T> {
+        Kept(tokio::sync::Mutex::new(None))
+    }
+
+    /// The kept answer while it is younger than `ttl`, else a new one. Callers that arrive while it is fetched wait for it.
+    async fn get<Fut>(&self, ttl: Duration, fetch: impl FnOnce() -> Fut) -> Result<T, Status>
+    where
+        Fut: Future<Output = Result<T, Status>>,
+    {
+        let mut kept = self.0.lock().await;
+        if let Some((at, value)) = kept.as_ref()
+            && at.elapsed() < ttl
+        {
+            return Ok(value.clone());
+        }
+        let value = fetch().await?;
+        *kept = Some((Instant::now(), value.clone()));
+        Ok(value)
+    }
+}
+
 /// The state shared by every call.
 pub struct PoolState {
     cfg: ServerConfig,
     upstream: Upstream,
     replay: Arc<dyn AttemptReplay>,
-    work: watch::Sender<Option<Arc<pb::TemplateReply>>>,
+    work: watch::Sender<Option<Arc<Current>>>,
+    /// Short ids of the current transaction list, shared by the workers' streams.
+    ids: IdCache,
     round: RwLock<Option<PoolRound>>,
+    info: Kept<pb::NetworkInfoReply>,
+    registry: Kept<pb::RegistryReply>,
+    /// When the node last sent a template.
+    last_template: Mutex<Instant>,
     shares: Arc<Mutex<ShareBook>>,
     journal: Journal,
     limiter: RateLimiter,
@@ -134,7 +187,11 @@ impl PoolState {
             upstream,
             replay,
             work: watch::channel(None).0,
+            ids: IdCache::default(),
             round: RwLock::new(None),
+            info: Kept::new(),
+            registry: Kept::new(),
+            last_template: Mutex::new(Instant::now()),
             shares,
             journal,
             limiter,
@@ -165,6 +222,8 @@ impl PoolState {
         );
         let round = PoolRound {
             chain_id: t.chain_id,
+            version: t.version,
+            flags: t.flags,
             round: RoundParams {
                 height: t.height,
                 prev_hash: t.prev_hash,
@@ -179,8 +238,33 @@ impl PoolState {
         if let Ok(mut r) = self.round.write() {
             *r = Some(round);
         }
-        self.work.send_replace(Some(Arc::new(template.clone())));
+        if let Ok(mut at) = self.last_template.lock() {
+            *at = Instant::now();
+        }
+        let info = TemplateInfo {
+            transactions: borsh::from_slice(&template.transactions)?,
+            share_payouts: borsh::from_slice(&template.share_payouts)?,
+            hash_bits: template.hash_bits,
+            template: t,
+        };
+        self.work.send_replace(Some(Arc::new(Current { reply: template.clone(), info })));
         Ok(())
+    }
+
+    /// Drops the work when the node has sent no template for `stale_after`: the round it is of is most likely over.
+    fn drop_stale_work(&self) {
+        let silent = self.last_template.lock().map_or(Duration::ZERO, |at| at.elapsed());
+        if silent < self.cfg.stale_after || self.current_round().is_none() {
+            return;
+        }
+        tracing::error!(
+            seconds = silent.as_secs(),
+            "no template from the node: the workers get no work until it sends one"
+        );
+        if let Ok(mut r) = self.round.write() {
+            *r = None;
+        }
+        self.work.send_replace(None);
     }
 
     /// Follows the node's work stream for the pool address for ever, reconnecting with a growing pause.
@@ -188,13 +272,20 @@ impl PoolState {
         let mut pause = 1u64;
         loop {
             let mut node = self.upstream.clone();
-            match node.subscribe_work(pb::TemplateRequest { miner: self.cfg.pool_text.clone() }).await {
+            match node
+                .subscribe_work(pb::TemplateRequest { miner: self.cfg.pool_text.clone(), ..Default::default() })
+                .await
+            {
                 Ok(stream) => {
                     let mut stream = stream.into_inner();
                     tracing::info!("work stream from the node open");
                     pause = 1;
                     loop {
-                        match stream.message().await {
+                        let Ok(message) = tokio::time::timeout(self.cfg.stale_after, stream.message()).await else {
+                            tracing::warn!("the work stream from the node is silent; opening it again");
+                            break;
+                        };
+                        match message {
                             Ok(Some(template)) => {
                                 if let Err(e) = self.adopt(&template) {
                                     tracing::error!(error = %e, "template refused");
@@ -220,6 +311,7 @@ impl PoolState {
         let mut ticks = 0u64;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
+            self.drop_stale_work();
             if let Err(e) = self.journal.sync() {
                 tracing::error!(error = %e, "cannot sync the shares file");
             }
@@ -266,13 +358,33 @@ impl PoolState {
 
     /// Counts a verified share for the worker, on disk first.
     fn credit(&self, round: &RoundKey, worker: &str, key: &[u8; 32]) -> Result<(), Status> {
-        let entry = ShareEntry { h: round.0, prev: round.1.clone(), worker: worker.to_string(), key: hex::encode(key) };
-        self.journal.append(&[entry], false).map_err(|e| {
+        self.write_share(round, worker, key, false).map_err(|e| {
             tracing::error!(error = %e, "cannot write the shares file");
             Status::internal("the pool cannot record the share")
         })?;
-        self.shares.lock().map_err(|_| Status::internal("share book"))?.credit(round, worker);
+        let mut book = self.shares.lock().map_err(|_| Status::internal("share book"))?;
+        book.assign(round, key, worker);
+        book.mark_counted(round, key);
+        book.credit(round, worker);
         Ok(())
+    }
+
+    /// Writes who sent an attempt that counts for nothing (see [`ShareEntry::uncounted`]).
+    fn record_sender(&self, round: &RoundKey, worker: &str, key: &[u8; 32]) {
+        if let Err(e) = self.write_share(round, worker, key, true) {
+            tracing::error!(error = %e, "cannot write the shares file");
+        }
+    }
+
+    fn write_share(&self, round: &RoundKey, worker: &str, key: &[u8; 32], uncounted: bool) -> std::io::Result<()> {
+        let entry = ShareEntry {
+            h: round.0,
+            prev: round.1.clone(),
+            worker: worker.to_string(),
+            key: hex::encode(key),
+            uncounted,
+        };
+        self.journal.append(&[entry], false)
     }
 
     fn forget(&self, round: &RoundKey, key: &[u8; 32]) {
@@ -309,7 +421,9 @@ impl PoolState {
             Err(why) => {
                 self.forget(&rkey, &key);
                 return Err(match why {
-                    Turned::Banned => Status::resource_exhausted("too many refused shares from this address: try again later"),
+                    Turned::Banned => {
+                        Status::resource_exhausted("too many refused shares from this address: try again later")
+                    }
                     Turned::TooMany => Status::resource_exhausted("this address already has shares being replayed"),
                 });
             }
@@ -376,25 +490,49 @@ impl PoolState {
         if block.header.miner != self.cfg.pool {
             return Err(Status::invalid_argument("the block does not pay the pool address"));
         }
+        let template_hash = block.header.template().hash().map_err(|_| Status::internal("encoding"))?;
+        let key = attempt_seed(&template_hash, &block.header.nonce);
+        let rkey: RoundKey = (block.header.height, hex::encode(block.header.prev_hash));
+        // Who sent the attempt is on record before the node sees it: a lost answer or a side chain must not lose the finder.
+        let claimed = {
+            let mut book = self.shares.lock().map_err(|_| Status::internal("share book"))?;
+            let new = book.reserve(&rkey, key);
+            if new {
+                book.assign(&rkey, &key, worker);
+            }
+            new
+        };
         let upstream = self.upstream.clone();
         let answer = retry(|| {
             let mut node = upstream.clone();
             let req = pb::RawRequest { raw: raw.to_vec() };
             async move { node.submit_block(req).await }
         })
-        .await?;
-        if matches!(answer.status.as_str(), "extended" | "reorganised") {
+        .await;
+        let taken = answer.as_ref().is_ok_and(|a| matches!(a.status.as_str(), "extended" | "reorganised"));
+        if taken {
             self.counters.blocks.fetch_add(1, Ordering::Relaxed);
-            let template_hash = block.header.template().hash().map_err(|_| Status::internal("encoding"))?;
-            let key = attempt_seed(&template_hash, &block.header.nonce);
-            let rkey: RoundKey = (block.header.height, hex::encode(block.header.prev_hash));
-            let new = self.shares.lock().map_err(|_| Status::internal("share book"))?.reserve(&rkey, key);
-            if new {
+            let awaits =
+                self.shares.lock().map_err(|_| Status::internal("share book"))?.awaits_count(&rkey, &key, worker);
+            if awaits {
                 self.credit(&rkey, worker, &key)?;
             }
-            tracing::info!(height = block.header.height, status = %answer.status, "a worker's block was taken by the node");
+            tracing::info!(height = block.header.height, %worker, "a worker's block was taken by the node");
+        } else if claimed {
+            let refused = answer.as_ref().is_err_and(|s| {
+                matches!(
+                    s.code(),
+                    tonic::Code::InvalidArgument | tonic::Code::FailedPrecondition | tonic::Code::NotFound
+                )
+            });
+            if refused {
+                self.forget(&rkey, &key);
+            } else {
+                // Not on the best chain now, or the answer was lost: the sender is kept, and no share is counted.
+                self.record_sender(&rkey, worker, &key);
+            }
         }
-        Ok(answer)
+        answer
     }
 }
 
@@ -438,7 +576,7 @@ impl Node for PoolNode {
             .work
             .borrow()
             .as_ref()
-            .map(|t| Response::new((**t).clone()))
+            .map(|t| Response::new(t.reply.clone()))
             .ok_or_else(|| Status::unavailable("the pool has no work yet"))
     }
 
@@ -458,25 +596,48 @@ impl Node for PoolNode {
         let permit = request
             .remote_addr()
             .map(|a| state.cfg.proxies.client_ip_grpc(a.ip(), request.metadata()))
-            .map(|ip| state.streams.try_open(ip).ok_or_else(|| Status::resource_exhausted("too many work streams from this address")))
+            .map(|ip| {
+                state
+                    .streams
+                    .try_open(ip)
+                    .ok_or_else(|| Status::resource_exhausted("too many work streams from this address"))
+            })
             .transpose()?;
         if state.workers.fetch_add(1, Ordering::Relaxed) >= state.cfg.max_workers {
             state.workers.fetch_sub(1, Ordering::Relaxed);
             return Err(Status::resource_exhausted("the pool has all the workers it takes"));
         }
         let slot = WorkerSlot(Arc::clone(&state));
+        let (short_body, ids) = (request.get_ref().short_body, state.ids.clone());
         let mut rx = state.work.subscribe();
         let (tx, out) = tokio::sync::mpsc::channel(4);
         tracing::info!(%worker, "worker subscribed");
         tokio::spawn(async move {
             let _slot = slot;
             let _permit = permit;
+            let mut sent = Sent::default();
+            let mut had_work = false;
             loop {
                 let current = rx.borrow_and_update().clone();
-                if let Some(t) = current
-                    && tx.send(Ok((*t).clone())).await.is_err()
-                {
-                    break;
+                match current {
+                    Some(t) => {
+                        let full = t.reply.clone();
+                        let reply = if short_body {
+                            sent.shorten(full, &t.info, &ids).map_err(|_| Status::internal("encoding"))
+                        } else {
+                            Ok(full)
+                        };
+                        let failed = reply.is_err();
+                        if tx.send(reply).await.is_err() || failed {
+                            break;
+                        }
+                        had_work = true;
+                    }
+                    None if had_work => {
+                        let _ = tx.send(Err(Status::unavailable("the pool has no fresh work from its node"))).await;
+                        break;
+                    }
+                    None => {}
                 }
                 tokio::select! {
                     changed = rx.changed() => if changed.is_err() { break },
@@ -501,11 +662,13 @@ impl Node for PoolNode {
     async fn get_table_registry(&self, request: Request<pb::Empty>) -> Result<Response<pb::RegistryReply>, Status> {
         self.0.limit(&request, 1)?;
         let upstream = self.0.upstream.clone();
-        let r = retry(|| {
-            let mut node = upstream.clone();
-            async move { node.get_table_registry(pb::Empty {}).await }
-        })
-        .await?;
+        let fetch = || {
+            retry(move || {
+                let mut node = upstream.clone();
+                async move { node.get_table_registry(pb::Empty {}).await }
+            })
+        };
+        let r = self.0.registry.get(REGISTRY_KEPT, fetch).await?;
         Ok(Response::new(r))
     }
 
@@ -519,11 +682,13 @@ impl Node for PoolNode {
     async fn get_network_info(&self, request: Request<pb::Empty>) -> Result<Response<pb::NetworkInfoReply>, Status> {
         self.0.limit(&request, 1)?;
         let upstream = self.0.upstream.clone();
-        let r = retry(|| {
-            let mut node = upstream.clone();
-            async move { node.get_network_info(pb::Empty {}).await }
-        })
-        .await?;
+        let fetch = || {
+            retry(move || {
+                let mut node = upstream.clone();
+                async move { node.get_network_info(pb::Empty {}).await }
+            })
+        };
+        let r = self.0.info.get(INFO_KEPT, fetch).await?;
         Ok(Response::new(r))
     }
 
@@ -537,6 +702,13 @@ impl Node for PoolNode {
     }
     async fn get_models(&self, _: Request<pb::Empty>) -> Result<Response<pb::ModelsReply>, Status> {
         not_served("get_models")
+    }
+
+    async fn get_model_weights(
+        &self,
+        _: Request<pb::ModelWeightsRequest>,
+    ) -> Result<Response<pb::ModelWeightsReply>, Status> {
+        not_served("get_model_weights")
     }
 }
 
@@ -558,7 +730,7 @@ impl Pool for PoolNode {
             pool_share_bits: c.bits,
             fee_bps: c.fee.bps(),
             min_payout: c.min_payout,
-            scheme: SCHEME.to_string(),
+            scheme: c.scheme.name(),
         }))
     }
 }
@@ -570,13 +742,18 @@ pub async fn serve(
     shutdown: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
     let node = PoolNode(state);
+    let guard = Guard::default();
+    let pings = guard.deadlines();
+    let routes = tonic::service::Routes::new(NodeServer::new(node.clone())).add_service(PoolServer::new(node));
+    let routes = tonic::service::Routes::from(guard.track(routes.into_axum_router()));
+    let incoming = tonic::transport::server::TcpIncoming::from(listener)
+        .with_nodelay(Some(true))
+        .map(move |io| io.map(|io| guard.wrap(io)));
     tonic::transport::Server::builder()
-        .add_service(NodeServer::new(node.clone()))
-        .add_service(PoolServer::new(node))
-        .serve_with_incoming_shutdown(
-            tonic::transport::server::TcpIncoming::from(listener).with_nodelay(Some(true)),
-            shutdown,
-        )
+        .http2_keepalive_interval(Some(pings.ping_every))
+        .http2_keepalive_timeout(Some(pings.ping_timeout))
+        .add_routes(routes)
+        .serve_with_incoming_shutdown(incoming, shutdown)
         .await?;
     Ok(())
 }

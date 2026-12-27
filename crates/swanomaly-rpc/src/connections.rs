@@ -133,10 +133,16 @@ mod ipv6_tests {
         let cap = ConnectionCap::new(100, 2);
         let a = cap.try_open("2001:db8:1:2::1".parse().unwrap()).unwrap();
         let _b = cap.try_open("2001:db8:1:2:ffff::7".parse().unwrap()).unwrap();
-        assert!(cap.try_open("2001:db8:1:2:abcd::9".parse().unwrap()).is_none(), "same /64: the per-client cap applies");
+        assert!(
+            cap.try_open("2001:db8:1:2:abcd::9".parse().unwrap()).is_none(),
+            "same /64: the per-client cap applies"
+        );
         assert!(cap.try_open("2001:db8:1:3::1".parse().unwrap()).is_some(), "another /64 is another client");
         drop(a);
-        assert!(cap.try_open("2001:db8:1:2::5".parse().unwrap()).is_some(), "a closed connection frees the slot of the /64");
+        assert!(
+            cap.try_open("2001:db8:1:2::5".parse().unwrap()).is_some(),
+            "a closed connection frees the slot of the /64"
+        );
     }
 
     #[test]

@@ -276,6 +276,146 @@ fn faucet_transfer(keys: &DevnetKeys, to: Address, amount: u64) -> SignedTransac
     make(minimum_fee(encode(&make(0)).unwrap().len()))
 }
 
+/// Nobody but the sender can take the sender's next nonce, through gossip or through the RPC. Before the pool checked this, a stranger's
+/// transaction with a fee close to the balance stayed there for ever (never included, so never paid for) and the owner was answered
+/// "replacement fee too low", or "insufficient funds" when outbidding it.
+#[tokio::test]
+async fn a_stranger_cannot_freeze_an_account_by_gossip_or_rpc() {
+    use crate::service::{NetState, on_p2p};
+    use swanomaly_mempool::{AccountView, StoreView};
+    use swanomaly_p2p::{Command, Event, MessageId, PeerId};
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), None);
+    let faucet = keys.faucet.address();
+    let balance = {
+        let node = shared.lock().unwrap();
+        StoreView { store: node.chain.store(), next_height: 1 }.account(&faucet).balance
+    };
+    // The faucet's address and nonce, a fee as large as its balance, somebody else's signature.
+    let stranger = {
+        let k = swanomaly_crypto::ed25519::KeyPair::from_secret(&[9; 32]);
+        let tx = Transaction {
+            chain_id: Network::Devnet.chain_id(),
+            sender: faucet,
+            nonce: 0,
+            fee: balance - 1,
+            kind: TxKind::Transfer { to: k.address(), amount: 1, memo: vec![] },
+        };
+        let id = tx.id().unwrap();
+        SignedTransaction { tx, signatures: vec![KeySignature::ed25519(0, k.public_key(), k.sign(&id))] }
+    };
+    let (commands, mut sent) = tokio::sync::mpsc::channel(16);
+    let event =
+        Event::Transaction { id: MessageId::from(vec![1]), from: PeerId::random(), data: encode(&stranger).unwrap() };
+    on_p2p(&shared, &commands, &mut NetState::default(), event).await;
+    let relayed = matches!(sent.try_recv(), Ok(Command::Validate { accept: true, .. }));
+
+    let backend: &dyn Backend = &shared;
+    let to = Address::from_ed25519_public_key(&[77; 32]);
+    let own = faucet_transfer(&keys, to, 100_000_000);
+    backend.send_transaction(own).expect("the owner still sends at the ordinary fee");
+    assert!(!relayed, "a stranger's transaction is not relayed");
+    assert!(backend.send_transaction(stranger).is_err(), "nor taken through the RPC");
+    let assembled = shared.lock().unwrap().template(keys.miner_address(), DEVNET_GENESIS_TIME + 120).unwrap();
+    assert_eq!(assembled.executed.transactions.len(), 1, "the owner's transaction is in the next block");
+    assert!(assembled.executed.rejected.is_empty(), "nothing is left out of the block");
+}
+
+/// A reorganisation that undoes a change of policy: the change goes back to the pool before what the new keys signed; once the other
+/// branch has used its nonce, what the new keys signed is refused and keeps nobody out. A restart changes no balance and no nonce.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one scenario, run twice")]
+fn a_policy_change_undone_by_a_reorganisation_leaves_a_consistent_pool() {
+    use swanomaly_mempool::{AccountView, StoreView};
+    use swanomaly_primitives::transaction::{AuthKey, MultisigPolicy};
+    let (keys, g) = devnet();
+    let mut rng = StdRng::seed_from_u64(23);
+    let second = swanomaly_crypto::ed25519::KeyPair::from_secret(&[41; 32]);
+    let third = swanomaly_crypto::ed25519::KeyPair::from_secret(&[42; 32]);
+    let faucet = keys.faucet.address();
+    let policy = MultisigPolicy {
+        threshold: 2,
+        keys: [&keys.faucet, &second, &third].iter().map(|k| AuthKey::Ed25519(k.public_key())).collect(),
+        required: vec![],
+    };
+    let sign = |nonce: u64, kind: TxKind, times: u64, signers: &[(u8, &swanomaly_crypto::ed25519::KeyPair)]| {
+        let make = |fee: u64| {
+            let tx =
+                Transaction { chain_id: Network::Devnet.chain_id(), sender: faucet, nonce, fee, kind: kind.clone() };
+            let id = tx.id().unwrap();
+            let signatures =
+                signers.iter().map(|(i, k)| KeySignature::ed25519(*i, k.public_key(), k.sign(&id))).collect();
+            SignedTransaction { tx, signatures }
+        };
+        make(minimum_fee(encode(&make(0)).unwrap().len()) * times)
+    };
+    let pay = |amount| TxKind::Transfer { to: Address::from_ed25519_public_key(&[43; 32]), amount, memo: vec![] };
+    let create = sign(0, TxKind::MultisigCreate { policy }, 1, &[(0, &keys.faucet), (1, &second)]);
+    let follow = sign(1, pay(7_000), 10, &[(1, &second), (2, &third)]);
+    let id = |t: &SignedTransaction| t.tx.id().unwrap();
+    let account = |node: &crate::service::Node| {
+        StoreView { store: node.chain.store(), next_height: node.chain.height() + 1 }.account(&faucet)
+    };
+    let submit = |node: &mut crate::service::Node, tx: SignedTransaction| {
+        let crate::service::Node { chain, mempool, .. } = node;
+        let view = StoreView { store: chain.store(), next_height: chain.height() + 1 };
+        mempool.insert(tx, &view).map(|_| ())
+    };
+    let other = Address::from_ed25519_public_key(&keys.founders[1].public_key());
+
+    // Once with a heavier branch that says nothing of the account, once with one that spends the same nonce with the old key.
+    for conflicting in [false, true] {
+        let (d_main, d_node, d_side) =
+            (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let main = open(d_main.path(), Some(&g));
+        let m1 =
+            mine_with(&main, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120, vec![create.clone()], &mut rng);
+        let mut side = open(d_side.path(), Some(&g));
+        let first = if conflicting { vec![sign(0, pay(5_000), 1, &[(0, &keys.faucet)])] } else { vec![] };
+        let s1 = mine_with(&side, &keys, other, DEVNET_GENESIS_TIME + 125, first, &mut rng);
+        side.submit(s1.clone(), CLOCK).unwrap();
+        let s2 = mine_with(&side, &keys, other, DEVNET_GENESIS_TIME + 245, vec![], &mut rng);
+
+        let mut node = crate::service::Node::open(d_node.path(), Some(&g)).unwrap();
+        let genesis = account(&node);
+        node.accept_block(m1, CLOCK).unwrap();
+        assert!(account(&node).multisig.is_some(), "the change is confirmed on the first branch");
+        submit(&mut node, follow.clone()).expect("signed by the new keys");
+        node.accept_block(s1, CLOCK).unwrap();
+        node.accept_block(s2, CLOCK).unwrap();
+        assert_eq!(account(&node).multisig, None, "the change is no longer confirmed");
+
+        if conflicting {
+            assert!(!node.mempool.contains(&id(&create)), "its nonce is used by the other branch");
+            assert_eq!(account(&node).nonce, 1);
+            // The pooled transaction of the keys that do not hold the account any more sets no floor, though it paid ten times more.
+            submit(&mut node, sign(1, pay(1), 1, &[(0, &keys.faucet)])).expect("the owner at the ordinary fee");
+            assert!(!node.mempool.contains(&id(&follow)));
+        } else {
+            assert_eq!(account(&node), genesis, "balance and nonce are those of the other branch");
+            assert!(node.mempool.contains(&id(&create)) && node.mempool.contains(&id(&follow)), "both pending again");
+        }
+        let strangers = sign(account(&node).nonce, pay(2), 100, &[(0, &third)]);
+        assert!(submit(&mut node, strangers).is_err(), "a stranger");
+
+        let assembled = node.template(keys.miner_address(), DEVNET_GENESIS_TIME + 365).unwrap();
+        assert_eq!(assembled.executed.transactions.len(), if conflicting { 1 } else { 2 });
+        assert!(assembled.executed.rejected.is_empty(), "nothing is left out of the block");
+
+        // A restart: what is confirmed is unchanged, what was pending is gone from memory and can be sent again.
+        let before = (node.chain.height(), node.chain.tip_hash(), account(&node));
+        drop(node);
+        let mut node = crate::service::Node::open(d_node.path(), Some(&g)).unwrap();
+        assert_eq!((node.chain.height(), node.chain.tip_hash(), account(&node)), before);
+        assert!(node.mempool.is_empty());
+        if !conflicting {
+            submit(&mut node, create.clone()).unwrap();
+            submit(&mut node, follow.clone()).unwrap();
+        }
+    }
+}
+
 #[test]
 fn rpc_path_from_transaction_to_block() {
     let dir = tempfile::tempdir().unwrap();
@@ -416,7 +556,10 @@ fn a_pending_deep_reorganisation_cannot_be_confirmed_once_the_main_chain_is_heav
         a.submit(blk, CLOCK).unwrap();
     }
     let tip_a = a.tip_hash();
-    assert!(matches!(a.confirm_reorg(&tip_b, CLOCK), Err(ChainError::NoPendingReorg)), "a branch that is no longer heavier is not confirmed");
+    assert!(
+        matches!(a.confirm_reorg(&tip_b, CLOCK), Err(ChainError::NoPendingReorg)),
+        "a branch that is no longer heavier is not confirmed"
+    );
     assert_eq!(a.tip_hash(), tip_a, "the chain was not touched");
     assert_eq!(a.pending_reorg(), None, "and the stale entry is forgotten");
 }
@@ -553,7 +696,13 @@ fn a_compact_block_that_repeats_an_id_or_names_too_many_is_refused_before_any_lo
     assert!(calls.get() <= 1, "a repeated id must not be looked up {} times", calls.get());
 
     calls.set(0);
-    compact.short_ids = (0..270_000u32).map(|i| { let mut s = [0u8; 8]; s[..4].copy_from_slice(&i.to_be_bytes()); s }).collect();
+    compact.short_ids = (0..270_000u32)
+        .map(|i| {
+            let mut s = [0u8; 8];
+            s[..4].copy_from_slice(&i.to_be_bytes());
+            s
+        })
+        .collect();
     assert_eq!(compact.rebuild(pool), None);
     assert_eq!(calls.get(), 0, "a list longer than a block can hold is refused before any lookup");
 }
@@ -689,7 +838,7 @@ async fn a_peer_that_sends_a_body_that_does_not_match_its_header_is_banned() {
 
 /// Gate G2 end to end, public replay (ADR 0139): the devnet draws ATM-11, the miner runs real Lorenz-96 attempts with the reference
 /// engine, a share and a block go to the node in the clear, the node replays both with the same simulator and accepts them, and the
-/// next template pays the share. Refusals: a nonce that does not lead to the stated trace digest, and a non-winning ticket.
+/// next template of the same round pays the share (ADR 0177). Refusals: a nonce that does not lead to the stated trace digest, and a non-winning ticket.
 #[test]
 #[allow(clippy::too_many_lines, reason = "one end-to-end scenario, kept together")]
 fn a_real_atm11_block_and_share_are_replayed_and_accepted() {
@@ -805,6 +954,9 @@ fn a_real_atm11_block_and_share_are_replayed_and_accepted() {
             assert!(matches!(shared.take_share_with(leaf2, false), Ok(crate::service::ShareStatus::Kept { .. })));
             assert_eq!(published_shares(&mut gossip_rx), 0);
         }
+        // A share is paid by a block of its own round (ADR 0177): the next template lists the share(s) kept above (one by RPC, a second
+        // from the network when one was found).
+        assert_eq!(backend.template(miner).unwrap().share_payouts.len(), 1 + usize::from(second.is_some()));
     }
 
     let (hash, submitted) = backend.submit_block(block).unwrap();
@@ -813,10 +965,8 @@ fn a_real_atm11_block_and_share_are_replayed_and_accepted() {
     assert_eq!(tip["header"]["hash"], hex::encode(hash));
     assert_eq!(tip["header"]["table_id"], Atm11::TABLE_ID);
     assert_eq!(tip["header"]["nonce"], hex::encode(winning.nonce));
-    if found.is_some() {
-        // The round this block closed had the share(s) kept above (one by RPC, a second from the network when one was found): the next template pays them.
-        assert_eq!(backend.template(miner).unwrap().share_payouts.len(), 1 + usize::from(second.is_some()));
-    }
+    // The block closed the round without listing them: they are not paid later.
+    assert_eq!(backend.template(miner).unwrap().share_payouts.len(), 0);
     assert!(stats.attempts.load(Ordering::Relaxed) > 0);
     eprintln!(
         "ATM-11 drawn after {produced} blocks; {} real attempts on {threads} threads",
@@ -1007,6 +1157,129 @@ fn restart_cost_measurement() {
         assert_eq!(chain.height(), n);
         println!("RESTART n={n} build_s={:.1} reopen_ms={from_tree:?} rebuild_tree_ms={rebuilt}", build.as_secs_f64());
     }
+}
+
+/// ADR 0176 on two nodes: a founder key replacement is confirmed, kept across a restart, undone by a reorganisation, back in the pool
+/// with what the new key signed, confirmed again, and both a node that lived through it and one that replays the final chain from
+/// genesis hold the same state. The replaced key and a `MultisigUpdate` never get in.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one story from the replacement to the replay")]
+fn a_founder_key_replacement_survives_a_restart_a_reorganisation_and_a_replay() {
+    use swanomaly_mempool::{AccountView, StoreView};
+    use swanomaly_primitives::address::protocol_accounts::TABLE_COUNCIL;
+    use swanomaly_primitives::transaction::{AuthKey, AuthSig, MultisigPolicy, key_rotation_message};
+    let (keys, g) = devnet();
+    let mut rng = StdRng::seed_from_u64(31);
+    let council = Address::protocol_account(TABLE_COUNCIL);
+    let chain_id = Network::Devnet.chain_id();
+    let k4 = swanomaly_crypto::ed25519::KeyPair::from_secret(&[44; 32]);
+    let [f0, f1, f2] = [&keys.founders[0], &keys.founders[1], &keys.founders[2]];
+    let sign = |nonce: u64, kind: TxKind, signers: &[(u8, &swanomaly_crypto::ed25519::KeyPair)]| {
+        let make = |fee: u64| {
+            let tx = Transaction { chain_id, sender: council, nonce, fee, kind: kind.clone() };
+            let id = tx.id().unwrap();
+            let signatures =
+                signers.iter().map(|(i, k)| KeySignature::ed25519(*i, k.public_key(), k.sign(&id))).collect();
+            SignedTransaction { tx, signatures }
+        };
+        make(minimum_fee(encode(&make(0)).unwrap().len()) * 2)
+    };
+    // Key f2 is lost: k4 takes its place, and every key of the new policy proves that it signs.
+    let new = MultisigPolicy {
+        threshold: 2,
+        keys: [f0, f1, &k4].iter().map(|k| AuthKey::Ed25519(k.public_key())).collect(),
+        required: vec![],
+    };
+    let message = key_rotation_message(chain_id, &council, 0, &new).unwrap();
+    let proofs = [f0, f1, &k4].iter().map(|k| AuthSig::Ed25519(k.sign(&message))).collect();
+    let rotate = sign(0, TxKind::MultisigRotate { policy: new.clone(), proofs }, &[(0, f0), (1, f1)]);
+    let to = Address::from_ed25519_public_key(&[43; 32]);
+    let pay = TxKind::Transfer { to, amount: 7_000, memo: vec![] };
+    let pay_new = sign(1, pay.clone(), &[(1, f1), (2, &k4)]);
+    let pay_old = sign(1, pay, &[(0, f0), (2, f2)]);
+    let fund = faucet_transfer(&keys, council, 100_000_000);
+
+    let (d_main, d_node, d_side, d_replay) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let mut main = open(d_main.path(), Some(&g));
+    let m1 = mine_with(&main, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120, vec![fund.clone()], &mut rng);
+    main.submit(m1.clone(), CLOCK).unwrap();
+    let m2 = mine_with(&main, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 240, vec![rotate.clone()], &mut rng);
+    main.submit(m2.clone(), CLOCK).unwrap();
+    let m3 = mine_with(&main, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 360, vec![pay_new.clone()], &mut rng);
+    // The heavier branch: the same funding block, then three blocks that say nothing of the Council.
+    let other = Address::from_ed25519_public_key(&f1.public_key());
+    let mut side = open(d_side.path(), Some(&g));
+    side.submit(m1.clone(), CLOCK).unwrap();
+    let mut side_blocks = Vec::new();
+    for i in 2..=4u64 {
+        let b = mine_with(&side, &keys, other, DEVNET_GENESIS_TIME + 120 * i + 5, vec![], &mut rng);
+        side.submit(b.clone(), CLOCK).unwrap();
+        side_blocks.push(b);
+    }
+
+    let policy_of =
+        |node: &crate::service::Node| Overlay::new(node.chain.store()).account(&council).unwrap().multisig.unwrap();
+    let submit = |node: &mut crate::service::Node, tx: SignedTransaction| {
+        let crate::service::Node { chain, mempool, .. } = node;
+        let view = StoreView { store: chain.store(), next_height: chain.height() + 1 };
+        mempool.insert(tx, &view).map(|_| ())
+    };
+    let id = |t: &SignedTransaction| t.tx.id().unwrap();
+
+    let mut node = crate::service::Node::open(d_node.path(), Some(&g)).unwrap();
+    let at_genesis = policy_of(&node);
+    for b in [&m1, &m2, &m3] {
+        node.accept_block(b.clone(), CLOCK).unwrap();
+    }
+    assert_eq!(policy_of(&node), new, "replaced");
+    assert!(submit(&mut node, pay_old.clone()).is_err(), "the replaced key");
+
+    // A restart: the new policy is what the database holds.
+    let before = (node.chain.tip_hash(), node.chain.store().root());
+    drop(node);
+    let mut node = crate::service::Node::open(d_node.path(), Some(&g)).unwrap();
+    assert_eq!((node.chain.tip_hash(), node.chain.store().root()), before);
+    assert_eq!(policy_of(&node), new);
+
+    // The reorganisation undoes the replacement: the old policy holds again, both transactions wait in the pool.
+    for b in &side_blocks {
+        node.accept_block(b.clone(), CLOCK).unwrap();
+    }
+    assert_eq!(node.chain.tip_hash(), side.tip_hash());
+    assert_eq!(policy_of(&node), at_genesis, "undone");
+    assert!(node.mempool.contains(&id(&rotate)) && node.mempool.contains(&id(&pay_new)), "both pending again");
+    let assembled = node.template(keys.miner_address(), DEVNET_GENESIS_TIME + 600).unwrap();
+    assert_eq!(assembled.executed.transactions.len(), 2);
+    assert!(assembled.executed.rejected.is_empty(), "nothing is left out of the block");
+    let again = keys.mine(&assembled, vec![], node.chain.replay().as_ref()).unwrap();
+    node.accept_block(again.clone(), CLOCK).unwrap();
+    assert_eq!(policy_of(&node), new, "replaced again");
+    assert_eq!(
+        StoreView { store: node.chain.store(), next_height: node.chain.height() + 1 }.account(&council).nonce,
+        2
+    );
+
+    // A second node that only ever sees the final chain, block by block from genesis.
+    let mut replay = crate::service::Node::open(d_replay.path(), Some(&g)).unwrap();
+    for b in std::iter::once(&m1).chain(&side_blocks).chain(std::iter::once(&again)) {
+        replay.accept_block(b.clone(), CLOCK).unwrap();
+    }
+    assert_eq!(
+        (replay.chain.tip_hash(), replay.chain.store().root()),
+        (node.chain.tip_hash(), node.chain.store().root())
+    );
+    assert_eq!(policy_of(&replay), new);
+    let update = sign(2, TxKind::MultisigUpdate { policy: at_genesis.clone() }, &[(0, f0), (1, f1)]);
+    assert!(submit(&mut replay, update).is_err(), "a MultisigUpdate of a founder account");
+    assert!(
+        submit(&mut replay, sign(2, rotate.tx.kind.clone(), &[(0, f0), (1, f1)])).is_err(),
+        "proofs made for nonce 0"
+    );
 }
 
 fn transfer_from(k: &swanomaly_crypto::ed25519::KeyPair, nonce: u64, to: Address, amount: u64) -> SignedTransaction {
@@ -1604,6 +1877,7 @@ fn templates_for_new_miner_addresses_draw_on_a_budget() {
     let keys = Arc::new(keys);
     let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), None).with_devnet(Arc::clone(&keys));
     let backend: &dyn Backend = &shared;
+    shared.set_template_budget(20, std::time::Duration::from_secs(3));
     let mut refused_at = None;
     for i in 0..60u8 {
         let miner = Address::from_ed25519_public_key(&[i + 1; 32]);
@@ -1620,6 +1894,27 @@ fn templates_for_new_miner_addresses_draw_on_a_budget() {
     assert!((15..=25).contains(&refused_at), "the burst is twenty builds, refused at {refused_at}");
     // The first address still gets its cached template for nothing.
     assert!(backend.template(Address::from_ed25519_public_key(&[1; 32])).is_ok());
+}
+
+#[test]
+fn a_miner_keeps_its_work_when_no_new_template_can_be_built() {
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let shared = Shared::new(Node::open(dir.path(), Some(&g)).unwrap(), None).with_devnet(Arc::new(keys));
+    shared.set_template_budget(1, std::time::Duration::from_secs(3_600));
+    let backend: &dyn Backend = &shared;
+    let (a, b) = (Address::from_ed25519_public_key(&[1; 32]), Address::from_ed25519_public_key(&[2; 32]));
+    let first = backend.template(a).unwrap().template.hash().unwrap();
+    // Past the time a template is handed out again, with the budget spent.
+    std::thread::sleep(std::time::Duration::from_millis(5_100));
+    assert_eq!(
+        backend.template(a).unwrap().template.hash().unwrap(),
+        first,
+        "the work it has is still good on this tip"
+    );
+    assert_eq!(backend.template(b).unwrap_err().code, swanomaly_rpc::codes::RATE_LIMITED);
 }
 
 #[test]
@@ -1781,7 +2076,8 @@ fn a_genesis_whose_commitment_is_not_this_builds_curve_is_listed() {
     assert_eq!(file.commitment_problems().len(), file.tables.len());
     // `genesis set-calibration` writes this build's commitments: nothing is left to list.
     for t in &mut file.tables {
-        t.calibration_commitment = hex::encode(crate::calibration::reference_commitment(t.table_id, t.version).unwrap());
+        t.calibration_commitment =
+            hex::encode(crate::calibration::reference_commitment(t.table_id, t.version).unwrap());
     }
     assert_eq!(file.commitment_problems(), Vec::<String>::new());
     // One commitment from another curve: only that table is named, with both hashes.
@@ -1882,4 +2178,607 @@ fn a_transaction_refused_by_a_consensus_rule_is_dropped_from_the_pool() {
     let assembled = node.template(keys.miner_address(), DEVNET_GENESIS_TIME + 120).unwrap();
     assert_eq!(assembled.executed.transactions.len(), 1, "the sponsorship within the cap is included");
     assert_eq!(node.drop_refused(&assembled), 0);
+}
+
+/// The data archive holds one file per table of the launch profile and one for the training-only table (which no profile names: ADR 0172),
+/// neither more nor fewer: a table added to one and not to the other would leave operators without a file, or ship one no node reads.
+#[test]
+fn the_data_archive_holds_the_files_of_the_launch_profile() {
+    let profile: crate::genesis_file::RealProfile =
+        serde_json::from_str(include_str!("../../../tools/real-data/profile-mainnet-2026-12.json")).unwrap();
+    let script = include_str!("../../../tools/real-data/package.sh");
+    let ids = script.lines().find_map(|l| l.strip_prefix("IDS=\"")).and_then(|l| l.split('"').next()).unwrap();
+    let mut packed: Vec<u32> = ids.split_whitespace().map(|i| i.parse().unwrap()).collect();
+    let mut used: Vec<u32> = profile.tables.iter().map(|t| t.table_id).collect();
+    used.push(swanomaly_mined_train::real::TESS_TABLE);
+    packed.sort_unstable();
+    used.sort_unstable();
+    assert_eq!(packed, used);
+}
+
+/// A registry change carrying a name of `name_bytes` bytes, at the floor fee: a kind only the Table Council may send.
+fn stranger_registry_update(k: &swanomaly_crypto::ed25519::KeyPair, name_bytes: usize) -> SignedTransaction {
+    use swanomaly_primitives::transaction::{RegistryAction, TableEntry};
+    let entry = TableEntry {
+        table_id: 1,
+        version: 1,
+        code: *b"XXX-01",
+        public_name: "x".repeat(name_bytes),
+        family: *b"XXX",
+        sigil: 0,
+        cost_class: 0,
+        base_weight: 1,
+        alpha_q16: 1,
+        cal_min: 0,
+        cal_max: 1,
+        work_offset: 0,
+        manifest_hash: [0; 32],
+        package_hash: [0; 32],
+        calibration_commitment: [0; 32],
+        activation_height: 1,
+    };
+    let make = |fee: u64| {
+        let tx = Transaction {
+            chain_id: Network::Devnet.chain_id(),
+            sender: k.address(),
+            nonce: 0,
+            fee,
+            kind: TxKind::RegistryUpdate { action: RegistryAction::Add(entry.clone()) },
+        };
+        let id = tx.id().unwrap();
+        SignedTransaction { tx, signatures: vec![KeySignature::ed25519(0, k.public_key(), k.sign(&id))] }
+    };
+    make(minimum_fee(encode(&make(0)).unwrap().len()))
+}
+
+/// Anybody with about 0.2 SWNM could keep every payment out of every block: a transaction of almost 2 MB was pooled, taken first by the
+/// template (same fee rate, earlier), found too big for the block and skipped without being dropped, so the next template did the same.
+#[test]
+fn a_two_megabyte_transaction_from_a_stranger_does_not_keep_payments_out_of_blocks() {
+    use swanomaly_mempool::StoreView;
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let mut node = Node::open(dir.path(), Some(&g)).unwrap();
+    let stranger = swanomaly_crypto::ed25519::KeyPair::from_secret(&[9; 32]);
+    let mut rng = StdRng::seed_from_u64(3);
+    let fund = faucet_transfer(&keys, stranger.address(), 100_000_000);
+    let block = mine_with(&node.chain, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 120, vec![fund], &mut rng);
+    node.accept_block(block, CLOCK).unwrap();
+    let shell = encode(&stranger_registry_update(&stranger, 0)).unwrap().len();
+    let big = stranger_registry_update(&stranger, 1_999_950 - shell);
+    assert_eq!(encode(&big).unwrap().len(), 1_999_950);
+    let payment = transfer_from(&keys.faucet, 1, keys.miner_address(), 1);
+    {
+        let Node { chain, mempool, .. } = &mut node;
+        let view = StoreView { store: chain.store(), next_height: chain.height() + 1 };
+        let pooled = mempool.insert(big, &view).is_ok();
+        println!("the stranger's 1,999,950-byte registry change is pooled: {pooled}");
+        mempool.insert(payment.clone(), &view).unwrap();
+    }
+    for round in 0..3 {
+        let assembled = node.template(keys.miner_address(), DEVNET_GENESIS_TIME + 240).unwrap();
+        node.drop_refused(&assembled);
+        assert_eq!(assembled.executed.transactions, vec![payment.clone()], "template {round} must carry the payment");
+    }
+}
+
+/// A view of the state that skips the sponsorship check, as if the table had gone after the transaction was pooled.
+struct NoTableCheck<'a>(swanomaly_mempool::StoreView<'a>);
+
+impl swanomaly_mempool::AccountView for NoTableCheck<'_> {
+    fn account(&self, address: &Address) -> swanomaly_primitives::state::Account {
+        self.0.account(address)
+    }
+    fn next_height(&self) -> u64 {
+        self.0.next_height()
+    }
+}
+
+/// A transaction no block will ever take (a sponsorship of a table that does not exist) must not stay in the pool: it is selected into
+/// every template before it is refused, and it uses up room that payments need.
+#[test]
+fn a_sponsorship_of_an_unknown_table_does_not_stay_in_the_pool() {
+    use swanomaly_mempool::StoreView;
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let mut node = Node::open(dir.path(), Some(&g)).unwrap();
+    let k = &keys.faucet;
+    let make = |fee: u64| {
+        let tx = Transaction {
+            chain_id: Network::Devnet.chain_id(),
+            sender: k.address(),
+            nonce: 0,
+            fee,
+            kind: TxKind::SponsorTable { table_id: 4_000_000, amount: 1, duration_blocks: 720 },
+        };
+        let id = tx.id().unwrap();
+        SignedTransaction { tx, signatures: vec![KeySignature::ed25519(0, k.public_key(), k.sign(&id))] }
+    };
+    let unknown = make(minimum_fee(encode(&make(0)).unwrap().len()));
+    {
+        let Node { chain, mempool, .. } = &mut node;
+        let view = StoreView { store: chain.store(), next_height: chain.height() + 1 };
+        let pooled = mempool.insert(unknown.clone(), &view).is_ok();
+        println!("a sponsorship of an unknown table is pooled: {pooled}");
+        // One that was possible when it arrived and no longer is: pooled here through a view that checks no table.
+        if !pooled {
+            mempool.insert(unknown, &NoTableCheck(view)).unwrap();
+        }
+    }
+    let assembled = node.template(keys.miner_address(), DEVNET_GENESIS_TIME + 120).unwrap();
+    node.drop_refused(&assembled);
+    assert!(node.mempool.is_empty(), "it must not be kept for the next template");
+}
+
+/// The limits on share checking, through the node: a bounded number of replays and of waiting shares, blocks and transactions
+/// served while the shares wait, honest senders untouched, and a sender of refused shares slowed for a while.
+mod share_gate_tests {
+    use std::collections::{BTreeMap, HashSet};
+    use std::net::IpAddr;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use swanomaly_consensus::lottery::{attempt_seed, ticket, ticket_wins_share, trace_digest};
+    use swanomaly_p2p::{Command, Event, MAX_SHARE_BYTES, MessageId, PeerId};
+    use swanomaly_primitives::block::{ShareLeaf, Template};
+    use swanomaly_primitives::hash::{Hash, encode};
+    use swanomaly_rpc::{Backend, RpcError};
+    use swanomaly_state::replay::{AttemptReplay, ReplayError, Replayed};
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::replay::TestReplay;
+    use crate::service::{NetState, Node, Shared, on_p2p, produce_block_at};
+    use crate::share_gate::{BAN, MAX_QUEUED, QUEUED_PER_SOURCE, STRIKES_TO_BAN};
+
+    /// The stand-in engine, with the replays counted, slowed, or kept waiting for the seeds it is told to hold.
+    #[derive(Default)]
+    struct Probe {
+        calls: AtomicU32,
+        running: AtomicU32,
+        peak: AtomicU32,
+        delay: Duration,
+        held: Mutex<HashSet<Hash>>,
+        open: AtomicBool,
+    }
+
+    impl AttemptReplay for Probe {
+        fn replay(&self, table: u32, version: u32, seed: &Hash, rarity: i64) -> Result<Replayed, ReplayError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(self.delay);
+            let held = self.held.lock().unwrap().contains(seed);
+            while held && !self.open.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.running.fetch_sub(1, Ordering::SeqCst);
+            TestReplay.replay(table, version, seed, rarity)
+        }
+    }
+
+    impl Probe {
+        fn hold(&self, shares: &[ShareLeaf]) {
+            let seeds = shares.iter().map(|l| attempt_seed(&l.template.hash().unwrap(), &l.nonce));
+            self.held.lock().unwrap().extend(seeds);
+        }
+        fn calls(&self) -> u32 {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    fn node(dir: &std::path::Path, places: usize, ban: Duration, delay: Duration) -> (Shared, Template, Arc<Probe>) {
+        let (keys, g) = devnet();
+        let mut shared = Shared::new(Node::open(dir, Some(&g)).unwrap(), None);
+        shared.set_share_gate(places, ban);
+        let probe = Arc::new(Probe { delay, ..Probe::default() });
+        shared.use_replay(Arc::clone(&probe) as Arc<dyn AttemptReplay>);
+        let template = Backend::template(&shared, keys.miner_address()).unwrap().template;
+        probe.calls.store(0, Ordering::SeqCst);
+        probe.peak.store(0, Ordering::SeqCst);
+        (shared, template, probe)
+    }
+
+    fn nonce(n: u64) -> [u8; 32] {
+        let mut out = [7u8; 32];
+        out[..8].copy_from_slice(&n.to_le_bytes());
+        out
+    }
+
+    /// Honest shares of the round: the digest is the one the engine gives, the ticket passes.
+    fn honest(template: &Template, from: u64, count: usize) -> Vec<ShareLeaf> {
+        let hash = template.hash().unwrap();
+        (from..)
+            .filter_map(|n| {
+                let digest = trace_digest(&attempt_seed(&hash, &nonce(n)));
+                let t = ticket(&digest, &hash);
+                ticket_wins_share(&t, template.difficulty_bits, template.rarity_bits).then(|| ShareLeaf {
+                    template: template.clone(),
+                    nonce: nonce(n),
+                    trace_digest: digest,
+                    ticket: t,
+                })
+            })
+            .take(count)
+            .collect()
+    }
+
+    /// Simply wrong shares: an honest one whose nonce was changed afterwards, so that it does not replay to its trace.
+    fn wrong(template: &Template, from: u64, count: usize) -> Vec<ShareLeaf> {
+        let base = honest(template, 0, 1).remove(0);
+        (0..count as u64).map(|n| ShareLeaf { nonce: nonce(1_000_000_000 + from + n), ..base.clone() }).collect()
+    }
+
+    #[allow(clippy::unnecessary_wraps)]
+    fn address(n: u8) -> Option<IpAddr> {
+        Some(IpAddr::from([203, 0, 113, n]))
+    }
+
+    fn label(r: Result<(Hash, String), RpcError>) -> String {
+        match r {
+            Ok((_, label)) => label,
+            Err(e) => format!("{}:{}", e.code, e.message),
+        }
+    }
+
+    fn message(n: usize) -> MessageId {
+        MessageId::from(n.to_le_bytes().to_vec())
+    }
+
+    fn heard(leaf: &ShareLeaf, from: PeerId, source: Option<IpAddr>, n: usize) -> Event {
+        Event::Share { id: message(n), from, source, data: encode(leaf).unwrap() }
+    }
+
+    /// The next `n` verdicts on gossiped messages, by message.
+    async fn verdicts(rx: &mut mpsc::Receiver<Command>, n: usize) -> BTreeMap<MessageId, &'static str> {
+        let mut out = BTreeMap::new();
+        while out.len() < n {
+            let command = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await.unwrap().unwrap();
+            match command {
+                Command::Validate { id, accept: true, .. } => out.insert(id, "accept"),
+                Command::Validate { id, accept: false, .. } => out.insert(id, "reject"),
+                Command::Ignore { id, .. } => out.insert(id, "ignore"),
+                _ => None,
+            };
+        }
+        out
+    }
+
+    fn count(all: &BTreeMap<MessageId, &'static str>, what: &str) -> usize {
+        all.values().filter(|v| **v == what).count()
+    }
+
+    #[test]
+    fn a_source_of_refused_shares_gets_no_more_replays_and_others_are_not_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, probe) = node(dir.path(), 2, BAN, Duration::ZERO);
+        let answers: Vec<String> =
+            wrong(&template, 0, 40).into_iter().map(|l| label(shared.submit_share_from(l, address(1)))).collect();
+        assert_eq!(probe.calls(), STRIKES_TO_BAN, "{answers:?}");
+        assert!(answers[..5].iter().all(|a| a.contains("does not replay")), "{answers:?}");
+        assert!(answers[5..].iter().all(|a| a.contains("too many refused shares")), "{answers:?}");
+        let good = honest(&template, 0, 3);
+        assert_eq!(label(shared.submit_share_from(good[0].clone(), address(2))), "kept");
+        assert!(label(shared.submit_share_from(good[1].clone(), address(1))).contains("too many refused shares"));
+        // Its blocks and transactions, and the rest of its calls, are not concerned: only the share entry asks the gate.
+        assert!(Backend::template_for(&shared, template.miner, address(1)).is_ok());
+        // This machine is never slowed.
+        for l in wrong(&template, 100, 8) {
+            assert!(label(shared.submit_share_from(l, Some(IpAddr::from([127, 0, 0, 1])))).contains("does not replay"));
+        }
+        assert_eq!(label(shared.submit_share_from(good[2].clone(), Some(IpAddr::from([127, 0, 0, 1])))), "kept");
+    }
+
+    #[test]
+    fn a_slowed_source_is_let_back_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, _) = node(dir.path(), 2, Duration::from_millis(500), Duration::ZERO);
+        for l in wrong(&template, 0, 5) {
+            let _ = shared.submit_share_from(l, address(1));
+        }
+        let good = honest(&template, 0, 1).remove(0);
+        assert!(label(shared.submit_share_from(good.clone(), address(1))).contains("too many refused shares"));
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(label(shared.submit_share_from(good, address(1))), "kept");
+    }
+
+    #[test]
+    fn late_and_malformed_shares_cost_no_replay_and_count_against_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, probe) = node(dir.path(), 2, BAN, Duration::ZERO);
+        let good = honest(&template, 0, 3);
+        assert_eq!(label(shared.submit_share_from(good[0].clone(), address(1))), "kept");
+        for _ in 0..20 {
+            let mut late = good[1].clone();
+            late.template.height += 5;
+            assert!(label(shared.submit_share_from(late, address(1))).contains("not a round near the tip"));
+            let mut other = good[1].clone();
+            other.template.difficulty_bits += 65_536;
+            assert!(label(shared.submit_share_from(other, address(1))).contains("not of this round"));
+            let mut ticketless = good[1].clone();
+            ticketless.ticket = [0xff; 32];
+            assert!(label(shared.submit_share_from(ticketless, address(1))).contains("share ticket"));
+            assert_eq!(label(shared.submit_share_from(good[0].clone(), address(1))), "already_known");
+        }
+        assert_eq!(probe.calls(), 1, "only the first share was replayed");
+        assert_eq!(
+            label(shared.submit_share_from(good[2].clone(), address(1))),
+            "kept",
+            "and the source is not slowed"
+        );
+    }
+
+    #[test]
+    fn a_farm_behind_one_address_loses_no_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, _) = node(dir.path(), 2, BAN, Duration::from_millis(2));
+        let leaves = honest(&template, 0, 320);
+        let kept = AtomicU32::new(0);
+        std::thread::scope(|scope| {
+            for part in leaves.chunks(20) {
+                let (shared, kept) = (&shared, &kept);
+                scope.spawn(move || {
+                    for l in part {
+                        if label(shared.submit_share_from(l.clone(), address(9))) == "kept" {
+                            kept.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(kept.into_inner(), 320, "16 miners of one address submitting without a pause");
+    }
+
+    /// One faulty rig among good ones at the same address: each kept share forgives, so the address is not slowed.
+    #[test]
+    fn one_faulty_rig_does_not_slow_the_farm_it_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, _) = node(dir.path(), 2, BAN, Duration::ZERO);
+        for (good, bad) in honest(&template, 0, 40).into_iter().zip(wrong(&template, 0, 40)) {
+            assert!(label(shared.submit_share_from(bad, address(4))).contains("does not replay"));
+            assert_eq!(label(shared.submit_share_from(good, address(4))), "kept");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn replays_at_once_never_exceed_the_places_and_the_network_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, probe) = node(dir.path(), 3, BAN, Duration::from_millis(5));
+        let (commands, mut rx) = mpsc::channel(1_024);
+        let mut net = NetState::default();
+        let leaves = honest(&template, 0, 160);
+        for (i, l) in leaves[120..].iter().enumerate() {
+            on_p2p(&shared, &commands, &mut net, heard(l, PeerId::random(), address(200), i)).await;
+        }
+        std::thread::scope(|scope| {
+            for (n, part) in (1u8..).zip(leaves[..120].chunks(10)) {
+                let shared = &shared;
+                scope.spawn(move || {
+                    for l in part {
+                        assert_eq!(label(shared.submit_share_from(l.clone(), address(n))), "kept");
+                    }
+                });
+            }
+        });
+        assert_eq!(count(&verdicts(&mut rx, 40).await, "accept"), 40);
+        let peak = probe.peak.load(Ordering::SeqCst);
+        assert!((2..=4).contains(&peak), "3 places and 1 network worker, {peak} replays at once");
+    }
+
+    /// Every place taken and the network queue full: a block, a transaction and the reads go through at once, a further RPC share is
+    /// told that the node is busy, and the queue never holds more than its bound.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn blocks_and_transactions_are_served_while_shares_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, probe) = node(dir.path(), 2, BAN, Duration::ZERO);
+        let (keys, g) = devnet();
+        let leaves = honest(&template, 0, 330);
+        probe.hold(&leaves);
+
+        // A block of the same chain, made by another node.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = Shared::new(Node::open(other_dir.path(), Some(&g)).unwrap(), None);
+        other.use_replay(Arc::new(TestReplay));
+        // Stamped as the shares' template, so that the round they were made for is the one the block closes.
+        produce_block_at(&other, &keys, &mut StdRng::seed_from_u64(5), template.timestamp).unwrap();
+        let block = {
+            let node = other.lock().unwrap();
+            node.chain.block(&node.chain.tip_hash()).unwrap().unwrap()
+        };
+
+        let (commands, mut rx) = mpsc::channel(1_024);
+        let mut net = NetState::default();
+        // Two RPC callers hold the two places.
+        let holders: Vec<_> = (1u8..=2)
+            .map(|n| {
+                let (shared, leaf) = (shared.clone(), leaves[usize::from(n) - 1].clone());
+                std::thread::spawn(move || label(shared.submit_share_from(leaf, address(n))))
+            })
+            .collect();
+        while probe.running.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Five peers send 64 shares each: more than the queue holds. The first one is waited for, so that the worker holds it.
+        let asked = Instant::now();
+        for (i, l) in leaves[2..322].iter().enumerate() {
+            let source = address(100 + u8::try_from(i / QUEUED_PER_SOURCE).unwrap());
+            on_p2p(&shared, &commands, &mut net, heard(l, PeerId::random(), source, i)).await;
+            while i == 0 && probe.running.load(Ordering::SeqCst) < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        assert!(asked.elapsed() < Duration::from_secs(1), "handing shares over never waits: {:?}", asked.elapsed());
+
+        // Asked while the round is open: once a block has closed it, a share of it is refused without asking for a place (ADR 0177).
+        let busy = label(shared.submit_share_from(leaves[325].clone(), address(3)));
+        assert!(busy.contains("busy"), "{busy}");
+        assert_eq!(
+            probe.running.load(Ordering::SeqCst),
+            3,
+            "two places and one network worker, however many shares wait"
+        );
+        // The shares over the bound of the queue were left aside at once; nothing else is answered while the replays are held.
+        let mut aside = 0;
+        while let Ok(command) = rx.try_recv() {
+            assert!(matches!(command, Command::Ignore { .. }), "a share over the bound is left aside, not refused");
+            aside += 1;
+        }
+        assert_eq!(aside, 320 - MAX_QUEUED - 1);
+
+        let started = Instant::now();
+        let tx = faucet_transfer(&keys, Address::from_ed25519_public_key(&[42; 32]), 5_000);
+        let data = encode(&tx).unwrap();
+        on_p2p(&shared, &commands, &mut net, Event::Transaction { id: message(9_001), from: PeerId::random(), data })
+            .await;
+        let data = crate::compact::encode_gossip(&block);
+        on_p2p(&shared, &commands, &mut net, Event::Block { id: message(9_002), from: PeerId::random(), data }).await;
+        assert!(Backend::account(&shared, &keys.miner_address()).is_ok());
+        assert!(Backend::template(&shared, keys.miner_address()).is_ok());
+        assert!(started.elapsed() < Duration::from_secs(5), "essential work waited {:?}", started.elapsed());
+        assert_eq!(shared.lock().unwrap().chain.height(), 1, "the block is connected");
+
+        probe.open.store(true, Ordering::SeqCst);
+        for h in holders {
+            assert_eq!(h.join().unwrap(), "stale", "the block closed their round while they were replayed");
+        }
+        let all = verdicts(&mut rx, MAX_QUEUED + 1 + 2).await;
+        assert_eq!(all[&message(9_001)], "accept");
+        assert_eq!(all[&message(9_002)], "accept");
+        // The transaction and the block are accepted; the share the worker had taken and the queued ones are of a closed round: ignored.
+        assert_eq!((count(&all, "accept"), count(&all, "ignore")), (2, MAX_QUEUED + 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_peer_relaying_a_burst_of_honest_shares_loses_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, _) = node(dir.path(), 2, BAN, Duration::from_millis(5));
+        let (commands, mut rx) = mpsc::channel(1_024);
+        let mut net = NetState::default();
+        let relay = PeerId::random();
+        for (i, l) in honest(&template, 0, QUEUED_PER_SOURCE).iter().enumerate() {
+            on_p2p(&shared, &commands, &mut net, heard(l, relay, address(2), i)).await;
+        }
+        assert_eq!(count(&verdicts(&mut rx, QUEUED_PER_SOURCE).await, "accept"), QUEUED_PER_SOURCE);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn network_shares_are_replayed_off_the_loop_and_a_refused_source_is_left_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shared, template, probe) = node(dir.path(), 2, BAN, Duration::from_millis(100));
+        let (commands, mut rx) = mpsc::channel(1_024);
+        let mut net = NetState::default();
+        let (faulty, relay) = (PeerId::random(), PeerId::random());
+        let started = Instant::now();
+        for (i, l) in wrong(&template, 0, 16).iter().enumerate() {
+            on_p2p(&shared, &commands, &mut net, heard(l, faulty, address(1), i)).await;
+        }
+        for (i, l) in honest(&template, 0, 4).iter().enumerate() {
+            on_p2p(&shared, &commands, &mut net, heard(l, relay, address(2), 100 + i)).await;
+        }
+        assert!(started.elapsed() < Duration::from_millis(100), "the loop waited {:?} for shares", started.elapsed());
+        let all = verdicts(&mut rx, 20).await;
+        assert_eq!((count(&all, "accept"), count(&all, "reject"), count(&all, "ignore")), (4, 5, 11), "{all:?}");
+        assert_eq!(probe.calls(), 9, "five wrong ones and the four honest ones");
+        let metrics = crate::metrics::render(&shared);
+        assert!(metrics.contains("swanomaly_node_shares_turned_away_total"), "{metrics}");
+    }
+
+    #[test]
+    fn a_share_fits_well_under_the_longest_the_network_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, template, _) = node(dir.path(), 1, BAN, Duration::ZERO);
+        let size = encode(&honest(&template, 0, 1)[0]).unwrap().len();
+        assert!(size * 2 < MAX_SHARE_BYTES, "a share is {size} bytes");
+    }
+}
+
+#[test]
+fn no_block_is_taken_before_the_genesis_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let mut rng = StdRng::seed_from_u64(1);
+    let mut chain = open(dir.path(), Some(&g));
+    // A block dated just after the genesis, inside the 300 s the future-time rule allows.
+    let early = mine(&chain, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 1, &mut rng);
+    assert!(!chain.has_started(DEVNET_GENESIS_TIME - 1));
+    for clock in [DEVNET_GENESIS_TIME - 299, DEVNET_GENESIS_TIME - 1] {
+        assert!(matches!(
+            chain.submit(early.clone(), clock),
+            Err(ChainError::Invalid(swanomaly_state::BlockError::Timestamp(
+                swanomaly_consensus::error::ConsensusError::TimestampTooFarAhead
+            )))
+        ));
+        assert_eq!(chain.height(), 0);
+    }
+    // The same block is good at the genesis time: it was not marked invalid.
+    assert!(matches!(chain.submit(early, DEVNET_GENESIS_TIME).unwrap(), Accepted::Extended { height: 1, .. }));
+}
+
+#[test]
+fn the_start_rule_holds_after_a_restart_and_keeps_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let offline = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let mut rng = StdRng::seed_from_u64(1);
+    let mut private = open(offline.path(), Some(&g));
+    let first = mine(&private, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 1, &mut rng);
+    private.submit(first.clone(), CLOCK).unwrap();
+    let second = mine(&private, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + 2, &mut rng);
+    drop(open(dir.path(), Some(&g)));
+    let mut chain = open(dir.path(), None);
+    // Neither the next block nor a later one is kept (no orphan waits for the hour).
+    for early in [&first, &second] {
+        assert!(chain.submit(early.clone(), DEVNET_GENESIS_TIME - 1).is_err());
+        assert!(chain.header(&early.header.hash().unwrap()).is_none());
+    }
+    assert!(matches!(chain.submit(first, DEVNET_GENESIS_TIME).unwrap(), Accepted::Extended { height: 1, .. }));
+    assert_eq!(chain.height(), 1);
+}
+
+/// NOT a protection: what the start rule does not do. Whoever holds the genesis mines blocks dated in the first minutes without any node,
+/// and every node takes them once its clock reaches the genesis time.
+#[test]
+fn blocks_mined_offline_before_the_genesis_time_are_taken_when_it_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let offline = tempfile::tempdir().unwrap();
+    let (keys, g) = devnet();
+    let mut rng = StdRng::seed_from_u64(1);
+    let mut private = open(offline.path(), Some(&g));
+    let held: Vec<Block> = (1..=12)
+        .map(|i| {
+            let b = mine(&private, &keys, keys.miner_address(), DEVNET_GENESIS_TIME + i, &mut rng);
+            private.submit(b.clone(), CLOCK).unwrap();
+            b
+        })
+        .collect();
+    let mut chain = open(dir.path(), Some(&g));
+    for b in held {
+        chain.submit(b, DEVNET_GENESIS_TIME).unwrap();
+    }
+    assert_eq!(chain.height(), 12);
+}
+
+/// A node whose genesis time is one hour ahead of its clock hands out no template and takes no block.
+#[test]
+fn no_work_is_handed_out_before_the_genesis_time() {
+    let (keys, _) = devnet();
+    let mut config = keys.genesis_config().unwrap();
+    config.timestamp = crate::service::now() + 3_600;
+    let g = genesis::build(&config).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let shared = crate::service::Shared::new(crate::service::Node::open(dir.path(), Some(&g)).unwrap(), None);
+    assert!(shared.not_started());
+    let refused = shared.template(keys.miner_address()).unwrap_err();
+    assert!(refused.message.contains("not started"), "{}", refused.message);
+    let block = mine(
+        &open(tempfile::tempdir().unwrap().path(), Some(&g)),
+        &keys,
+        keys.miner_address(),
+        config.timestamp + 1,
+        &mut StdRng::seed_from_u64(1),
+    );
+    assert!(shared.submit_block(block).is_err());
 }

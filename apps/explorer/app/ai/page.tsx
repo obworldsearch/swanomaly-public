@@ -15,15 +15,15 @@ import { AiCompare, AiFeed, AiTimeline } from "@/components/ai-sections";
 import { Crumbs } from "@/components/Crumbs";
 import { DataTable, type Col } from "@/components/DataTable";
 import { famClass } from "@/lib/activity";
-import { api, publicApiBase } from "@/lib/api";
+import { api, publicApiBase, serverFetch } from "@/lib/api";
 import { brierText, networkKind, skillText } from "@/lib/ai";
 import { figure } from "@/lib/format";
 
 import "@/components/ai.css";
 
 export const metadata: Metadata = {
-  title: "AI trained by the miners",
-  description: "Every block trains the model of its table; every 720 blocks each model is graded on runs it never trained on.",
+  title: "AI trained block by block",
+  description: "Every block trains the model of its table, computed by every full node; every 720 blocks each model is graded on records or runs it never trained on.",
 };
 export const dynamic = "force-dynamic";
 
@@ -55,7 +55,7 @@ export default async function AiPage() {
       .network()
       .then((n) => n.node?.chain_id ?? null)
       .catch(() => null),
-    fetchAiHistory(process.env.SWANOMALY_API ?? base),
+    fetchAiHistory(process.env.SWANOMALY_API ?? base, serverFetch),
   ]);
   const net = networkKind(chainId === null ? null : { node: { chain_id: chainId } });
   const sorted = ai ? [...ai.models].sort((a, b) => a.code.localeCompare(b.code, "en", { numeric: true })) : [];
@@ -88,7 +88,7 @@ export default async function AiPage() {
               </div>
               <AiCompare />
               <AiHow size={ai.window_blocks} example={exampleOf(ai.models)} net={net} />
-              <AiRealData net={net} />
+              <AiRealData net={net} trainingOnly={ai.models.filter((m) => m.training_only).map((m) => m.code)} />
               <AiReserves />
               <section className="ai-section" aria-labelledby="ai-raw-h">
                 <div className="ai-section__head">

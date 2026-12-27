@@ -79,7 +79,7 @@ pub fn split(l: i64, alpha_q16: u32, c_t: i64, cal_min: i64, cal_max: i64) -> Sp
 
 /// Per-table correction (§6.8 step 4), applied when a block of table t is accepted:
 /// Δt = `clamp(t_h` − t_{h−1}, 1, 720) s, e = `log2_fixed(floor(Δt` × 65,536 / T)),
-/// `c_t` ← `clamp(c_t` + floor(e / 32), −4 bits, +4 bits).
+/// `c_t` ← `clamp(c_t` + floor(e / 32), −`C_T_CLAMP`, +`C_T_CLAMP`). `C_T_CLAMP` is 0 (DRAFT-0175): the result is always 0.
 #[must_use]
 pub fn correct_c_t(c_t: i64, timestamp: u64, parent_timestamp: u64) -> i64 {
     let raw_dt = i128::from(timestamp) - i128::from(parent_timestamp);
@@ -370,6 +370,25 @@ mod tests {
         assert!(s.calibration_extension_alert);
     }
 
+    /// DRAFT-0175: with the correction held at 0, b never passes L, the hash target is never saturated and a share keeps its two
+    /// hash bits of ease, so the block asks exactly L bits and a share exactly L − 6, at every L from the floor up.
+    #[test]
+    fn the_hash_target_is_never_saturated_from_the_floor_up() {
+        let at = |l, c| split(l, ALPHA_DEFAULT_Q16, c, 8 * BIT_UNIT, 40 * BIT_UNIT);
+        let floor = at(L_MIN, 0);
+        assert_eq!((floor.rarity_bits, floor.hash_bits), (9 * BIT_UNIT, 3 * BIT_UNIT));
+        assert_ne!(block_target(L_MIN, floor.rarity_bits), U256::MAX);
+        let mut l = L_MIN;
+        while l <= 64 * BIT_UNIT {
+            // The correction is 0 whatever the block time and whatever was stored.
+            let c = correct_c_t(correct_c_t(-4 * BIT_UNIT, 1_001, 1_000), 1_720, 1_000);
+            assert_eq!(c, 0);
+            let s = at(l, c);
+            assert!(s.hash_bits >= l / 4 && s.hash_bits >= SHARE_HASH_OFFSET, "L {l}: hash bits {}", s.hash_bits);
+            l += CAL_STEP;
+        }
+    }
+
     #[test]
     fn positive_c_t_makes_threshold_easier() {
         let base = split(40 * BIT_UNIT, ALPHA_DEFAULT_Q16, 0, 8 * BIT_UNIT, 40 * BIT_UNIT);
@@ -379,14 +398,12 @@ mod tests {
     }
 
     #[test]
-    fn per_table_correction_direction_and_clamps() {
-        assert_eq!(correct_c_t(0, 1_120, 1_000), 0, "on time: no change");
-        assert_eq!(correct_c_t(0, 1_240, 1_000), 2_048, "twice slower: +1/32 bit");
-        assert_eq!(correct_c_t(0, 1_060, 1_000), -2_048, "twice faster: −1/32 bit");
-        assert_eq!(correct_c_t(0, 900, 1_000), correct_c_t(0, 1_001, 1_000), "negative Δt clamps to 1 s");
-        assert_eq!(correct_c_t(0, 5_000, 1_000), correct_c_t(0, 1_720, 1_000), "Δt clamps to 720 s");
-        assert_eq!(correct_c_t(C_T_CLAMP, 1_720, 1_000), C_T_CLAMP);
-        assert_eq!(correct_c_t(-C_T_CLAMP, 1_001, 1_000), -C_T_CLAMP);
+    fn the_per_table_correction_is_held_at_zero() {
+        for (timestamp, stored) in
+            [(1_120, 0), (1_240, 0), (1_060, 0), (900, 0), (5_000, 0), (1_001, -4 * BIT_UNIT), (1_720, 4 * BIT_UNIT)]
+        {
+            assert_eq!(correct_c_t(stored, timestamp, 1_000), 0, "block time {timestamp}, stored {stored}");
+        }
     }
 
     #[test]
@@ -527,8 +544,9 @@ mod tests {
             prop_assert!(b - a <= d + STALL_RELIEF_STEP);
         }
 
+        // `split` holds for any correction; the rule itself passes 0 since C_T_CLAMP is 0 (DRAFT-0175).
         #[test]
-        fn split_invariants(l in L_MIN..L_MAX, c in -C_T_CLAMP..C_T_CLAMP) {
+        fn split_invariants(l in L_MIN..L_MAX, c in -4 * BIT_UNIT..4 * BIT_UNIT) {
             let s = split(l, ALPHA_DEFAULT_Q16, c, 8 * BIT_UNIT, 40 * BIT_UNIT);
             prop_assert!(s.rarity_bits >= 8 * BIT_UNIT && s.rarity_bits <= 40 * BIT_UNIT);
             prop_assert_eq!(s.rarity_bits % CAL_STEP, 0);

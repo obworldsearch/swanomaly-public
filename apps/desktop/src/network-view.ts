@@ -16,7 +16,7 @@ export function presetFor(network: Config["network"], mainnet?: MainnetInfo | nu
 export function networkClosed(network: Config["network"], mainnet?: MainnetInfo | null): string | null {
   if (network !== "mainnet" || mainnet?.open) return null;
   const what = mainnet?.missing?.length ? ` Still to set: ${mainnet.missing.join(", ")}.` : "";
-  return `The mainnet is not open in this version of the app yet.${what} Mining and wallets stay on the testnet until it opens.`;
+  return `The mainnet is not open in this version of the app yet.${what} This version cannot mine or hold a wallet on the mainnet: download the launch version.`;
 }
 
 /** The endpoints of a network, keeping the rest of the settings. */

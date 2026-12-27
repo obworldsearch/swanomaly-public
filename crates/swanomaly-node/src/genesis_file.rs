@@ -560,7 +560,9 @@ impl GenesisFile {
     /// changed after the launch, and a file with another valid address passes every other check (review 2026-12-19, G-1).
     pub fn founder_payout_line(&self) -> anyhow::Result<String> {
         Ok(match &self.founder_payout {
-            Some(address) => format!("founder payout address {address} (irreversible after the launch: compare it with the wallet of the founder)"),
+            Some(address) => format!(
+                "founder payout address {address} (irreversible after the launch: compare it with the wallet of the founder)"
+            ),
             None => "founder payout address NOT SET".to_owned(),
         })
     }
@@ -576,7 +578,7 @@ impl GenesisFile {
 pub fn launch_template_todo(file: &GenesisFile) -> Vec<String> {
     let zero = |s: &str| s.bytes().all(|b| b == b'0');
     let mut todo = Vec::new();
-    for t in &file.tables {
+    for t in file.tables.iter().filter(|t| t.base_weight > 0) {
         let mut missing = Vec::new();
         if zero(&t.package_hash) {
             missing.push("signed package (package_hash)");
@@ -637,8 +639,11 @@ impl GenesisFile {
         }
         self.tables
             .iter()
+            // ADR 0172: a table with a base weight of 0 is never drawn, so it has no curve to commit to.
+            .filter(|t| t.base_weight > 0)
             .filter_map(|t| {
-                let committed: [u8; 32] = hex::decode(&t.calibration_commitment).ok().and_then(|b| b.try_into().ok())?;
+                let committed: [u8; 32] =
+                    hex::decode(&t.calibration_commitment).ok().and_then(|b| b.try_into().ok())?;
                 crate::calibration::entry_problem(t.table_id, t.version, &t.code, &committed)
             })
             .collect()
@@ -740,14 +745,75 @@ impl GenesisFile {
         Ok(n)
     }
 
-    /// Moves models onto the real-data task (ADR 0146). Installs (and so checks the pinned hash of) every file of `dir` first.
+    /// ADR 0172 (PROPOSED): adds the training-only TESS light-curve table SPA-10 to this genesis, on `file`, the bytes of its dataset. The
+    /// table has a base weight of 0 (never drawn, so the odds of the other tables do not change) and no engine, package or calibration.
+    /// Its model starts from the chain's initial weights and trains on every block. The file must be the one this build pins.
+    pub fn add_tess_table(&mut self, file: &[u8], hidden: u16, k: u16, lr_q16: i64) -> anyhow::Result<()> {
+        use swanomaly_mined_train::chain::{TASK_VERSION_REAL, initial_model};
+        use swanomaly_mined_train::real::{Dataset, TESS_TABLE, install};
+        use swanomaly_primitives::params::{
+            BIT_UNIT, MODEL_MAX_HIDDEN, TRAIN_CLIP_DEFAULT, TRAIN_H_DEFAULT, TRAIN_K_MAX,
+        };
+        anyhow::ensure!(hidden <= MODEL_MAX_HIDDEN, "at most {MODEL_MAX_HIDDEN} hidden units");
+        anyhow::ensure!((1..=TRAIN_K_MAX).contains(&k) && lr_q16 > 0, "K or learning rate out of range");
+        anyhow::ensure!(!self.tables.iter().any(|t| t.table_id == TESS_TABLE), "table {TESS_TABLE} is already there");
+        let dataset = Dataset::parse(file).map_err(|e| anyhow!("dataset file: {e:?}"))?;
+        anyhow::ensure!(dataset.table_id() == TESS_TABLE, "the file is for table {}", dataset.table_id());
+        let (dim, hash, baseline_q16) = (dataset.dim(), dataset.hash(), dataset.train_rate_q16());
+        install(dataset).map_err(|e| anyhow!("dataset file: {e:?}"))?;
+        let training = self.training.as_mut().ok_or_else(|| anyhow!("this genesis has no training models"))?;
+        let zero = "0".repeat(64);
+        self.tables.push(TableFile {
+            table_id: TESS_TABLE,
+            version: 1,
+            code: "SPA-10".into(),
+            public_name: "TESS light-curve vetting".into(),
+            family: "SPA".into(),
+            sigil: 10,
+            cost_class: "S".into(),
+            base_weight: 0,
+            alpha_q16: swanomaly_primitives::params::ALPHA_DEFAULT_Q16,
+            cal_min: 8 * BIT_UNIT,
+            cal_max: 40 * BIT_UNIT,
+            work_offset: 0,
+            manifest_hash: zero.clone(),
+            package_hash: zero.clone(),
+            calibration_commitment: zero,
+        });
+        training.models.push(ModelFile {
+            table_id: TESS_TABLE,
+            task_version: TASK_VERSION_REAL,
+            dim: u16::try_from(dim)?,
+            hidden,
+            k,
+            h: TRAIN_H_DEFAULT,
+            lr_q16,
+            clip: TRAIN_CLIP_DEFAULT,
+            baseline_q16,
+            weights: initial_model(TESS_TABLE, dim, usize::from(hidden)).weights().to_vec(),
+        });
+        training.real_data.push(RealDataPin { table_id: TESS_TABLE, hash: hex::encode(hash) });
+        Ok(())
+    }
+
+    /// Moves models onto the real-data task (ADR 0146). Installs (and so checks the pinned hash of) the files of `dir` it needs first: those
+    /// of the tables the `profile` names, or without a profile those of the genesis models that have a real-data task.
     /// Without a `profile`, every model whose table has a file moves, logistic, with the genesis defaults; with one, only the tables it
     /// names move, each with its layout, `K` and learning rate, and the others keep their simulator task. The hash of the file of every
     /// table moved is written into the genesis file (`training.real_data`). Returns the tables moved. A genesis with such a model needs
     /// `--real-data-dir` at run time.
     pub fn set_real_data(&mut self, dir: &std::path::Path, profile: Option<&RealProfile>) -> anyhow::Result<Vec<u32>> {
-        swanomaly_mined_train::real::install_dir(dir).map_err(|e| anyhow!("real-data files: {e}"))?;
         let training = self.training.as_mut().ok_or_else(|| anyhow!("this genesis has no training models"))?;
+        let needed: Vec<u32> = match profile {
+            Some(p) => p.tables.iter().map(|t| t.table_id).collect(),
+            None => training
+                .models
+                .iter()
+                .map(|m| m.table_id)
+                .filter(|id| swanomaly_mined_train::real::real_dim(*id).is_some())
+                .collect(),
+        };
+        swanomaly_mined_train::real::install_tables(dir, &needed).map_err(|e| anyhow!("real-data files: {e}"))?;
         let mut genesis = TrainingGenesis::from(&*training);
         let moved = match profile {
             None => crate::train::use_real_data(&mut genesis),
@@ -818,6 +884,11 @@ impl GenesisFile {
                     }
                 }
             }
+        }
+        let placeholder = hex::encode(swanomaly_mined_train::real::PLACEHOLDER_TESS_HASH);
+        if self.network == "mainnet" && training.real_data.iter().any(|p| p.hash == placeholder) {
+            problems
+                .push("table 8010: the pinned file is the SYNTHETIC PLACEHOLDER, never for a mainnet genesis".into());
         }
         for pin in &training.real_data {
             if !training.models.iter().any(|m| m.table_id == pin.table_id && m.task_version == TASK_VERSION_REAL) {

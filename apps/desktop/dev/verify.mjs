@@ -218,15 +218,19 @@ const screen = (name, label2, scenario = "running", extra, settle = 1500, headin
     await shot(page, label, `${name}-p${i + 1}`, { settle: 600 });
   }
 });
-await screen("ai", "AI trained by you", "running", undefined, 2500, "AI trained", 3);
-await screen("ai-fin-negative", "AI trained by you", "running", async (page) => { await page.getByRole("button", { name: /FIN-01/ }).click(); }, 2000, "AI trained", 1);
-await screen("ai-sw4-reserve", "AI trained by you", "running", async (page) => { await page.getByRole("button", { name: /SWX-04/ }).click(); await page.getByTestId("ai-model").scrollIntoViewIfNeeded(); }, 2000, "AI trained", 2);
-await screen("ai-waiting", "AI trained by you", "ai-waiting", undefined, 2000, "AI trained", 2);
-await screen("ai-before", "AI trained by you", "ai-before", undefined, 2000, "AI trained");
-await screen("ai-one-window", "AI trained by you", "ai-one-window", undefined, 2000, "AI trained");
-await screen("ai-down", "AI trained by you", "ai-down", undefined, 2000, "AI trained");
-await screen("ai-testnet", "AI trained by you", "testnet", undefined, 2000, "AI trained", 2);
+await screen("ai", "AI models", "running", undefined, 2500, "AI models", 3);
+await screen("ai-fin-negative", "AI models", "running", async (page) => { await page.getByRole("button", { name: /FIN-01/ }).click(); }, 2000, "AI models", 1);
+await screen("ai-sw4-reserve", "AI models", "running", async (page) => { await page.getByRole("button", { name: /SWX-04/ }).click(); await page.getByTestId("ai-model").scrollIntoViewIfNeeded(); }, 2000, "AI models", 2);
+await screen("ai-waiting", "AI models", "ai-waiting", undefined, 2000, "AI models", 2);
+await screen("ai-before", "AI models", "ai-before", undefined, 2000, "AI models");
+await screen("ai-eighth", "AI models", "eighth-task", async (page) => { await page.getByText("training only, never mined").first().scrollIntoViewIfNeeded(); }, 2000, "AI models");
+await screen("test-build-network", "Network and pool", "test-build", undefined, 2000, "Network and pool");
+await screen("ai-one-window", "AI models", "ai-one-window", undefined, 2000, "AI models");
+await screen("ai-down", "AI models", "ai-down", undefined, 2000, "AI models");
+await screen("ai-testnet", "AI models", "testnet", undefined, 2000, "AI models", 2);
 await screen("devices", "Devices");
+await screen("devices-cpu-gpu", "Devices", "cpu-gpu", undefined, 6000, "Devices", 3);
+await screen("devices-two-cards", "Devices", "two-cards", undefined, 6000, "Devices", 3);
 await screen("devices-no-gpu-engine", "Devices", "no-gpu-engine", undefined, 6000);
 await screen("devices-card-only", "Devices", "card-only", undefined, 6000);
 await screen("devices-no-gpu", "Devices", "no-gpu");

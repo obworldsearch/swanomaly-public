@@ -206,6 +206,7 @@ mod tests {
                     table_id: *id,
                     code: String::new(),
                     version: 1,
+                    training_only: false,
                     task_version: 2,
                     k: 32,
                     h: 8,

@@ -7,9 +7,9 @@
 
 use swanomaly_primitives::Network;
 use swanomaly_primitives::params::{
-    BPS_DENOMINATOR, ERA_LENGTH, FEE_BURN_BPS,
-    INITIAL_SUBSIDY, LOYALTY_BONUS_BPS, LOYALTY_MIN_PERIODS, LOYALTY_PAYOUT_BLOCKS, LOYALTY_PERIOD_BLOCKS,
-    LOYALTY_WINDOW_BLOCKS, MINING_CAP, REWARD_MATURITY_BLOCKS, ROUND_POOL_BPS_OF_M, SHARE_POOL_SLOTS, WINNER_BPS_OF_M,
+    BPS_DENOMINATOR, ERA_LENGTH, FEE_BURN_BPS, INITIAL_SUBSIDY, LOYALTY_BONUS_BPS, LOYALTY_MIN_PERIODS,
+    LOYALTY_PAYOUT_BLOCKS, LOYALTY_PERIOD_BLOCKS, LOYALTY_WINDOW_BLOCKS, MINING_CAP, REWARD_MATURITY_BLOCKS,
+    ROUND_POOL_BPS_OF_M, SHARE_POOL_SLOTS, WINNER_BPS_OF_M,
 };
 use swanomaly_primitives::state::{FounderVesting, Maturing, TestnetParticipant, TokenomicsParams, Vesting};
 
@@ -283,8 +283,7 @@ pub struct RoundPayout {
 
 /// Each paid share receives floor(pool / max(`paid_count`, `SHARE_POOL_SLOTS`)) (ADR 0168); everything not paid (the rounding remainder
 /// and the slots that were not filled) is carried into the next round pool and stays with the miners.
-/// A block that lists only its builder's own shares therefore pays each of them no more than an honest block would, so omitting the
-/// shares of others gains nothing. With no paid share the whole pool is carried.
+/// With no paid share the whole pool is carried. The builder of the listing block takes `SHARE_PRODUCER_BPS` of each share (ADR 0177).
 #[must_use]
 pub fn round_payout(round_pool: u64, paid_count: Option<u16>) -> RoundPayout {
     match paid_count {
@@ -618,29 +617,21 @@ mod tests {
         assert_eq!(round_payout(651_000_000, None), RoundPayout { per_share: 0, carry: 651_000_000 });
         assert_eq!(round_payout(651_000_000, Some(0)).carry, 651_000_000);
         let p = round_payout(651_000_000, Some(512));
-        assert_eq!(p.per_share, 1_271_484);
+        assert_eq!(p.per_share, 651_000_000 / SHARE_POOL_SLOTS.max(512));
         assert_eq!(p.per_share * 512 + p.carry, 651_000_000);
     }
 
     #[test]
     fn a_share_is_paid_at_most_the_pool_over_the_slots_whatever_the_block_lists() {
-        // ADR 0168: with fewer shares than slots the unfilled slots are carried, so a builder that lists only his own share
-        // gets pool / 64 for it, the same as an honest block that lists all 64, and the rest goes to the next pool.
+        // ADR 0177: the divisor is at least the most shares of a list, so one share is worth the same whatever the list holds,
+        // and what the list does not take stays in the pool.
         let pool = 651_000_000u64;
-        assert_eq!(SHARE_POOL_SLOTS, 64);
         let lone = round_payout(pool, Some(1));
-        assert_eq!(lone.per_share, pool / 64);
-        assert_eq!(lone.carry, pool - pool / 64);
-        let honest = round_payout(pool, Some(64));
-        assert_eq!(honest.per_share, lone.per_share, "omitting the shares of others gains nothing per share");
-        // Above the slots the pool is split as before.
-        let many = round_payout(pool, Some(100));
-        assert_eq!(many.per_share, pool / 100);
-        assert_eq!(many.per_share * 100 + many.carry, pool);
-        // A share can never be paid more than a slot, so a block cannot take more than its listed shares times a slot.
+        assert_eq!(lone.per_share, pool / SHARE_POOL_SLOTS);
+        assert_eq!(lone.carry, pool - pool / SHARE_POOL_SLOTS);
         for n in 1..=128u16 {
             let p = round_payout(pool, Some(n));
-            assert!(p.per_share <= pool / 64);
+            assert_eq!(p.per_share, lone.per_share, "listing fewer shares changes nothing per share");
             assert_eq!(p.per_share * u64::from(n) + p.carry, pool);
         }
     }

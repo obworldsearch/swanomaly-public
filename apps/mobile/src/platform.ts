@@ -96,6 +96,9 @@ export async function forgetPhrase(network: string): Promise<void> {
   await kv.remove(LOCK(network));
 }
 
+/** Whether this phone can keep the phrase behind a fingerprint or face (a password does it on the web). */
+export const canDeviceLock = (): boolean => isWeb || SecureStore.canUseBiometricAuthentication();
+
 /** Biometric confirmation before a rig command or a payment (§17.4). On the web: always true. */
 export async function confirmWithBiometrics(reason: string): Promise<boolean> {
   if (isWeb) return true;

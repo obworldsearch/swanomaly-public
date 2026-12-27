@@ -4,6 +4,8 @@
 //! metrics and the printing. Floating point appears only in the metrics and the printing.
 //!
 //! `real_protocol <data-dir> [out-file]` (private platform only; prints markdown, decides nothing, changes no file).
+//! With `REAL_PROTOCOL_FILE` (one unpinned file) `REAL_PROTOCOL_PREDS=<file>` also writes the per-record predictions of the selected
+//! configuration (format in `write_predictions`), read by `examples/real_paired.rs`: research only, no consensus path, same numbers.
 
 #![allow(
     clippy::print_stdout,
@@ -28,8 +30,15 @@ use swanomaly_mined_train::intnet::{Model, ONE};
 use swanomaly_mined_train::real::{Dataset, install_dir, installed, step_with};
 use swanomaly_primitives::hash::{Hash, tagged_hash, tagged_hash_parts};
 
-const TABLES: [(u32, &str); 5] =
-    [(9_001, "SWX-01"), (1_004, "ATM-04"), (1_003, "ATM-03"), (15_001, "FIN-01"), (23_012, "PHY-12")];
+const TABLES: [(u32, &str); 7] = [
+    (9_001, "SWX-01"),
+    (1_004, "ATM-04"),
+    (1_003, "ATM-03"),
+    (15_001, "FIN-01"),
+    (23_012, "PHY-12"),
+    (4_001, "OCE-01"),
+    (8_002, "SPA-02"),
+];
 const HIDDEN: [usize; 4] = [0, 4, 8, 16];
 /// Learning rates in the order of simplicity of the protocol: the default first.
 const LRS: [i64; 3] = [32_768, 16_384, 65_536];
@@ -256,6 +265,38 @@ fn held_curve(ds: &Dataset, held: &[Rec], table: u32, cfg: Cfg, schedule: bool, 
         .collect()
 }
 
+/// The Q16.16 prediction of the model of configuration `cfg` after 4,000 chain steps, for every held-out record, one vector per history.
+fn held_predictions(ds: &Dataset, held: &[Rec], table: u32, cfg: Cfg) -> Vec<Vec<i64>> {
+    (1..=HISTORIES)
+        .map(|h| {
+            let mut out = Vec::new();
+            train_run(&Source::Chain(ds), table, ds.dim(), cfg, h, false, 4_000, |s, m| {
+                if s == 4_000 {
+                    out = held.iter().map(|(f, _)| m.predict(f)).collect();
+                }
+            });
+            out
+        })
+        .collect()
+}
+
+/// File "PRD1" (little endian): magic, histories u32, records u32, training base rate Q16 i64, then the records' labels (u8 each), then for
+/// each history the predictions (i32 Q16 each). Read by `examples/real_paired.rs`.
+fn write_predictions(path: &str, ds: &Dataset, held: &[Rec], preds: &[Vec<i64>]) {
+    let mut b = Vec::with_capacity(24 + held.len() * (1 + 4 * preds.len()));
+    b.extend_from_slice(b"PRD1");
+    b.extend_from_slice(&(preds.len() as u32).to_le_bytes());
+    b.extend_from_slice(&(held.len() as u32).to_le_bytes());
+    b.extend_from_slice(&ds.train_rate_q16().to_le_bytes());
+    b.extend(held.iter().map(|r| u8::from(r.1)));
+    for p in preds {
+        for &q in p {
+            b.extend_from_slice(&i32::try_from(q).expect("a Q16 probability").to_le_bytes());
+        }
+    }
+    std::fs::write(path, b).expect("write the predictions file");
+}
+
 fn at(curve: &Curve, steps: usize) -> Vec<&Eval> {
     curve.iter().map(|h| &h.iter().find(|(s, _)| *s == steps).expect("checkpoint").1).collect()
 }
@@ -401,6 +442,35 @@ fn run_table(ds: &Dataset, table: u32, name: &str) -> String {
                 );
             }
         }
+    }
+
+    // 3b. research only, off by default: the per-record predictions of the selected configuration (an internal working paper
+    // section 4 and the two protocols of the same date). Nothing above or below depends on it; the printed numbers do not change with it on.
+    if let (Ok(path), Ok(_)) = (std::env::var("REAL_PROTOCOL_PREDS"), std::env::var("REAL_PROTOCOL_FILE")) {
+        let preds = held_predictions(ds, &held, table, cfgs[chosen]);
+        // the skill recomputed from the written predictions must equal the skill of the table above, history by history
+        let from_curve = skills(&at(&curves[chosen], 4_000));
+        let rate = ds.train_rate_q16();
+        let from_preds: Vec<f64> = preds
+            .iter()
+            .map(|p| {
+                let (m, c) =
+                    p.iter().zip(&held).fold((0u128, 0u128), |a, (&q, r)| (a.0 + sq(q, r.1), a.1 + sq(rate, r.1)));
+                skill(m, c)
+            })
+            .collect();
+        assert!(
+            from_curve.iter().zip(&from_preds).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "the written predictions do not reproduce the skills of the table"
+        );
+        write_predictions(&path, ds, &held, &preds);
+        let _ = writeln!(
+            out,
+            "\nPredictions of the selected configuration {} at 4,000 steps written to `{}` (5 histories x {} held-out records); the skills recomputed from them equal the table above bit for bit.\n",
+            cfgs[chosen].name(),
+            path,
+            held.len()
+        );
     }
 
     // 4. the research-only schedule on the selected configuration

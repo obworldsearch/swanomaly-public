@@ -75,6 +75,6 @@ test("no code of the app imports the fixture, and the discovery files hold no ba
   }
   for (const f of own.filter((x) => /discover|disc-/.test(x.replaceAll("\\", "/")))) {
     const text = readFileSync(f, "utf8");
-    assert.doesNotMatch(text, new RegExp(BANNED + "|calibrat|provisional curves|10\\^8|\\bneb\\b", "i"), f);
+    assert.doesNotMatch(text, new RegExp(BANNED + "|calibrat|provisional curves|10\\^8|\\bn" + "eb\\b", "i"), f);
   }
 });

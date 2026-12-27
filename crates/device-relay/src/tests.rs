@@ -119,11 +119,17 @@ fn a_pairing_offer_expires_and_is_good_for_one_pairing() {
     assert_eq!(pair(&mut late, 1_000 + PAIRING_WINDOW_SECS, &first).err(), Some(PairingError::CodeExpired));
     // A handshake that fails (wrong key) does not use the code up.
     let mut open = PairingOffer::new("ws://relay", RIG, 1_000);
-    let (init, hello) = Initiator::start(PHONE, &first, &Peer::from_code(&PairingCode::new("ws://relay", RIG))).unwrap();
+    let (init, hello) =
+        Initiator::start(PHONE, &first, &Peer::from_code(&PairingCode::new("ws://relay", RIG))).unwrap();
     let (resp, reply) = open.answer(1_001, RIG, &rig_key, &Envelope::decode(&hello).unwrap()).unwrap();
-    let (_, finish) = init.finish(&Envelope::decode(&reply).unwrap(), &Peer::from_code(&PairingCode::new("ws://relay", RIG))).unwrap();
+    let (_, finish) = init
+        .finish(&Envelope::decode(&reply).unwrap(), &Peer::from_code(&PairingCode::new("ws://relay", RIG)))
+        .unwrap();
     let mut rig_peer = Peer { mailbox: PHONE, psk: open.code().psk, pinned: None, announced: None };
-    assert!(matches!(open.complete(1_002, resp, &Envelope::decode(&finish).unwrap(), &mut rig_peer), Err(PairingError::Noise(_))));
+    assert!(matches!(
+        open.complete(1_002, resp, &Envelope::decode(&finish).unwrap(), &mut rig_peer),
+        Err(PairingError::Noise(_))
+    ));
     assert!(open.is_open(1_003));
 }
 
@@ -224,9 +230,15 @@ async fn a_signature_made_for_another_relay_is_refused() {
     let Some(Ok(Message::Text(t))) = ws.next().await else { panic!("no challenge") };
     let Frame::Challenge(c) = serde_json::from_str(&t).unwrap() else { panic!("not a challenge") };
     let challenge: [u8; 32] = hex::decode(c).unwrap().try_into().unwrap();
-    let auth = Frame::Auth { key: hex::encode(k.public_key()), sig: hex::encode(k.sign(&auth_message("rogue.example", &challenge))) };
+    let auth = Frame::Auth {
+        key: hex::encode(k.public_key()),
+        sig: hex::encode(k.sign(&auth_message("rogue.example", &challenge))),
+    };
     ws.send(Message::Text(serde_json::to_string(&auth).unwrap().into())).await.unwrap();
-    assert!(!matches!(ws.next().await, Some(Ok(Message::Text(t))) if t.contains("ready")), "a signature for another relay opened a mailbox");
+    assert!(
+        !matches!(ws.next().await, Some(Ok(Message::Text(t))) if t.contains("ready")),
+        "a signature for another relay opened a mailbox"
+    );
     // The same device signing for this relay is let in.
     assert!(RelayClient::connect(&url, &k).await.is_ok());
 }
@@ -243,7 +255,10 @@ fn a_relay_is_named_by_its_host_and_non_default_port() {
     }
     // Known answer, also checked by the phone's TypeScript (packages/pairing).
     assert_ne!(auth_message("a", &[7; 32]), auth_message("b", &[7; 32]));
-    assert_eq!(hex::encode(auth_message("relay.example", &[7; 32])), "b1541f5ce3eeeaa73cf1ea071cff26a7587d33b2fa9d4b653a958585283e9c0f");
+    assert_eq!(
+        hex::encode(auth_message("relay.example", &[7; 32])),
+        "b1541f5ce3eeeaa73cf1ea071cff26a7587d33b2fa9d4b653a958585283e9c0f"
+    );
 }
 
 #[tokio::test]
@@ -338,7 +353,8 @@ async fn mailbox_order_and_unpop(store: Store) {
 /// Review 2026-12-19, F7: the cap holds when many clients push at once, and each message has its own age (a push does not renew the old ones).
 async fn mailbox_cap_and_age(store: Store) {
     let store = std::sync::Arc::new(store);
-    let limits = RelayLimits { mailbox_messages: 10, message_ttl: Duration::from_millis(1_500), ..RelayLimits::default() };
+    let limits =
+        RelayLimits { mailbox_messages: 10, message_ttl: Duration::from_millis(1_500), ..RelayLimits::default() };
     let id = [11u8; 16];
     while store.pop(&id, &limits).await.unwrap().is_some() {}
     let mut tasks = Vec::new();
@@ -482,6 +498,8 @@ async fn behind_a_trusted_proxy_the_connection_limit_counts_each_client() {
     let mut relay = Relay::new(Store::memory());
     relay.proxies = swanomaly_rpc::proxy::TrustedProxies::parse(&["127.0.0.1"]).unwrap();
     relay.sessions = swanomaly_rpc::connections::ConnectionCap::new(1_000, 1_000);
+    // Ten connections and no refill: the count does not depend on how fast they are made.
+    relay.connections = swanomaly_rpc::server::RateLimiter::new(10, 0);
     let url = start_relay(relay).await;
     let mut kept = Vec::new();
     let mut codes = Vec::new();
@@ -497,8 +515,10 @@ async fn behind_a_trusted_proxy_the_connection_limit_counts_each_client() {
 
 #[tokio::test]
 async fn an_untrusted_peer_cannot_spoof_the_connection_limit() {
-    // Default relay: no trusted proxy, so the header means nothing.
-    let url = start(Store::memory(), RelayLimits::default()).await;
+    // Default relay but for the refill: no trusted proxy, so the header means nothing.
+    let mut relay = Relay::new(Store::memory());
+    relay.connections = swanomaly_rpc::server::RateLimiter::new(10, 0);
+    let url = start_relay(relay).await;
     let mut kept = Vec::new();
     let mut codes = Vec::new();
     for i in 0..12 {
@@ -537,7 +557,10 @@ async fn the_memory_store_caps_the_number_of_mailboxes() {
     for i in 0..3u8 {
         store.push(&[i; 16], b"x".to_vec(), &limits).await.unwrap();
     }
-    assert!(matches!(store.push(&[9; 16], b"x".to_vec(), &limits).await, Err(crate::store::StoreError::Busy)), "a fourth mailbox is refused");
+    assert!(
+        matches!(store.push(&[9; 16], b"x".to_vec(), &limits).await, Err(crate::store::StoreError::Busy)),
+        "a fourth mailbox is refused"
+    );
     store.push(&[0; 16], b"y".to_vec(), &limits).await.unwrap();
     assert_eq!(store.pop(&[1; 16], &limits).await.unwrap().as_deref(), Some(&b"x"[..]));
     store.push(&[9; 16], b"x".to_vec(), &limits).await.unwrap();

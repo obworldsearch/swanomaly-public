@@ -1,1 +1,1 @@
-"""Swanomaly models in Python (spec §14). Private company property (§14.6)."""
+"""Swanomaly models in Python (spec §14)."""

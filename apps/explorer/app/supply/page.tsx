@@ -3,7 +3,7 @@
 // figures describe test coins: the page says so.
 import type { Metadata } from "next";
 
-import { Amount, Badge, ErrorState, StatTile } from "@swanomaly/ui/components";
+import { Amount, Badge, StatTile } from "@swanomaly/ui/components";
 import type { Supply } from "@swanomaly/sdk";
 
 import { Crumbs } from "@/components/Crumbs";
@@ -13,6 +13,7 @@ import { figure } from "@/lib/format";
 import { detectNetwork } from "@/lib/net-load";
 
 import "../net.css";
+import { LoadError } from "@/components/Phase";
 
 export const metadata: Metadata = { title: "Supply" };
 export const dynamic = "force-dynamic";
@@ -32,12 +33,12 @@ function lines(s: Supply): Line[] {
     { group: "Supply", label: "Created in total", what: "Every coin created so far, from mining and the testnet programme.", value: s.created_supply },
     { group: "Supply", label: "Total supply", what: "Created minus burned.", value: s.total_supply },
     { group: "Supply", label: "Circulating supply", what: "Total supply minus the amounts still vesting and the protocol pools below (ADR 0106).", value: s.circulating_supply },
-    { group: "Supply", label: "Burned", what: "Removed for good: half of every transaction fee goes to the burn account.", value: s.burned },
+    { group: "Supply", label: "Burned", what: "Removed for good: half of every transaction fee and half of every table sponsorship go to the burn account.", value: s.burned },
     { group: "Held back", label: "Development Fund, still vesting", what: "The locked part of the fund's share: 20 % of each credit vests over 262,800 blocks and unlocks by itself.", value: s.founder_vesting_locked },
     { group: "Held back", label: "Testnet programme, still vesting", what: "Payouts of the testnet programme that have not unlocked yet.", value: s.testnet_vesting_locked },
     { group: "Held back", label: "Loyalty bonuses, still vesting", what: "Loyalty bonuses that have not unlocked yet.", value: s.loyalty_locked },
     { group: "Protocol pools", label: "Sponsorship pool", what: "Coins that sponsors put behind tables.", value: s.sponsorship_pool },
-    { group: "Protocol pools", label: "Share pool", what: "The share pool of the last block, paid to its share holders by the next one.", value: s.round_pool },
+    { group: "Protocol pools", label: "Share pool", what: "The reserve that pays shares: each share a block lists takes 1/1,024 of it.", value: s.round_pool },
     { group: "Protocol pools", label: "Fund operations balance", what: "The free part of the Development Fund's share. It is public and counts as circulating.", value: s.operations_balance },
   ];
 }
@@ -73,9 +74,9 @@ export default async function SupplyPage() {
         </header>
       </div>
       {s === null ? (
-        <ErrorState title="The supply figures did not load" headingLevel={2}>
+        <LoadError title="The supply figures did not load" headingLevel={2}>
           The explorer could not reach the public API. Nothing is shown rather than a guess. Reload the page to try again.
-        </ErrorState>
+        </LoadError>
       ) : (
         <>
           <section className="net-hero" data-variant="band" aria-labelledby="cap-h">
@@ -141,7 +142,7 @@ export default async function SupplyPage() {
               Where each block&apos;s new coins go
             </h2>
             <p className="t-lead">
-              Every subsidy is split: 10 % to the Development Fund, for life, and 90 % to miners. Of the miners&apos; 90 %, the block winner earns 30 % plus half of the fees, and 70 % goes to a share pool, paid in the next block to the paid shares of the round. The other half of the fees is burned. The fund pays one fixed wallet set in the genesis block, so the amounts it receives are public on every block.
+              Every subsidy is split: 10 % to the Development Fund, for life, and 90 % to miners. Of the miners&apos; 90 %, the block winner earns 30 % plus half of the fees, and 70 % goes to a share pool. A block pays the shares of its own round that it lists, each worth 1/1,024 of the pool, half to the miner of the share and half to the builder of the block. The other half of the fees is burned. The fund pays one fixed wallet set in the genesis block, so the amounts it receives are public on every block.
             </p>
             <p className="card-note">This is how the protocol splits coins, not a promise of any amount, price or return.</p>
           </section>

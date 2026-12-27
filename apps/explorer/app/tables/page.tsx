@@ -2,7 +2,7 @@
 // draw it has, and the AI model it trains.
 import type { Metadata } from "next";
 
-import { ErrorState, EmptyState } from "@swanomaly/ui/components";
+import { EmptyState } from "@swanomaly/ui/components";
 import { fetchAiHistory } from "@swanomaly/sdk/ai-history";
 import type { Table } from "@swanomaly/sdk";
 import { FAMILY_NAMES } from "@swanomaly/ui";
@@ -11,12 +11,13 @@ import { AiLiveProvider } from "@/components/ai-live";
 import { Crumbs } from "@/components/Crumbs";
 import { DataTable, type Col } from "@/components/DataTable";
 import { TablesBoard } from "@/components/tables-board";
-import { api, publicApiBase } from "@/lib/api";
+import { api, publicApiBase, serverFetch } from "@/lib/api";
 import { famClass } from "@/lib/activity";
 import { networkKind } from "@/lib/ai";
 import { figure } from "@/lib/format";
 
 import "@/components/ai.css";
+import { LoadError } from "@/components/Phase";
 
 export const metadata: Metadata = { title: "Tables", description: "The science tables miners explore, each with its own small AI model." };
 export const dynamic = "force-dynamic";
@@ -42,7 +43,7 @@ export default async function Tables() {
       .network()
       .then((n) => n.node?.chain_id ?? null)
       .catch(() => null),
-    fetchAiHistory(process.env.SWANOMALY_API ?? base),
+    fetchAiHistory(process.env.SWANOMALY_API ?? base, serverFetch),
   ]);
   const net = networkKind(chainId === null ? null : { node: { chain_id: chainId } });
   const active = tables?.filter((t) => t.status === "active") ?? [];
@@ -58,14 +59,14 @@ export default async function Tables() {
         <h1 className="t-headline">Tables{tables ? ` (${figure(tables.length)})` : ""}</h1>
         <p className="t-lead">
           Each block is won on one table: a scientific simulation that miners run. A table is drawn for every block in proportion to its weight
-          {equal ? `, and here they all weigh the same, so each is drawn one block in ${figure(active.length)}` : ""}. Every table also trains a small AI model of its own.
+          {equal ? `, and here they all weigh the same, so each is drawn one block in ${figure(active.length)}` : ""}. Every table also trains a small AI model of its own. A table of weight 0 is training only: it is never drawn and no miner works on it.
           {net !== null && net !== "mainnet" ? ` This is the ${net}'s registry: it lists its own tables, not the mainnet launch set.` : ""}
         </p>
       </header>
       {tables === null ? (
-        <ErrorState title="The registry did not load" headingLevel={2}>
+        <LoadError title="The registry did not load" headingLevel={2}>
           The explorer could not reach the public API. Reload the page to try again.
-        </ErrorState>
+        </LoadError>
       ) : tables.length === 0 ? (
         <EmptyState title="The registry is empty" icon="layers" headingLevel={2}>
           Tables appear here once the chain lists them.

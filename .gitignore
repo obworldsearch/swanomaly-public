@@ -30,3 +30,4 @@ apps/desktop/src-tauri/gen/
 apps/mobile/android/
 /.work/
 /crates/engine-cuda/out/
+enterprise/target/

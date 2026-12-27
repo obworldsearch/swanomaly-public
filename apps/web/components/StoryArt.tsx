@@ -145,14 +145,14 @@ export function ReplayArt() {
   );
 }
 
-/** Chapter 5: planned, not built. A dashed model, fed by the chain, drawn as an intention and labelled as one. */
+/** Chapter 5: the small model whose state is part of the chain, stepped by every node. */
 export function AiArt() {
   return (
     <figure className="sa sa-ai">
-      <svg viewBox="0 0 480 360" role="img" aria-label="A dashed box labelled planned, not built: a small model whose state would be part of the chain, linked by a dashed line to a row of blocks." focusable="false">
-        <rect className="sa-planned" x="96" y="52" width="288" height="136" rx="12" />
+      <svg viewBox="0 0 480 360" role="img" aria-label="A box labelled model state, part of the chain: a small model linked to a row of blocks." focusable="false">
+        <rect className="sa-box" x="96" y="52" width="288" height="136" rx="12" />
         <text className="sa-label is-strong" x="240" y="88" textAnchor="middle">MODEL STATE</text>
-        <text className="sa-label" x="240" y="112" textAnchor="middle">planned, not built</text>
+        <text className="sa-label" x="240" y="112" textAnchor="middle">part of the chain</text>
         {[0, 1, 2, 3, 4, 5, 6, 7].map((k) => (
           <rect key={k} className="sa-cell" x={128 + k * 29} y="136" width="21" height="21" rx="4" />
         ))}
@@ -164,12 +164,12 @@ export function AiArt() {
         <line className="sa-axis" x1="30" y1="276" x2="450" y2="276" />
         <text className="sa-label" x="240" y="332" textAnchor="middle">no gradient is sent over the network</text>
       </svg>
-      <figcaption className="sr-only">Planned, not built: a model whose state would follow from the chain, with no result promised.</figcaption>
+      <figcaption className="sr-only">The model’s state follows from the chain: every node takes the same step, and no gradient is sent over the network. No result is promised.</figcaption>
     </figure>
   );
 }
 
-/** Chapter 6: public attempts, the AI proposes (planned), the founder confirms. */
+/** Chapter 6: public attempts, an analysis tool that would only propose (planned, none runs today), the founder confirms. */
 export function StudyArt() {
   return (
     <figure className="sa sa-study">
@@ -188,7 +188,7 @@ export function StudyArt() {
         <text className="sa-label is-strong" x="396" y="192" textAnchor="middle">CONFIRMS</text>
         <text className="sa-label sa-miners" x="240" y="300" textAnchor="middle">miners get their rewards and no right over any result</text>
       </svg>
-      <figcaption className="sr-only">Public attempts are studied by an AI that proposes. Only the founder confirms a discovery. Miners get their rewards and no right over any result.</figcaption>
+      <figcaption className="sr-only">Attempts are public. No automated analysis runs today: an AI that only proposes is planned. Only the founder confirms a discovery. Miners get their rewards and no right over any result.</figcaption>
     </figure>
   );
 }

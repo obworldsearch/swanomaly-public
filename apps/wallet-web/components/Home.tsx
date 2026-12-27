@@ -4,6 +4,7 @@
 import { ago, swnm } from "@swanomaly/ui";
 import { Button, ErrorState, LiveIndicator } from "@swanomaly/ui/components";
 import { Trail, balanceTrail } from "@swanomaly/ui/wallet";
+import { LOCKED_NOTE } from "@swanomaly/wallet";
 
 import { useActive } from "../lib/active.tsx";
 import { classicalUsed, useChain } from "../lib/chain.tsx";
@@ -25,7 +26,9 @@ export function Home({ session, go }: { session: Session; go: (v: View) => void 
   const txs = kind === "hybrid" ? chain.hybridTxs : chain.classicalTxs;
   const live = error ? "offline" : hybrid ? "live" : "connecting";
   const received = useReceived(acct?.balance ?? null, address);
-  const trail = acct && txs ? balanceTrail(acct.balance, txs, address) : null;
+  // The trail is rebuilt from payments only: with mining rewards in the balance it would draw values that never were.
+  const mined = chain.earnings === null || chain.earnings.length > 0 || (acct !== null && acct.spendable !== acct.balance);
+  const trail = acct && txs && !mined ? balanceTrail(acct.balance, txs, address) : null;
   const note = networkNote(session.network);
   const empty = rows !== null && rows.length === 0 && acct !== null && acct.balance === 0;
 
@@ -52,7 +55,11 @@ export function Home({ session, go }: { session: Session; go: (v: View) => void 
               <span aria-hidden="true" className="w-arrived__pulse" />+{swnm(received)} just arrived
             </p>
           ) : null}
-          {acct && acct.spendable !== acct.balance ? <p className="w-hero__sub">Spendable now: {swnm(acct.spendable)}</p> : null}
+          {acct && acct.spendable !== acct.balance ? (
+            <p className="w-hero__sub" data-testid="spendable">
+              Spendable now: {swnm(acct.spendable)}. {LOCKED_NOTE}
+            </p>
+          ) : null}
           {!acct && error ? (
             <p className="w-hero__sub" data-testid="balance-unknown">
               Your balance could not be read, so it is not shown. It is not zero: it is unknown.

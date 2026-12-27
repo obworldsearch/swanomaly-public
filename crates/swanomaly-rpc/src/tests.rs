@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use swanomaly_primitives::block::{Block, BlockHeader};
+use swanomaly_primitives::block::{Block, BlockHeader, ShareLeaf};
 use swanomaly_primitives::hash::Hash;
 use swanomaly_primitives::state::{Account, TableState};
 use swanomaly_primitives::transaction::SignedTransaction;
@@ -14,10 +14,10 @@ use swanomaly_primitives::{Address, Network};
 use crate::server::RateLimiter;
 use crate::{
     AccountInfo, Backend, BlockId, DifficultyInfo, DrawInfo, NetworkInfo, RpcError, TemplateInfo, TipEvent, codes,
-    handle_body,
+    handle_body, handle_body_from,
 };
 
-struct Mock;
+pub(crate) struct Mock;
 
 impl Backend for Mock {
     fn chain_id(&self) -> u32 {
@@ -58,8 +58,22 @@ impl Backend for Mock {
             hash_bits: 3 * 65_536,
         })
     }
+    /// Puts the client it was told into the height, so that a test can read it from the reply.
+    fn template_for(&self, miner: Address, client: Option<IpAddr>) -> Result<TemplateInfo, RpcError> {
+        let mut info = self.template(miner)?;
+        if let Some(IpAddr::V4(v4)) = client
+            && !v4.is_loopback()
+        {
+            info.template.height = u64::from(u32::from(v4));
+        }
+        Ok(info)
+    }
     fn submit_block(&self, _: Block) -> Result<(Hash, String), RpcError> {
         Err(RpcError::internal("unused"))
+    }
+    /// Answers with the client it was told, so that a test can read it from the reply.
+    fn submit_share_from(&self, _: ShareLeaf, client: Option<IpAddr>) -> Result<(Hash, String), RpcError> {
+        Ok(([0; 32], client.map_or_else(|| "none".into(), |ip| ip.to_string())))
     }
     fn registry(&self) -> Result<Vec<TableState>, RpcError> {
         Ok(Vec::new())
@@ -144,6 +158,26 @@ fn methods_answer_with_results_and_errors() {
 }
 
 #[test]
+fn a_share_is_handed_over_with_the_address_of_its_caller() {
+    let miner = Address::from_ed25519_public_key(&[9; 32]);
+    let leaf = ShareLeaf {
+        template: Mock.template(miner).unwrap().template,
+        nonce: [1; 32],
+        trace_digest: [2; 32],
+        ticket: [3; 32],
+    };
+    let raw = hex::encode(swanomaly_primitives::hash::encode(&leaf).unwrap());
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "submit_share", "params": {"raw": raw}});
+    let client = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+    let one = handle_body_from(&Mock, body.to_string().as_bytes(), false, Some(client)).unwrap();
+    assert_eq!(one["result"]["status"], "203.0.113.7");
+    let batch = json!([body]);
+    let many = handle_body_from(&Mock, batch.to_string().as_bytes(), false, Some(client)).unwrap();
+    assert_eq!(many[0]["result"]["status"], "203.0.113.7");
+    assert_eq!(call(&body).unwrap()["result"]["status"], "none");
+}
+
+#[test]
 fn json_rpc_framing() {
     let r = handle_body(&Mock, b"{not json", false).unwrap();
     assert_eq!(r["error"]["code"], codes::PARSE_ERROR);
@@ -169,6 +203,37 @@ fn rate_limiter_refills() {
     assert!(!limiter.allow(ip, t0));
     assert!(limiter.allow(ip, t0 + Duration::from_millis(100)), "10 per second refills one token in 100 ms");
     assert!(limiter.allow(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), t0), "buckets are per IP");
+}
+
+/// A flood of one client over 10 s of synthetic time: 200 at once and then 50 a second, whatever the gap between its calls. Counted in
+/// whole milliseconds with the remainder dropped, a client calling more than once a millisecond was served 200 calls and then none.
+#[test]
+fn the_refill_does_not_depend_on_how_often_a_client_calls() {
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    for gap_us in [100u64, 500, 999, 1_500, 1_900, 5_000] {
+        let limiter = RateLimiter::new(200, 50);
+        let t0 = Instant::now();
+        let served = (0..=10_000_000 / gap_us)
+            .map(|i| i * gap_us)
+            .take_while(|at| *at < 10_000_000)
+            .filter(|at| limiter.allow(ip, t0 + Duration::from_micros(*at)))
+            .count();
+        // The last call is just short of 10 s: 499 whole tokens came back after the burst.
+        assert_eq!(served, 699, "one call every {gap_us} us");
+    }
+}
+
+/// Two threads read the clock and then take the lock in the other order: the older time must not put the bucket back.
+#[test]
+fn a_time_older_than_the_last_one_earns_nothing_twice() {
+    let limiter = RateLimiter::new(1, 10);
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let t0 = Instant::now();
+    let later = t0 + Duration::from_millis(100);
+    assert!(limiter.allow(ip, t0));
+    assert!(limiter.allow(ip, later), "one token came back");
+    assert!(!limiter.allow(ip, t0), "a late caller finds the bucket empty");
+    assert!(!limiter.allow(ip, later), "and the same 100 ms is not paid again");
 }
 
 #[test]
@@ -222,14 +287,14 @@ async fn grpc_serves_the_same_methods() {
 
     // Swanomaly Work Protocol: the stream opens with a template for the requested miner.
     let miner = Address::from_ed25519_public_key(&[5; 32]);
-    let req = pb::TemplateRequest { miner: miner.encode(Network::Devnet).unwrap() };
+    let req = pb::TemplateRequest { miner: miner.encode(Network::Devnet).unwrap(), ..Default::default() };
     let mut work = node.subscribe_work(req).await.unwrap().into_inner();
     let first = tokio::time::timeout(Duration::from_secs(5), work.message()).await.unwrap().unwrap().unwrap();
     assert_eq!((first.height, first.table_id, first.hash_bits), (5, 1011, 3 * 65_536));
     let template: swanomaly_primitives::block::Template = borsh::from_slice(&first.template).unwrap();
     assert_eq!(template.miner, miner);
     assert_eq!(first.template_hash, template.hash().unwrap().to_vec());
-    let bad = node.subscribe_work(pb::TemplateRequest { miner: "not-an-address".into() }).await;
+    let bad = node.subscribe_work(pb::TemplateRequest { miner: "not-an-address".into(), ..Default::default() }).await;
     assert_eq!(bad.unwrap_err().code(), tonic::Code::InvalidArgument);
 
     let mut admin = pb::admin_client::AdminClient::connect(url).await.unwrap();
@@ -240,12 +305,12 @@ async fn grpc_serves_the_same_methods() {
     assert_eq!((pending.pending, pending.depth), (true, 800));
 }
 
-/// A gRPC node behind a proxy list; the calls come from the loopback address.
-async fn grpc_behind(proxies: &[&str]) -> crate::grpc::pb::node_client::NodeClient<tonic::transport::Channel> {
+/// A gRPC node on these routes; the calls of a test come from the loopback address.
+async fn grpc_on(
+    routes: tonic::service::Routes,
+) -> crate::grpc::pb::node_client::NodeClient<tonic::transport::Channel> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let proxies = crate::proxy::TrustedProxies::parse(proxies).unwrap();
-    let routes = crate::grpc::routes_behind(std::sync::Arc::new(Mock), None, proxies);
     tokio::spawn(async move {
         tonic::transport::Server::builder()
             .add_routes(routes)
@@ -254,6 +319,17 @@ async fn grpc_behind(proxies: &[&str]) -> crate::grpc::pb::node_client::NodeClie
             .unwrap();
     });
     crate::grpc::pb::node_client::NodeClient::connect(format!("http://{addr}")).await.unwrap()
+}
+
+/// A gRPC node behind a proxy list whose buckets hold `burst` calls and never refill, so what a test sees depends on the calls it makes and
+/// not on how long the machine takes to make them.
+async fn grpc_behind(
+    proxies: &[&str],
+    burst: u32,
+) -> crate::grpc::pb::node_client::NodeClient<tonic::transport::Channel> {
+    let proxies = crate::proxy::TrustedProxies::parse(proxies).unwrap();
+    let limiter = RateLimiter::new(burst, 0);
+    grpc_on(crate::grpc::routes_limited(std::sync::Arc::new(Mock), None, proxies, limiter)).await
 }
 
 /// One `get_network_info` call claiming to come from `client`; true when it was not rate limited.
@@ -274,28 +350,65 @@ async fn grpc_call_as(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn grpc_behind_a_trusted_proxy_limits_each_client_separately() {
-    let mut node = grpc_behind(&["127.0.0.1"]).await;
-    let mut refused = 0;
-    for _ in 0..230 {
-        refused += usize::from(!grpc_call_as(&mut node, "203.0.113.1").await);
+    let mut node = grpc_behind(&["127.0.0.1"], 3).await;
+    let mut served = Vec::new();
+    for _ in 0..5 {
+        served.push(grpc_call_as(&mut node, "203.0.113.1").await);
     }
-    assert!(refused > 0, "the burst of 200 is spent by one client");
+    assert_eq!(served, [true, true, true, false, false], "the burst is spent by one client");
     assert!(grpc_call_as(&mut node, "203.0.113.2").await, "another client behind the proxy is not limited");
+    assert!(
+        !grpc_call_as(&mut node, "198.51.100.7, 203.0.113.1").await,
+        "what the client wrote left of the proxy's entry is not its key"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn grpc_ignores_the_header_of_a_peer_that_is_not_a_trusted_proxy() {
     // The default (nobody trusted) and a list that does not hold the caller behave the same: one bucket per socket peer.
     for list in [&[][..], &["10.0.0.0/8"][..]] {
-        let mut node = grpc_behind(list).await;
-        for i in 0..230 {
-            grpc_call_as(&mut node, &format!("203.0.113.{}", i % 200)).await;
+        let mut node = grpc_behind(list, 3).await;
+        let mut served = Vec::new();
+        for i in 0..8 {
+            served.push(grpc_call_as(&mut node, &format!("203.0.113.{i}")).await);
         }
-        assert!(
-            !grpc_call_as(&mut node, "198.51.100.7").await,
-            "a spoofed address did not buy a fresh bucket ({list:?})"
+        assert_eq!(
+            served,
+            [true, true, true, false, false, false, false, false],
+            "a spoofed address bought a fresh bucket ({list:?})"
         );
     }
+}
+
+/// A node shares its template builds by client: both gRPC calls that build one must tell it the client behind the proxy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_tells_the_backend_which_client_asks_for_a_template() {
+    let mut node = grpc_behind(&["127.0.0.1"], 3).await;
+    let miner = Address::from_ed25519_public_key(&[1; 32]).encode(Network::Devnet).unwrap();
+    let client = Ipv4Addr::new(203, 0, 113, 9);
+    let request = || {
+        let mut req =
+            tonic::Request::new(crate::grpc::pb::TemplateRequest { miner: miner.clone(), ..Default::default() });
+        req.metadata_mut().insert("x-forwarded-for", client.to_string().parse().unwrap());
+        req
+    };
+    let expected = u64::from(u32::from(client));
+    assert_eq!(node.get_template(request()).await.unwrap().into_inner().height, expected);
+    let mut work = node.subscribe_work(request()).await.unwrap().into_inner();
+    assert_eq!(work.message().await.unwrap().unwrap().height, expected);
+}
+
+/// The routes a node serves, on the real clock: a burst of 200 and then 50 a second. Both bounds hold on a machine of any speed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grpc_serves_the_burst_and_no_more_than_the_refill() {
+    let mut node = grpc_on(crate::grpc::routes(std::sync::Arc::new(Mock), None)).await;
+    let start = Instant::now();
+    let mut served = 0u128;
+    for _ in 0..600 {
+        served += u128::from(grpc_call_as(&mut node, "203.0.113.1").await);
+    }
+    let most = 200 + start.elapsed().as_millis() * 50 / 1_000;
+    assert!((200..=most.min(600)).contains(&served), "served {served}, at most {most}");
 }
 
 /// Posts `body` to the JSON-RPC server over a raw socket and returns the HTTP status code (0 if none was read).
@@ -369,7 +482,11 @@ async fn ws_open(addr: std::net::SocketAddr) -> tokio::net::TcpStream {
         assert_ne!(n, 0, "the server closed during the handshake");
         response.extend_from_slice(&buf[..n]);
     }
-    assert!(String::from_utf8_lossy(&response).contains(" 101 "), "upgrade refused: {}", String::from_utf8_lossy(&response));
+    assert!(
+        String::from_utf8_lossy(&response).contains(" 101 "),
+        "upgrade refused: {}",
+        String::from_utf8_lossy(&response)
+    );
     stream
 }
 
@@ -418,7 +535,9 @@ async fn a_websocket_message_above_the_body_limit_closes_the_connection() {
     let mut bad = ws_open(addr).await;
     let _ = bad.write_all(&ws_text_frame(&big)).await;
     let mut first = [0u8; 1];
-    let read = tokio::time::timeout(std::time::Duration::from_secs(10), bad.read(&mut first)).await.expect("the server did not react");
+    let read = tokio::time::timeout(std::time::Duration::from_secs(10), bad.read(&mut first))
+        .await
+        .expect("the server did not react");
     let answered = matches!(read, Ok(1) if first[0] == 0x81);
     assert!(!answered, "a message above the limit must not be served");
 }

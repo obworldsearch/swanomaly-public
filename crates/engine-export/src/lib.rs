@@ -70,12 +70,16 @@ pub use engine_cuda_driver as cuda_driver;
 #[macro_export]
 macro_rules! cuda_driver_backend {
     ($name:literal) => {
-        static SWN_CUDA_BACKEND: $crate::cuda_driver::TableBackend = $crate::cuda_driver::TableBackend::new(include_bytes!(concat!(
-            env!("SWN_CUDA_DIR", "feature `cuda` needs SWN_CUDA_DIR (crates/engine-cuda/out, from tools/build-cuda-fatbins.sh)"),
-            "/",
-            $name,
-            ".fatbin"
-        )));
+        static SWN_CUDA_BACKEND: $crate::cuda_driver::TableBackend =
+            $crate::cuda_driver::TableBackend::new(include_bytes!(concat!(
+                env!(
+                    "SWN_CUDA_DIR",
+                    "feature `cuda` needs SWN_CUDA_DIR (crates/engine-cuda/out, from tools/build-cuda-fatbins.sh)"
+                ),
+                "/",
+                $name,
+                ".fatbin"
+            )));
 
         /// `swn_cuda_device_count`: the number of CUDA devices (0 without an NVIDIA driver).
         pub unsafe extern "C" fn swn_cuda_device_count() -> i32 {
@@ -86,7 +90,13 @@ macro_rules! cuda_driver_backend {
         ///
         /// # Safety
         /// `seeds` holds `32 * n` bytes, `digests` `32 * n` bytes and `s` `n` values.
-        pub unsafe extern "C" fn swn_cuda_run(device: i32, seeds: *const u8, n: u32, digests: *mut u8, s: *mut i64) -> i32 {
+        pub unsafe extern "C" fn swn_cuda_run(
+            device: i32,
+            seeds: *const u8,
+            n: u32,
+            digests: *mut u8,
+            s: *mut i64,
+        ) -> i32 {
             // SAFETY: the buffer sizes are the contract of `GpuBackend::run`, upheld by its only caller (`gpu_batch`).
             unsafe { SWN_CUDA_BACKEND.run(device, seeds, n, digests, s) }
         }

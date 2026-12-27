@@ -271,7 +271,7 @@ def allocate(t: dict[str, int], height: int, b: int, fees: int) -> dict[str, int
 
 
 def round_payout(pool: int, paid_count: int | None) -> tuple[int, int]:
-    """(per share, carry): each paid share gets floor(pool / max(paid_count, SHARE_POOL_SLOTS)) (ADR 0168); the
+    """(per share, carry): each paid share gets floor(pool / max(paid_count, SHARE_POOL_SLOTS)) (ADR 0168, 0177); the
     unpaid part (the remainder, the unfilled slots, or the whole pool when the round has no paid share) is carried
     into the next round pool and stays with the miners (ADR 0140 amended)."""
     if not paid_count:

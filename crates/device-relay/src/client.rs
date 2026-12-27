@@ -41,8 +41,10 @@ impl RelayClient {
             f => anyhow::bail!("unexpected {f:?}"),
         };
         let challenge: [u8; 32] = hex::decode(challenge)?.try_into().map_err(|_| anyhow::anyhow!("challenge size"))?;
-        let auth =
-            Frame::Auth { key: hex::encode(key.public_key()), sig: hex::encode(key.sign(&auth_message(&relay, &challenge))) };
+        let auth = Frame::Auth {
+            key: hex::encode(key.public_key()),
+            sig: hex::encode(key.sign(&auth_message(&relay, &challenge))),
+        };
         ws.send(Message::Text(serde_json::to_string(&auth)?.into())).await?;
         match next_frame(&mut ws).await? {
             Frame::Ready(m) if m == hex::encode(mailbox_of(&key.public_key())) => {}

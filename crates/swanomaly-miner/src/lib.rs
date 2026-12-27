@@ -6,9 +6,11 @@
 //! replays what it receives. There is no committee, no gateway and nothing to seal.
 
 pub mod config;
+pub mod launch;
+pub mod node;
 mod packages;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -79,6 +81,7 @@ use miner_core::{
 use swanomaly_primitives::block::Template;
 use swanomaly_primitives::hash::{Hash, encode};
 use swanomaly_primitives::{Address, Network};
+use swanomaly_rpc::delta::Held;
 use swanomaly_rpc::grpc::pb;
 use swanomaly_rpc::grpc::pb::node_client::NodeClient;
 use swanomaly_rpc::grpc::pb::pool_client::PoolClient;
@@ -151,16 +154,85 @@ pub struct Settings {
     pub release_key: Option<[u8; 32]>,
     /// Whether built-in reference engines may mine.
     pub builtin: bool,
-    /// Mine on this GPU (0-based CUDA index) with the package's CUDA engine; the CPU engine is the fallback when the package has none, there is no driver, or the
-    /// startup self-test of the device fails. `None` mines on the CPU only.
-    pub gpu: Option<u32>,
-    /// With `gpu`: mine on the GPU only. A table whose package has no usable CUDA engine for this host is then not mined at all (its
-    /// blocks are left to other miners) instead of falling back to the CPU, and the CPU never mines. Ignored without `gpu`.
+    /// The graphics cards to mine on (0-based CUDA indices) with the package's CUDA engine; the CPU engine is the fallback when the package
+    /// has none, there is no driver, or the startup self-test of a device fails. Empty mines on the CPU only.
+    pub gpus: Vec<u32>,
+    /// With `gpus`: mine on the cards only. A table whose package has no usable CUDA engine for this host is then not mined at all (its
+    /// blocks are left to other miners) instead of falling back to the CPU, and the CPU never mines. Ignored without `gpus`.
     pub gpu_only: bool,
+    /// With `gpus` and without `gpu_only`: the CPU and the cards mine at the same time. Otherwise each table is mined by what measures
+    /// fastest on this computer: the CPU, the cards, or both.
+    pub simultaneous: bool,
     /// Pool address. When set the miner works for that pool: it refuses any template that does not pay exactly this address, sends the
     /// header `x-swanomaly-worker: <payout>` on every call, and sends pool shares through `Pool.SubmitPoolShare`. `payout` is then the address
     /// the pool pays the miner's part to. `None` mines solo: the template must pay `payout`.
     pub pool: Option<String>,
+}
+
+/// The indices of the NVIDIA cards the driver reports (`nvidia-smi`); empty without the driver.
+#[must_use]
+pub fn nvidia_cards() -> Vec<u32> {
+    let mut command = std::process::Command::new("nvidia-smi");
+    command.args(["--query-gpu=index", "--format=csv,noheader"]).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    match command.output() {
+        Ok(o) if o.status.success() => parse_cards(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// One index a line, as `nvidia-smi --query-gpu=index --format=csv,noheader` writes them.
+fn parse_cards(listing: &str) -> Vec<u32> {
+    listing.lines().filter_map(|l| l.trim().parse().ok()).collect()
+}
+
+/// What a miner on several cards, or on a card other than the first, is told when it starts.
+fn warn_about_cards(gpus: &[u32]) {
+    if gpus.len() > 1 {
+        tracing::warn!(cards = gpus.len(), "mining on several graphics cards is experimental");
+    }
+    let by_slot = std::env::var("CUDA_DEVICE_ORDER").is_ok_and(|order| order == "PCI_BUS_ID");
+    if !by_slot && (gpus.len() > 1 || gpus.iter().any(|&card| card > 0)) {
+        tracing::warn!(
+            "card numbers may differ between the CUDA driver and nvidia-smi: set CUDA_DEVICE_ORDER=PCI_BUS_ID before starting the miner"
+        );
+    }
+}
+
+/// A device that mines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Device {
+    Cpu,
+    /// CUDA index of a card.
+    Gpu(u32),
+}
+
+impl std::fmt::Display for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Device::Cpu => f.write_str("cpu"),
+            Device::Gpu(i) => write!(f, "gpu{i}"),
+        }
+    }
+}
+
+/// The counters of each device: the CPU and every card asked for.
+struct Meters(BTreeMap<Device, Arc<Stats>>);
+
+impl Meters {
+    fn new(gpus: &[u32]) -> Meters {
+        let devices = std::iter::once(Device::Cpu).chain(gpus.iter().map(|&i| Device::Gpu(i)));
+        Meters(devices.map(|d| (d, Arc::default())).collect())
+    }
+
+    fn of(&self, device: Device) -> Arc<Stats> {
+        self.0.get(&device).map_or_else(Arc::default, Arc::clone)
+    }
+
+    fn total(&self, count: impl Fn(&Stats) -> &std::sync::atomic::AtomicU64) -> u64 {
+        self.0.values().map(|s| count(s).load(Ordering::Relaxed)).sum()
+    }
 }
 
 /// The package cache in the platform's data directory.
@@ -257,16 +329,13 @@ fn connections(channel: Channel, worker: Option<&str>) -> anyhow::Result<(NodeCo
     Ok((NodeClient::new(wire.clone()), PoolClient::new(wire)))
 }
 
-fn work_from(reply: &pb::TemplateReply) -> anyhow::Result<Work> {
+/// The work of one template of the stream. `held` keeps the body between templates: the node sends only what changed (§12.2).
+fn work_from(reply: &pb::TemplateReply, held: &mut Held) -> anyhow::Result<Work> {
     let template: Template = borsh::from_slice(&reply.template).context("template does not decode")?;
     let template_hash = template.hash()?;
     ensure!(reply.template_hash == template_hash, "template hash does not match the template");
-    Ok(Work {
-        template,
-        template_hash,
-        transactions: borsh::from_slice(&reply.transactions).context("transactions do not decode")?,
-        share_payouts: borsh::from_slice(&reply.share_payouts).context("share payouts do not decode")?,
-    })
+    let (transactions, share_payouts) = held.body(reply, &template)?;
+    Ok(Work { template, template_hash, transactions, share_payouts })
 }
 
 /// A winning attempt and the work it won, ready for the node.
@@ -295,8 +364,31 @@ enum Choice {
     BuiltIn,
     /// Engine library from a verified package; one worker, the library uses every core itself.
     Native(Arc<Mutex<NativeEngine>>),
-    /// The CUDA engine of a verified package on one GPU; one worker, with the attempts per batch sized for about a third of a second of device time.
-    Gpu(Arc<Mutex<NativeEngine>>, usize),
+    /// The CUDA engine of a verified package on one GPU; one worker, with the attempts per batch sized for about a third of a second of device time,
+    /// and the CUDA index of the card.
+    Gpu(Arc<Mutex<NativeEngine>>, usize, u32),
+}
+
+impl Choice {
+    fn device(&self) -> Device {
+        match self {
+            Choice::Gpu(_, _, card) => Device::Gpu(*card),
+            Choice::BuiltIn | Choice::Native(_) => Device::Cpu,
+        }
+    }
+}
+
+/// The engines that mine a table at the same time: one, or the CPU and the cards.
+type Plan = Vec<Choice>;
+
+/// Wait before the same work is searched again after the node refused its block.
+const REFUSED_BLOCK_PAUSE: Duration = Duration::from_secs(1);
+
+impl Job {
+    /// Its workers were told to stop: a block was found, or the engine failed.
+    fn ended(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
 }
 
 /// Where workers hand over winning attempts: blocks, and the shares that every node replays.
@@ -304,6 +396,8 @@ enum Choice {
 struct Sinks {
     blocks: UnboundedSender<Found>,
     shares: UnboundedSender<Found>,
+    /// The CUDA index of a card whose engine failed while mining.
+    lost: UnboundedSender<u32>,
 }
 
 /// One worker: search, then hand over a winning attempt or a share the moment it is found (§12.3 steps 2-4).
@@ -315,7 +409,7 @@ fn run_worker(
     stats: &Stats,
     sinks: &Sinks,
     pool_bits: Option<u32>,
-) {
+) -> bool {
     let on_hit = |hit: ShareHit| {
         // The receiver is gone only when the miner is shutting down.
         let _ = sinks.shares.send(Found { work: Arc::clone(work), winning: hit.winning });
@@ -338,18 +432,20 @@ fn run_worker(
         }
         Ok(None) => {}
         Err(e) => {
+            // Only this worker stops: the other devices of the job keep mining.
             tracing::error!(error = %e, "engine failed");
-            stop.store(true, Ordering::Relaxed);
+            return true;
         }
     }
+    false
 }
 
 fn start_job(
     work: Work,
-    choice: &Choice,
+    plan: &[Choice],
     threads: usize,
     batch: usize,
-    stats: &Arc<Stats>,
+    meters: &Meters,
     sinks: &Sinks,
     pool_bits: Option<u32>,
 ) -> Result<Job, MinerError> {
@@ -360,58 +456,67 @@ fn start_job(
             tracing::error!(error = %e, "cannot start a worker thread");
         }
     };
-    match choice {
-        Choice::BuiltIn => {
-            let engines = (0..threads)
-                .map(|_| engine_for(work.template.table_id, work.template.table_version))
-                .collect::<Result<Vec<_>, _>>()?;
-            for (i, mut engine) in engines.into_iter().enumerate() {
-                let (work, stop, stats, sinks) =
-                    (Arc::clone(&work), Arc::clone(&stop), Arc::clone(stats), sinks.clone());
+    for choice in plan {
+        let stats = &meters.of(choice.device());
+        match choice {
+            Choice::BuiltIn => {
+                let engines = (0..threads)
+                    .map(|_| engine_for(work.template.table_id, work.template.table_version))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (i, mut engine) in engines.into_iter().enumerate() {
+                    let (work, stop, stats, sinks) =
+                        (Arc::clone(&work), Arc::clone(&stop), Arc::clone(stats), sinks.clone());
+                    spawn(
+                        format!("swanomaly-worker-{i}"),
+                        Box::new(move || {
+                            run_worker(&work, engine.as_mut(), batch, &stop, &stats, &sinks, pool_bits);
+                        }),
+                    );
+                }
+            }
+            Choice::Gpu(engine, gpu_batch, card) => {
+                let (engine, work, stop, stats, sinks, gpu_batch) = (
+                    Arc::clone(engine),
+                    Arc::clone(&work),
+                    Arc::clone(&stop),
+                    Arc::clone(stats),
+                    sinks.clone(),
+                    *gpu_batch,
+                );
+                let card = *card;
                 spawn(
-                    format!("swanomaly-worker-{i}"),
-                    Box::new(move || run_worker(&work, engine.as_mut(), batch, &stop, &stats, &sinks, pool_bits)),
+                    format!("swanomaly-gpu-{card}"),
+                    Box::new(move || {
+                        if let Ok(mut guard) = engine.lock()
+                            && run_worker(&work, &mut *guard, gpu_batch, &stop, &stats, &sinks, pool_bits)
+                        {
+                            // The receiver is gone only when the miner is shutting down.
+                            let _ = sinks.lost.send(card);
+                        }
+                    }),
                 );
             }
-        }
-        Choice::Gpu(engine, gpu_batch) => {
-            let (engine, work, stop, stats, sinks, gpu_batch) = (
-                Arc::clone(engine),
-                Arc::clone(&work),
-                Arc::clone(&stop),
-                Arc::clone(stats),
-                sinks.clone(),
-                *gpu_batch,
-            );
-            spawn(
-                "swanomaly-gpu".into(),
-                Box::new(move || {
-                    if let Ok(mut guard) = engine.lock() {
-                        run_worker(&work, &mut *guard, gpu_batch, &stop, &stats, &sinks, pool_bits);
-                    }
-                }),
-            );
-        }
-        Choice::Native(engine) => {
-            let (engine, work, stop, stats, sinks) =
-                (Arc::clone(engine), Arc::clone(&work), Arc::clone(&stop), Arc::clone(stats), sinks.clone());
-            spawn(
-                "swanomaly-native".into(),
-                Box::new(move || {
-                    // The previous job's worker releases the engine at its next batch boundary.
-                    if let Ok(mut guard) = engine.lock() {
-                        run_worker(
-                            &work,
-                            &mut *guard,
-                            batch * threads * NATIVE_BATCH_FACTOR,
-                            &stop,
-                            &stats,
-                            &sinks,
-                            pool_bits,
-                        );
-                    }
-                }),
-            );
+            Choice::Native(engine) => {
+                let (engine, work, stop, stats, sinks) =
+                    (Arc::clone(engine), Arc::clone(&work), Arc::clone(&stop), Arc::clone(stats), sinks.clone());
+                spawn(
+                    "swanomaly-native".into(),
+                    Box::new(move || {
+                        // The previous job's worker releases the engine at its next batch boundary.
+                        if let Ok(mut guard) = engine.lock() {
+                            run_worker(
+                                &work,
+                                &mut *guard,
+                                batch * threads * NATIVE_BATCH_FACTOR,
+                                &stop,
+                                &stats,
+                                &sinks,
+                                pool_bits,
+                            );
+                        }
+                    }),
+                );
+            }
         }
     }
     Ok(Job { template_hash: work.template_hash, stop })
@@ -498,10 +603,11 @@ fn gpu_engine(
     package: &swanomaly_pkg::Package,
     key: (u32, u32),
     rarity_bits: i64,
-    device: u32,
+    (slot, device): (usize, u32),
     threads: usize,
-) -> anyhow::Result<Option<(Choice, u128)>> {
+) -> anyhow::Result<Option<Choice>> {
     let Some((name, path)) = packages.engine_file(package, true)? else { return Ok(None) };
+    let path = instance_of(&path, slot)?;
     let mut engine = NativeEngine::load(&path, key.0, key.1, device + 1, rarity_bits)?;
     // The cores that re-check every hit of the card stay within the thread setting (an older engine ignores it).
     engine.set_threads(threads);
@@ -511,34 +617,251 @@ fn gpu_engine(
     let rate = engine_rate(&mut engine, Probe { start: 256, enough: 8_192, max: 262_144 }, rarity_bits)?;
     let batch = usize::try_from(rate * GPU_BATCH_MILLIS / 1_000).unwrap_or(2_048).clamp(2_048, 1 << 20);
     tracing::info!(table = key.0, version = key.1, engine = %name, device, attempts_per_s = %rate, batch, "engine loaded from package on the GPU");
-    Ok(Some((Choice::Gpu(Arc::new(Mutex::new(engine)), batch), rate)))
+    Ok(Some(Choice::Gpu(Arc::new(Mutex::new(engine)), batch, device)))
 }
 
 /// The part of the settings that decides which engine a table is mined with.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct EngineSettings {
     builtin: bool,
-    gpu: Option<u32>,
+    gpus: Vec<u32>,
     gpu_only: bool,
+    simultaneous: bool,
     threads: usize,
+    batch: usize,
 }
 
 impl EngineSettings {
     fn of(s: &Settings) -> EngineSettings {
-        EngineSettings { builtin: s.builtin, gpu: s.gpu, gpu_only: s.gpu_only, threads: s.threads }
+        EngineSettings {
+            builtin: s.builtin,
+            gpus: s.gpus.clone(),
+            gpu_only: s.gpu_only && !s.gpus.is_empty(),
+            simultaneous: s.simultaneous && !s.gpus.is_empty(),
+            threads: s.threads,
+            batch: s.batch,
+        }
     }
 }
 
-/// Picks the engine of a table: a verified package first, then the built-in reference engine.
+/// The engines of the cards asked for. A card whose engine fails is left out; `Err` when none is usable:
+/// `None` when the package has no CUDA engine for this host.
+fn card_engines(
+    packages: &Packages,
+    package: &swanomaly_pkg::Package,
+    key: (u32, u32),
+    rarity_bits: i64,
+    es: &EngineSettings,
+) -> Result<Plan, Option<anyhow::Error>> {
+    let (mut cards, mut failure) = (Plan::new(), None);
+    for (slot, &card) in es.gpus.iter().enumerate() {
+        match gpu_engine(packages, package, key, rarity_bits, (slot, card), es.threads) {
+            Ok(Some(choice)) => cards.push(choice),
+            Ok(None) => return Err(None),
+            Err(e) => {
+                tracing::warn!(table = key.0, device = card, error = %e, "a graphics card is left out for this table");
+                failure = Some(e);
+            }
+        }
+    }
+    if cards.is_empty() { Err(failure) } else { Ok(cards) }
+}
+
+/// How long each configuration of the automatic mode is measured.
+const COMPARE_WINDOW: Duration = Duration::from_secs(6);
+
+/// Attempts per second of engines that run at the same time, each with its mining batch (`native_batch` for the processor), over `window`.
+fn rate_together(plan: &[Choice], native_batch: usize, rarity_bits: i64, window: Duration) -> anyhow::Result<u128> {
+    std::thread::scope(|scope| {
+        let running: Vec<_> = plan
+            .iter()
+            .filter_map(|choice| match choice {
+                Choice::Native(engine) => Some((engine, native_batch.max(1))),
+                Choice::Gpu(engine, batch, _) => Some((engine, *batch)),
+                Choice::BuiltIn => None,
+            })
+            .map(|(engine, batch)| {
+                scope.spawn(move || -> anyhow::Result<u128> {
+                    let mut engine = engine.lock().map_err(|_| anyhow::anyhow!("engine lock poisoned"))?;
+                    let mut seeds = vec![[0u8; 32]; batch];
+                    let mut out = vec![swanomaly_tsf::EngineResult::default(); batch];
+                    let (began, mut attempts) = (Instant::now(), 0u64);
+                    while began.elapsed() < window {
+                        for seed in &mut seeds {
+                            attempts += 1;
+                            seed[..8].copy_from_slice(&attempts.to_le_bytes());
+                        }
+                        engine.run_batch(&seeds, rarity_bits, &mut out)?;
+                    }
+                    Ok(u128::from(attempts) * 1_000_000 / began.elapsed().as_micros().max(1))
+                })
+            })
+            .collect();
+        running.into_iter().map(|r| r.join().map_err(|_| anyhow::anyhow!("a measuring thread failed"))?).sum()
+    })
+}
+
+/// What the automatic mode mines with.
+#[derive(Debug, PartialEq, Eq)]
+enum Fastest {
+    Cpu,
+    Cards,
+    Both,
+}
+
+/// The fastest of the three measures. Both at once must win by 5 %: below that the measure does not tell, and one side alone draws less power.
+fn fastest(cpu: u128, cards: u128, both: u128) -> Fastest {
+    if both * 100 > cpu.max(cards) * 105 {
+        Fastest::Both
+    } else if cpu >= cards {
+        Fastest::Cpu
+    } else {
+        Fastest::Cards
+    }
+}
+
+/// An engine library holds one device for each loaded instance, and a file is loaded once: each card after the first gets its own copy.
+fn instance_of(path: &std::path::Path, slot: usize) -> anyhow::Result<PathBuf> {
+    if slot == 0 {
+        return Ok(path.to_path_buf());
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).context("engine file name")?;
+    let copy = path.with_file_name(format!("card{slot}-{name}"));
+    let bytes = std::fs::read(path)?;
+    if !std::fs::read(&copy).is_ok_and(|on_disk| on_disk == bytes) {
+        packages::write_replacing(&copy, &bytes, true)?;
+    }
+    Ok(copy)
+}
+
+/// Picks the engines of a table: a verified package first, then the built-in reference engine.
+fn plan_of(
+    packages: &Packages,
+    package_hash: Hash,
+    key: (u32, u32),
+    rarity_bits: i64,
+    es: &EngineSettings,
+) -> anyhow::Result<Option<Plan>> {
+    let threads = es.threads;
+    if let Some(package) = packages.resolve(key, package_hash)? {
+        let mut cards: Option<Plan> = None;
+        if !es.gpus.is_empty() {
+            match card_engines(packages, &package, key, rarity_bits, es) {
+                Ok(found) => cards = Some(found),
+                Err(None) if es.gpu_only => {
+                    tracing::warn!(
+                        table = key.0,
+                        "the package has no CUDA engine for this host and processor mining is turned off: this table is not mined"
+                    );
+                    return Ok(None);
+                }
+                Err(Some(e)) if es.gpu_only => {
+                    tracing::warn!(table = key.0, error = %e, "the GPU engine is not usable and processor mining is turned off: this table is not mined");
+                    return Ok(None);
+                }
+                Err(None) => {
+                    tracing::warn!(table = key.0, "the package has no CUDA engine for this host; mining on the CPU");
+                }
+                Err(Some(e)) => {
+                    tracing::warn!(table = key.0, error = %e, "the GPU engine is not usable; mining on the CPU");
+                }
+            }
+        }
+        if es.gpu_only {
+            if cards.is_none() {
+                tracing::warn!(
+                    table = key.0,
+                    "no graphics card is left and processor mining is turned off: this table is not mined"
+                );
+                return Ok(None);
+            }
+            tracing::info!(table = key.0, "mining on the GPU (processor mining is turned off)");
+            return Ok(cards);
+        }
+        let Some((name, path)) = packages.engine_file(&package, false)? else {
+            if let Some(cards) = cards {
+                tracing::info!(table = key.0, "mining on the GPU");
+                return Ok(Some(cards));
+            }
+            tracing::warn!(table = key.0, "the package has no engine for this host");
+            return builtin_plan(key, es);
+        };
+        let mut cpu = NativeEngine::load(&path, key.0, key.1, 0, rarity_bits)?;
+        // `--threads` caps the cores of the engine too, not only the size of its batches (an older engine ignores it).
+        if !cpu.set_threads(threads) {
+            tracing::warn!(table = key.0, "this engine library is older than the thread setting: it uses every core");
+        }
+        if cards.is_none() {
+            tracing::info!(table = key.0, engine = %name, "engine loaded from package");
+        }
+        let cpu_ok = golden_check(&mut cpu, key)?;
+        let cpu = Choice::Native(Arc::new(Mutex::new(cpu)));
+        let Some(mut cards) = cards else { return Ok(cpu_ok.then(|| vec![cpu])) };
+        if !cpu_ok {
+            tracing::info!(table = key.0, "mining on the GPU");
+            return Ok(Some(cards));
+        }
+        if es.simultaneous {
+            tracing::info!(table = key.0, engine = %name, cards = cards.len(), "mining on the processor and the GPU at the same time");
+            cards.insert(0, cpu);
+            return Ok(Some(cards));
+        }
+        // Automatic: measured on this machine at the rarity of the block, never assumed: the processor alone, the cards alone, both at once
+        // (both can give less than the cards alone: the processor also re-computes every hit of a card).
+        let mut both = vec![cpu.clone()];
+        both.extend(cards.iter().cloned());
+        let native_batch = es.batch * threads * NATIVE_BATCH_FACTOR;
+        let cpu_rate = rate_together(std::slice::from_ref(&cpu), native_batch, rarity_bits, COMPARE_WINDOW)?;
+        // A card that fails here must not stop the miner: its configurations then count as nothing.
+        let measure = |plan: &[Choice]| {
+            rate_together(plan, native_batch, rarity_bits, COMPARE_WINDOW).unwrap_or_else(|e| {
+                tracing::warn!(table = key.0, error = %e, "a graphics card failed while it was measured");
+                0
+            })
+        };
+        let cards_rate = measure(&cards);
+        let both_rate = measure(&both);
+        tracing::info!(table = key.0, engine = %name, cpu = %cpu_rate, gpu = %cards_rate, together = %both_rate, "attempts per second measured: processor, cards, both at once");
+        return Ok(Some(match fastest(cpu_rate, cards_rate, both_rate) {
+            Fastest::Both => {
+                tracing::info!(table = key.0, engine = %name, cards = cards.len(), "mining on the processor and the GPU at the same time");
+                both
+            }
+            Fastest::Cpu => {
+                tracing::info!(
+                    table = key.0,
+                    "the CPU engine is faster than the GPU engine for this table; mining on the CPU"
+                );
+                vec![cpu]
+            }
+            Fastest::Cards => {
+                tracing::info!(table = key.0, "mining on the GPU");
+                cards
+            }
+        }));
+    }
+    builtin_plan(key, es)
+}
+
+/// The built-in reference engine on the CPU, when it may mine and passes its check.
+fn builtin_plan(key: (u32, u32), es: &EngineSettings) -> anyhow::Result<Option<Plan>> {
+    if !es.builtin || es.gpu_only {
+        return Ok(None);
+    }
+    match engine_for(key.0, key.1) {
+        Ok(mut engine) => Ok(golden_check(engine.as_mut(), key)?.then(|| vec![Choice::BuiltIn])),
+        Err(MinerError::NoEngine(..)) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 async fn choose_engine(
     node: &mut NodeConn,
     packages: &Arc<Packages>,
     key: (u32, u32),
     rarity_bits: i64,
     es: EngineSettings,
-) -> anyhow::Result<Option<Choice>> {
-    let (builtin, gpu, threads) = (es.builtin, es.gpu, es.threads);
-    let gpu_only = es.gpu_only && gpu.is_some();
+) -> anyhow::Result<Option<Plan>> {
     // A node's public rate limit (§6.19) slows a miner down; it never stops it.
     let mut waits = 0u32;
     let registry = loop {
@@ -557,68 +880,7 @@ async fn choose_engine(
         .and_then(|t| t.package_hash.as_slice().try_into().ok())
         .unwrap_or([0; 32]);
     let packages = Arc::clone(packages);
-    tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Choice>> {
-        if let Some(package) = packages.resolve(key, package_hash)? {
-            if let Some(device) = gpu {
-                match gpu_engine(&packages, &package, key, rarity_bits, device, threads) {
-                    Ok(Some((choice, gpu_rate))) => {
-                        // A card is not always faster than the cores (a table with a big state per attempt may not suit it): the faster engine mines.
-                        // Not when the user asked for the GPU alone.
-                        if gpu_only {
-                            tracing::info!(table = key.0, "mining on the GPU (processor mining is turned off)");
-                            return Ok(Some(choice));
-                        }
-                        if let Some((cpu_name, cpu_path)) = packages.engine_file(&package, false)? {
-                            let mut cpu = NativeEngine::load(&cpu_path, key.0, key.1, 0, rarity_bits)?;
-                            cpu.set_threads(threads);
-                            if golden_check(&mut cpu, key)? {
-                                let cpu_rate = engine_rate(&mut cpu, Probe { start: 64, enough: 64, max: 16_384 }, rarity_bits)?;
-                                tracing::info!(table = key.0, engine = %cpu_name, attempts_per_s = %cpu_rate, gpu_attempts_per_s = %gpu_rate, "CPU engine rate measured against the GPU engine");
-                                if cpu_rate >= gpu_rate {
-                                    tracing::info!(table = key.0, "the CPU engine is faster than the GPU engine for this table; mining on the CPU");
-                                    return Ok(Some(Choice::Native(Arc::new(Mutex::new(cpu)))));
-                                }
-                            }
-                        }
-                        tracing::info!(table = key.0, "mining on the GPU");
-                        return Ok(Some(choice));
-                    }
-                    Ok(None) if gpu_only => {
-                        tracing::warn!(table = key.0, "the package has no CUDA engine for this host and processor mining is turned off: this table is not mined");
-                        return Ok(None);
-                    }
-                    Err(e) if gpu_only => {
-                        tracing::warn!(table = key.0, error = %e, "the GPU engine is not usable and processor mining is turned off: this table is not mined");
-                        return Ok(None);
-                    }
-                    Ok(None) => tracing::warn!(table = key.0, "the package has no CUDA engine for this host; mining on the CPU"),
-                    Err(e) => tracing::warn!(table = key.0, error = %e, "the GPU engine is not usable; mining on the CPU"),
-                }
-            }
-            if let Some((name, path)) = packages.engine_file(&package, false)? {
-                let mut engine = NativeEngine::load(&path, key.0, key.1, 0, rarity_bits)?;
-                // `--threads` caps the cores of the engine too, not only the size of its batches (an older engine ignores it).
-                if !engine.set_threads(threads) {
-                    tracing::warn!(table = key.0, "this engine library is older than the thread setting: it uses every core");
-                }
-                tracing::info!(table = key.0, engine = %name, "engine loaded from package");
-                if golden_check(&mut engine, key)? {
-                    return Ok(Some(Choice::Native(Arc::new(Mutex::new(engine)))));
-                }
-                return Ok(None);
-            }
-            tracing::warn!(table = key.0, "the package has no engine for this host");
-        }
-        if !builtin || gpu_only {
-            return Ok(None);
-        }
-        match engine_for(key.0, key.1) {
-            Ok(mut engine) => Ok(golden_check(engine.as_mut(), key)?.then_some(Choice::BuiltIn)),
-            Err(MinerError::NoEngine(..)) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    })
-    .await?
+    tokio::task::spawn_blocking(move || plan_of(&packages, package_hash, key, rarity_bits, &es)).await?
 }
 
 /// How a share goes out: to the node when the miner works alone (the chain pays it), or to the pool, which counts it and forwards the ones
@@ -640,27 +902,99 @@ fn log_refusal(count: u64) -> bool {
     count == 1 || count.is_multiple_of(100)
 }
 
-/// Sends a share in the background and counts it once the node (or the pool) has replayed and kept it. A share the node or the pool
-/// refuses is counted and logged at warn level (review 2026-12-19, L-5): a refusal is the only sign of an engine that diverges.
+/// Pauses before each new try of a share turned away for now. Short: a share counts only while its round is open.
+const SHARE_RETRY_DELAYS_MS: [u64; 2] = [1_000, 3_000];
+
+/// Most shares waiting to be sent again at once, so that the new tries stay far under the node's limit per address.
+const MAX_SHARES_WAITING: u64 = 8;
+
+/// What became of the shares a node or a pool turned away without checking them (checklist line B8): the measure of honest work
+/// refused. `total` counts shares, not answers; each ends in `recovered`, in `lost`, or in the answer of a new try.
+#[derive(Debug, Default)]
+struct TurnedAway {
+    total: std::sync::atomic::AtomicU64,
+    /// Kept after a new try.
+    recovered: std::sync::atomic::AtomicU64,
+    /// Never checked: still turned away after the last try, or too many were waiting.
+    lost: std::sync::atomic::AtomicU64,
+    waiting: std::sync::atomic::AtomicU64,
+}
+
+/// Whether a share was turned away before it was checked, so that the same share may be sent again: the limit of calls, or a busy or
+/// restarting node or pool. An address slowed for its refused shares is not: it is to send less.
+fn turned_away_for_now(status: &tonic::Status) -> bool {
+    passing_refusal(status.code()) && !status.message().starts_with("too many refused shares")
+}
+
+/// Sends a share, again after each of `delays` while it is turned away for now, and counts what became of it in `away`.
+async fn submit_counting<T, F, Fut>(delays: &[Duration], away: &TurnedAway, mut attempt: F) -> Result<T, tonic::Status>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, tonic::Status>>,
+{
+    let first = attempt().await;
+    let Err(status) = &first else { return first };
+    if !turned_away_for_now(status) {
+        return first;
+    }
+    away.total.fetch_add(1, Ordering::Relaxed);
+    if away.waiting.fetch_add(1, Ordering::Relaxed) >= MAX_SHARES_WAITING {
+        away.waiting.fetch_sub(1, Ordering::Relaxed);
+        away.lost.fetch_add(1, Ordering::Relaxed);
+        return first;
+    }
+    let mut last = first;
+    for delay in delays {
+        tokio::time::sleep(*delay).await;
+        last = attempt().await;
+        if !matches!(&last, Err(s) if turned_away_for_now(s)) {
+            break;
+        }
+    }
+    away.waiting.fetch_sub(1, Ordering::Relaxed);
+    if matches!(&last, Err(s) if turned_away_for_now(s)) {
+        away.lost.fetch_add(1, Ordering::Relaxed);
+    }
+    last
+}
+
+/// Sends a share in the background and counts it once the node (or the pool) has replayed and kept it. A share turned away for now is
+/// sent again. A share the node or the pool refuses is counted and logged at warn level (review 2026-12-19, L-5): a refusal is the
+/// only sign of an engine that diverges.
 fn send_share(
     route: &ShareRoute,
     share: &Found,
     verified: &Arc<std::sync::atomic::AtomicU64>,
     refused: &Arc<std::sync::atomic::AtomicU64>,
+    away: &Arc<TurnedAway>,
 ) {
     let Ok(raw) = encode(&share_of(&share.work, &share.winning)) else { return };
-    let (route, verified, refused) = (route.clone(), Arc::clone(verified), Arc::clone(refused));
+    let (route, verified, refused, away) = (route.clone(), Arc::clone(verified), Arc::clone(refused), Arc::clone(away));
     tokio::spawn(async move {
-        let reply = match route {
-            ShareRoute::Node(mut node) => node.submit_share(pb::RawRequest { raw }).await,
-            ShareRoute::Pool(mut pool) => pool.submit_pool_share(pb::RawRequest { raw }).await,
-        };
+        let delays = SHARE_RETRY_DELAYS_MS.map(Duration::from_millis);
+        let mut tries = 0u32;
+        let reply = submit_counting(&delays, &away, || {
+            tries += 1;
+            let (route, raw) = (route.clone(), raw.clone());
+            async move {
+                match route {
+                    ShareRoute::Node(mut node) => node.submit_share(pb::RawRequest { raw }).await,
+                    ShareRoute::Pool(mut pool) => pool.submit_pool_share(pb::RawRequest { raw }).await,
+                }
+            }
+        })
+        .await;
         match reply {
             Ok(r) if share_counted(&r.get_ref().status) => {
                 verified.fetch_add(1, Ordering::Relaxed);
+                if tries > 1 {
+                    away.recovered.fetch_add(1, Ordering::Relaxed);
+                }
             }
             // Stale, already known and round-full shares are normal at a template switch: info, not a fault.
             Ok(r) => tracing::info!(status = %r.get_ref().status, "share not kept"),
+            // Never checked, so not a refusal of the work: counted in `away`.
+            Err(e) if turned_away_for_now(&e) => tracing::info!(error = %e.message(), "share turned away and given up"),
             Err(e) => {
                 let count = refused.fetch_add(1, Ordering::Relaxed) + 1;
                 if log_refusal(count) {
@@ -752,9 +1086,10 @@ fn offer_share(
     share: &Found,
     verified: &Arc<std::sync::atomic::AtomicU64>,
     refused: &Arc<std::sync::atomic::AtomicU64>,
+    away: &Arc<TurnedAway>,
 ) {
     if limiter.allow(Instant::now()) {
-        send_share(route, share, verified, refused);
+        send_share(route, share, verified, refused, away);
     } else if limiter.dropped % 1_000 == 1 {
         tracing::debug!(dropped = limiter.dropped, "share rate cap reached; extra shares are not sent");
     }
@@ -784,6 +1119,15 @@ async fn publish(node: NodeConn, found: Found) -> anyhow::Result<(u64, Hash, Str
     Ok((found.work.template.height, hash, reply.status))
 }
 
+/// The rate of one device (`cpu`, or `gpu<CUDA index>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DeviceRate {
+    /// `cpu`, `gpu0`, `gpu1`…
+    pub device: String,
+    /// Attempts per second.
+    pub attempts_per_second: u64,
+}
+
 /// What a running miner reports (desktop app, §17.3). Outcomes are never part of it (§12.5).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct MinerStatus {
@@ -801,10 +1145,14 @@ pub struct MinerStatus {
     pub table: Option<(u32, u32)>,
     /// Difficulty bits of the current work.
     pub difficulty_bits: Option<i64>,
-    /// Whether an engine mines the current table (false: left to other miners).
+    /// Whether an engine mines the current table (false: left to other miners, or its engine is still loading).
     pub mining_table: bool,
-    /// Attempts per second over the last second.
+    /// The engine of the current table is being fetched and checked: nothing is known yet about mining it.
+    pub loading_engine: bool,
+    /// Attempts per second over the last second, all devices together.
     pub attempts_per_second: u64,
+    /// The same for each device that mines the current table.
+    pub device_rates: Vec<DeviceRate>,
     /// Attempts since start.
     pub attempts: u64,
     /// Shares found since start.
@@ -825,37 +1173,129 @@ pub struct MinerStatus {
     pub error: Option<String>,
 }
 
+impl MinerStatus {
+    /// The status as a new connection starts, or while a lost one is waited for: the miner is on and the figures of the run so far stay
+    /// (attempts, shares, blocks, the last block); what belonged to the connection is cleared. A run starts from the default status.
+    #[must_use]
+    pub fn between_connections(&self) -> MinerStatus {
+        MinerStatus {
+            running: true,
+            attempts: self.attempts,
+            shares: self.shares,
+            shares_verified: self.shares_verified,
+            blocks: self.blocks,
+            last_block_unix: self.last_block_unix,
+            last_block_height: self.last_block_height,
+            last_block_hash: self.last_block_hash.clone(),
+            last_block_table: self.last_block_table,
+            ..MinerStatus::default()
+        }
+    }
+}
+
 /// Shared status of a running miner.
 pub type StatusCell = Arc<Mutex<MinerStatus>>;
 
-/// Rates for the status every second and for the log every ten.
+/// Shortest span a rate is measured over.
+const RATE_SPAN: Duration = Duration::from_secs(5);
+/// Without a finished batch for this long, the rate shown is zero.
+const RATE_STALL: Duration = Duration::from_secs(120);
+
+/// Attempts per second over the batches that finished, not over the last second: attempts are counted when a batch ends, and a batch
+/// of a slow table can take more than ten seconds. For display only.
+struct RateMeter {
+    table: Option<(u32, u32)>,
+    /// When the count moved; the oldest mark is where the measured span begins. Never empty.
+    marks: VecDeque<(Instant, u64)>,
+    rate: u64,
+}
+
+impl RateMeter {
+    fn new(now: Instant) -> Self {
+        Self { table: None, marks: VecDeque::from([(now, 0)]), rate: 0 }
+    }
+
+    /// `table` is the table being mined, `None` when none is. Zero until a batch of it has finished.
+    fn rate(&mut self, now: Instant, attempts: u64, table: Option<(u32, u32)>) -> u64 {
+        let last = self.marks.back().copied().unwrap_or((now, attempts));
+        if table != self.table || table.is_none() {
+            // Rates of two tables do not compare: the span starts again.
+            self.table = table;
+            self.marks = VecDeque::from([(now, attempts)]);
+            self.rate = 0;
+        } else if attempts > last.1 {
+            self.marks.push_back((now, attempts));
+            while self.marks.len() > 2 && now.saturating_duration_since(self.marks[1].0) >= RATE_SPAN {
+                self.marks.pop_front();
+            }
+            let (from, base) = self.marks[0];
+            let millis = now.saturating_duration_since(from).as_millis().max(1);
+            self.rate = u64::try_from(u128::from(attempts - base) * 1000 / millis).unwrap_or(u64::MAX);
+        } else if now.saturating_duration_since(last.0) >= RATE_STALL {
+            self.rate = 0;
+        }
+        self.rate
+    }
+}
+
+/// Figures for the status every second and for the log every ten.
 struct Reporter {
     ticks: u64,
     last_attempts: u64,
-    last_report: Instant,
+    last_shares: u64,
+    last_verified: u64,
+    /// One per device that has mined.
+    meters: BTreeMap<String, RateMeter>,
 }
 
 impl Reporter {
+    fn new() -> Self {
+        Self { ticks: 0, last_attempts: 0, last_shares: 0, last_verified: 0, meters: BTreeMap::new() }
+    }
+
     fn tick(
         &mut self,
-        stats: &Stats,
+        devices: &Meters,
         shares_verified: &std::sync::atomic::AtomicU64,
         shares_refused: &std::sync::atomic::AtomicU64,
+        away: &TurnedAway,
         blocks: u64,
         cell: &StatusCell,
     ) {
-        let attempts = stats.attempts.load(Ordering::Relaxed);
-        let elapsed = self.last_report.elapsed().as_millis().max(1);
-        let rate = u128::from(attempts - self.last_attempts) * 1000 / elapsed;
-        (self.last_attempts, self.last_report) = (attempts, Instant::now());
-        let per_s = u64::try_from(rate).unwrap_or(u64::MAX);
-        let shares = stats.shares.load(Ordering::Relaxed);
+        let attempts = devices.total(|s| &s.attempts);
+        let done = attempts - self.last_attempts;
+        self.last_attempts = attempts;
+        let table = cell.lock().ok().and_then(|st| if st.mining_table { st.table } else { None });
+        let mining = cell.lock().map_or_default(|st| st.device_rates.clone());
+        let now = Instant::now();
+        let mut rates = BTreeMap::new();
+        for (device, stats) in &devices.0 {
+            let name = device.to_string();
+            // A device that does not mine this table has no rate: its span starts again when it does.
+            let table = table.filter(|_| mining.iter().any(|r| r.device == name));
+            let meter = self.meters.entry(name.clone()).or_insert_with(|| RateMeter::new(now));
+            let rate = meter.rate(now, stats.attempts.load(Ordering::Relaxed), table);
+            rates.insert(name, rate);
+        }
+        let per_s: u64 = rates.values().sum();
+        let by_device = mining
+            .iter()
+            .map(|r| format!("{}:{}", r.device, rates.get(&r.device).copied().unwrap_or(0)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let shares = devices.total(|s| &s.shares);
         let verified = shares_verified.load(Ordering::Relaxed);
+        // Added, not set: the status counts the whole run, over every connection.
+        let (found, kept) = (shares - self.last_shares, verified - self.last_verified);
+        (self.last_shares, self.last_verified) = (shares, verified);
         update(cell, |st| {
             st.attempts_per_second = per_s;
-            st.attempts = attempts;
-            st.shares = shares;
-            st.shares_verified = verified;
+            st.attempts += done;
+            st.shares += found;
+            st.shares_verified += kept;
+            for r in &mut st.device_rates {
+                r.attempts_per_second = rates.get(&r.device).copied().unwrap_or(0);
+            }
         });
         self.ticks += 1;
         if self.ticks.is_multiple_of(10) {
@@ -866,7 +1306,11 @@ impl Reporter {
                 shares,
                 shares_verified = verified,
                 shares_refused = refused,
+                shares_turned_away = away.total.load(Ordering::Relaxed),
+                shares_recovered = away.recovered.load(Ordering::Relaxed),
+                shares_lost = away.lost.load(Ordering::Relaxed),
                 blocks,
+                devices = %by_device,
                 "stats"
             );
         }
@@ -874,10 +1318,10 @@ impl Reporter {
 }
 
 /// Records a published block in the status, for the desktop app's seal stamp (ADR 0046).
-fn record_block(cell: &StatusCell, published: u64, height: u64, hash: &Hash) {
+fn record_block(cell: &StatusCell, height: u64, hash: &Hash) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     update(cell, |st| {
-        st.blocks = published;
+        st.blocks += 1;
         st.last_block_unix = Some(now);
         st.last_block_height = Some(height);
         st.last_block_hash = Some(hex::encode(hash));
@@ -901,11 +1345,13 @@ pub async fn mine(
     shutdown: impl std::future::Future<Output = ()>,
     status: StatusCell,
 ) -> anyhow::Result<()> {
-    update(&status, |st| *st = MinerStatus { running: true, ..MinerStatus::default() });
-    let result = mine_inner(s, shutdown, &status).await;
+    update(&status, |st| *st = st.between_connections());
+    let result = Box::pin(mine_inner(s, shutdown, &status)).await;
     update(&status, |st| {
         st.running = false;
         st.attempts_per_second = 0;
+        st.device_rates.clear();
+        st.loading_engine = false;
         st.error = result.as_ref().err().map(|e| format!("{e:#}"));
     });
     result
@@ -944,7 +1390,7 @@ async fn pool_terms(
 }
 
 /// The answer of an engine choice: the table and what was chosen for it (`None`: no usable engine).
-type ChoiceDone = ((u32, u32), anyhow::Result<Option<Choice>>);
+type ChoiceDone = ((u32, u32), anyhow::Result<Option<Plan>>);
 
 /// Chooses the engine of a table on its own task, and sends the answer to `done`. The choice downloads a package, loads the engine, checks
 /// it and measures its rate: minutes in the worst case, during which the loop must keep serving shutdown, blocks and the work stream
@@ -956,21 +1402,38 @@ fn spawn_choice(
     key: (u32, u32),
     rarity_bits: i64,
     es: EngineSettings,
+    retired: Option<Plan>,
 ) {
     let (done, mut node, packages) = (done.clone(), node.clone(), Arc::clone(packages));
     tokio::spawn(async move {
+        // The engines measured before are unloaded first (a library is loaded once), when their workers have left.
+        for choice in retired.into_iter().flatten() {
+            if let Choice::Native(engine) | Choice::Gpu(engine, ..) = choice {
+                while Arc::strong_count(&engine) > 1 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
         let result = choose_engine(&mut node, &packages, key, rarity_bits, es).await;
         let _ = done.send((key, result));
     });
 }
 
+/// The move of the rarity (2 bits) after which the automatic mode measures a table again.
+const REMEASURE_BITS: i64 = 2 * 65_536;
+
 /// The engine of each table this miner has met, the choice in progress, and the latest work that waits for it (review 2026-12-19, M-1).
 struct Engines {
-    chosen: BTreeMap<(u32, u32), Option<Choice>>,
+    chosen: BTreeMap<(u32, u32), Option<Plan>>,
     choosing: Option<(u32, u32)>,
     waiting: Option<Work>,
     done: UnboundedSender<ChoiceDone>,
     settings: EngineSettings,
+    /// The rarity each table's engines were measured at, and the engines to unload before the next measure.
+    measured: BTreeMap<(u32, u32), i64>,
+    retired: Option<Plan>,
+    /// Cards whose engine failed while mining: left out until the miner is restarted.
+    lost: BTreeSet<u32>,
 }
 
 impl Engines {
@@ -980,13 +1443,25 @@ impl Engines {
 
     fn start(&mut self, key: (u32, u32), rarity_bits: i64, node: &NodeConn, packages: &Arc<Packages>) {
         self.choosing = Some(key);
-        spawn_choice(&self.done, node, packages, key, rarity_bits, self.settings);
+        self.measured.insert(key, rarity_bits);
+        let mut settings = self.settings.clone();
+        settings.gpus.retain(|card| !self.lost.contains(card));
+        spawn_choice(&self.done, node, packages, key, rarity_bits, settings, self.retired.take());
     }
 
     /// A new template. Returns the work when the engine of its table is known; otherwise the work waits here (only the latest one) and the
     /// choice is started, unless one is already under way.
     fn on_work(&mut self, work: Work, node: &NodeConn, packages: &Arc<Packages>, cell: &StatusCell) -> Option<Work> {
         let key = Self::table_of(&work);
+        // In the automatic mode the rates depend on the rarity (a rarer target means fewer hits to re-compute): measure again when it moved.
+        let automatic = !self.settings.gpus.is_empty() && !self.settings.simultaneous && !self.settings.gpu_only;
+        let moved = self.measured.get(&key).is_some_and(|m| (work.template.rarity_bits - m).abs() >= REMEASURE_BITS);
+        let has_lost = self.chosen.get(&key).and_then(Option::as_ref).is_some_and(|plan| {
+            plan.iter().any(|c| matches!(c.device(), Device::Gpu(card) if self.lost.contains(&card)))
+        });
+        if (has_lost || (automatic && moved)) && self.choosing.is_none() {
+            self.retired = self.chosen.remove(&key).flatten();
+        }
         if self.chosen.contains_key(&key) {
             return Some(work);
         }
@@ -995,6 +1470,7 @@ impl Engines {
             st.table = Some(key);
             st.difficulty_bits = Some(work.template.difficulty_bits);
             st.mining_table = false;
+            st.loading_engine = true;
         });
         if self.choosing.is_none() {
             self.start(key, work.template.rarity_bits, node, packages);
@@ -1037,10 +1513,10 @@ impl Engines {
 /// Starts the workers on `work` with the engine remembered for its table, and updates the status. `None` when no engine mines the table.
 fn begin_work(
     work: Work,
-    choices: &BTreeMap<(u32, u32), Option<Choice>>,
+    choices: &BTreeMap<(u32, u32), Option<Plan>>,
     cell: &StatusCell,
     s: &Settings,
-    stats: &Arc<Stats>,
+    meters: &Meters,
     sinks: &Sinks,
     pool_bits: Option<u32>,
 ) -> anyhow::Result<Option<Job>> {
@@ -1050,8 +1526,22 @@ fn begin_work(
         st.table = Some(key);
         st.difficulty_bits = Some(work.template.difficulty_bits);
         st.mining_table = matches!(choices.get(&key), Some(Some(_)));
+        st.loading_engine = false;
+        let mut active: Vec<Device> =
+            choices.get(&key).and_then(Option::as_ref).map_or_default(|p| p.iter().map(Choice::device).collect());
+        active.sort_unstable();
+        active.dedup();
+        st.device_rates = active
+            .iter()
+            .map(|d| {
+                let device = d.to_string();
+                let attempts_per_second =
+                    st.device_rates.iter().find(|r| r.device == device).map_or(0, |r| r.attempts_per_second);
+                DeviceRate { device, attempts_per_second }
+            })
+            .collect();
     });
-    let Some(Some(choice)) = choices.get(&key) else {
+    let Some(Some(plan)) = choices.get(&key) else {
         tracing::debug!(height = work.template.height, table = key.0, "no engine for the drawn table; waiting");
         return Ok(None);
     };
@@ -1062,7 +1552,7 @@ fn begin_work(
         rarity_bits = work.template.rarity_bits,
         "new work"
     );
-    Ok(Some(start_job(work, choice, s.threads, s.batch, stats, sinks, pool_bits)?))
+    Ok(Some(start_job(work, plan, s.threads, s.batch, meters, sinks, pool_bits)?))
 }
 
 /// Stops the downloads of a miner that ends, however it ends.
@@ -1084,7 +1574,7 @@ fn block_result(
     match result {
         Ok((height, hash, outcome)) => {
             *published += 1;
-            record_block(cell, *published, height, &hash);
+            record_block(cell, height, &hash);
             tracing::info!(height, hash = %hex::encode(hash), status = %outcome, "block published");
             goal.is_some_and(|n| *published >= n)
         }
@@ -1125,6 +1615,7 @@ fn check_idle(last_work: Instant, idle_warned: &mut Instant) -> anyhow::Result<(
     Ok(())
 }
 
+#[allow(clippy::too_many_lines, reason = "one loop over the events of a connection")]
 async fn mine_inner(
     s: Settings,
     shutdown: impl std::future::Future<Output = ()>,
@@ -1152,38 +1643,63 @@ async fn mine_inner(
     });
     let route = if pool_bits.is_some() { ShareRoute::Pool(pool_client) } else { ShareRoute::Node(node.clone()) };
 
-    let packages =
-        Arc::new(Packages::new(s.cache.clone(), s.sources.clone(), s.local_packages.clone(), s.release_key, network));
+    let (sources, release_key) = launch::package_defaults(network, s.sources.clone(), s.release_key);
+    let packages = Arc::new(Packages::new(s.cache.clone(), sources, s.local_packages.clone(), release_key, network));
     let _cancel_downloads = CancelOnDrop(packages.cancel_flag());
     let engine_settings = EngineSettings::of(&s);
-    let mut stream = node.subscribe_work(pb::TemplateRequest { miner: pays.clone() }).await?.into_inner();
+    let request = pb::TemplateRequest { miner: pays.clone(), short_body: true };
+    let mut stream = node.subscribe_work(request.clone()).await?.into_inner();
+    let mut held = Held::default();
     tracing::info!("connected to the work stream: waiting for the node's first block template");
     let mut last_work = Instant::now();
     let mut idle_warned = Instant::now();
-    let stats = Arc::new(Stats::default());
+    let meters = Meters::new(&s.gpus);
     let (found_tx, mut found_rx) = unbounded_channel::<Found>();
     let (share_tx, mut share_rx) = unbounded_channel::<Found>();
     // Blocks go out from their own tasks (they may wait and try again); the answers come back here.
     let (done_tx, mut done_rx) = unbounded_channel::<anyhow::Result<(u64, Hash, String)>>();
     let mut share_limiter = ShareLimiter::new(Instant::now());
-    let sinks = Sinks { blocks: found_tx, shares: share_tx };
+    let (lost_tx, mut lost_rx) = unbounded_channel::<u32>();
+    let sinks = Sinks { blocks: found_tx, shares: share_tx, lost: lost_tx };
+    warn_about_cards(&s.gpus);
     let shares_verified = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let shares_refused = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let shares_away = Arc::new(TurnedAway::default());
     let mut job: Option<Job> = None;
+    // The work of the running job, kept to search it again when the node refuses its block, and when to do so.
+    let mut current: Option<Work> = None;
+    let mut retry_at: Option<Instant> = None;
     // The engine of a table is chosen on its own task; the latest work waits for it.
     let (choice_tx, mut choice_rx) = unbounded_channel::<ChoiceDone>();
-    let mut engines =
-        Engines { chosen: BTreeMap::new(), choosing: None, waiting: None, done: choice_tx, settings: engine_settings };
+    let mut engines = Engines {
+        chosen: BTreeMap::new(),
+        choosing: None,
+        waiting: None,
+        done: choice_tx,
+        settings: engine_settings,
+        measured: BTreeMap::new(),
+        retired: None,
+        lost: BTreeSet::new(),
+    };
     let mut published = 0u64;
     // The status follows every second; the log line every ten.
     let mut report = tokio::time::interval(Duration::from_secs(1));
-    let mut reporter = Reporter { ticks: 0, last_attempts: 0, last_report: Instant::now() };
+    let mut reporter = Reporter::new();
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
             message = stream.message() => {
                 let Some(reply) = message? else { bail!("the node closed the work stream") };
-                let work = work_from(&reply)?;
+                let work = match work_from(&reply, &mut held) {
+                    Ok(work) => work,
+                    // A shortened body that does not rebuild: a new stream starts again from a full one.
+                    Err(e) if reply.delta => {
+                        tracing::warn!(error = %e, "the node's shortened template did not rebuild: asking for a full one");
+                        (stream, held) = (node.subscribe_work(request.clone()).await?.into_inner(), Held::default());
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 last_work = Instant::now();
                 // Safety rule: never work for an address other than the one this miner is set up for (its own, or its pool's).
                 check_template_pays(&work.template.miner, network, &pays, pool_bits.is_some())?;
@@ -1191,31 +1707,55 @@ async fn mine_inner(
                     continue;
                 }
                 job = None;
+                (current, retry_at) = (None, None);
                 if let Some(work) = engines.on_work(work, &node, &packages, cell) {
-                    job = begin_work(work, &engines.chosen, cell, &s, &stats, &sinks, pool_bits)?;
+                    current = Some(work.clone());
+                    job = begin_work(work, &engines.chosen, cell, &s, &meters, &sinks, pool_bits)?;
                 }
             }
             Some(answer) = choice_rx.recv() => {
                 if let Some(work) = engines.on_choice(answer, &node, &packages)? {
-                    job = begin_work(work, &engines.chosen, cell, &s, &stats, &sinks, pool_bits)?;
+                    current = Some(work.clone());
+                    job = begin_work(work, &engines.chosen, cell, &s, &meters, &sinks, pool_bits)?;
                 }
             }
-            Some(share) = share_rx.recv() => offer_share(&mut share_limiter, &route, &share, &shares_verified, &shares_refused),
+            Some(card) = lost_rx.recv() => {
+                if engines.lost.insert(card) {
+                    tracing::error!(device = card, "a graphics card failed: it is left out until the miner is restarted");
+                    job = None;
+                    if let Some(work) = current.take().and_then(|work| engines.on_work(work, &node, &packages, cell)) {
+                        current = Some(work.clone());
+                        job = begin_work(work, &engines.chosen, cell, &s, &meters, &sinks, pool_bits)?;
+                    }
+                }
+            }
+            Some(share) = share_rx.recv() => offer_share(&mut share_limiter, &route, &share, &shares_verified, &shares_refused, &shares_away),
             Some(found) = found_rx.recv() => spawn_publish(&node, &done_tx, found),
             Some(result) = done_rx.recv() => {
+                // The job stopped when it found this block: without a new search the miner would sit idle until the chain moves, which at
+                // height 0 may never happen (a block found before the genesis time is refused).
+                if result.is_err() && job.as_ref().is_some_and(Job::ended) {
+                    retry_at = Some(Instant::now() + REFUSED_BLOCK_PAUSE);
+                }
                 if block_result(result, cell, &mut published, s.blocks) {
                     break;
                 }
             }
             _ = report.tick() => {
-                reporter.tick(&stats, &shares_verified, &shares_refused, published, cell);
+                if retry_at.is_some_and(|at| Instant::now() >= at) {
+                    retry_at = None;
+                    if let Some(work) = current.clone() {
+                        job = begin_work(work, &engines.chosen, cell, &s, &meters, &sinks, pool_bits)?;
+                    }
+                }
+                reporter.tick(&meters, &shares_verified, &shares_refused, &shares_away, published, cell);
                 check_idle(last_work, &mut idle_warned)?;
             }
             () = &mut shutdown => break,
         }
     }
     drop(job);
-    tracing::info!(published, attempts = stats.attempts.load(Ordering::Relaxed), "stopped");
+    tracing::info!(published, attempts = meters.total(|s| &s.attempts), "stopped");
     Ok(())
 }
 
@@ -1225,6 +1765,59 @@ mod send_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const NONE: [Duration; 3] = [Duration::ZERO; 3];
+
+    /// B8: a share turned away without being checked is sent again, and what became of it is counted.
+    #[tokio::test]
+    async fn a_share_turned_away_for_now_is_sent_again_and_counted() {
+        let delays = [Duration::from_millis(1); 2];
+        let away = TurnedAway::default();
+        let read = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
+        let busy = || tonic::Status::resource_exhausted("the node is busy checking shares");
+        let mut calls = 0;
+        let kept = submit_counting(&delays, &away, || {
+            calls += 1;
+            let n = calls;
+            async move { if n < 3 { Err(busy()) } else { Ok(n) } }
+        })
+        .await;
+        assert_eq!(kept.unwrap(), 3);
+        assert_eq!((read(&away.total), read(&away.lost), read(&away.waiting)), (1, 0, 0));
+
+        let mut calls = 0;
+        let lost: Result<(), _> = submit_counting(&delays, &away, || {
+            calls += 1;
+            async { Err(busy()) }
+        })
+        .await;
+        assert!(lost.is_err());
+        assert_eq!((calls, read(&away.total), read(&away.lost), read(&away.waiting)), (3, 2, 1, 0));
+
+        for status in [
+            tonic::Status::resource_exhausted("too many refused shares from this address: try again later"),
+            tonic::Status::invalid_argument("the share does not replay"),
+        ] {
+            let mut calls = 0;
+            let answer: Result<(), _> = submit_counting(&delays, &away, || {
+                calls += 1;
+                let status = status.clone();
+                async move { Err(status) }
+            })
+            .await;
+            assert!(answer.is_err());
+            assert_eq!(calls, 1, "not sent again");
+        }
+        assert_eq!(read(&away.total), 2, "neither is honest work turned away for now");
+
+        away.waiting.store(MAX_SHARES_WAITING, Ordering::Relaxed);
+        let mut calls = 0;
+        let full: Result<(), _> = submit_counting(&delays, &away, || {
+            calls += 1;
+            async { Err(busy()) }
+        })
+        .await;
+        assert!(full.is_err());
+        assert_eq!((calls, read(&away.lost)), (1, 2), "too many waiting: given up at once");
+    }
 
     /// A block the node refused for its rate limit used to be lost for good (the chain then waited 16 minutes for it).
     #[tokio::test]
@@ -1421,6 +2014,14 @@ mod pool_mode_tests {
     struct Fake {
         pays: Address,
         pool: String,
+        /// Every byte of the genesis hash it reports.
+        genesis: u8,
+        /// The height it reports.
+        height: u64,
+        /// Work streams asked for: which node a miner mines on.
+        works: Arc<std::sync::atomic::AtomicUsize>,
+        /// Easy blocks, the first submission refused: counts the submissions.
+        refuses_once: Option<Arc<std::sync::atomic::AtomicUsize>>,
     }
 
     type WorkStream = Pin<Box<dyn Stream<Item = Result<pb::TemplateReply, Status>> + Send>>;
@@ -1455,16 +2056,27 @@ mod pool_mode_tests {
         }
         type SubscribeWorkStream = WorkStream;
         async fn subscribe_work(&self, _: Request<pb::TemplateRequest>) -> Result<Response<WorkStream>, Status> {
+            self.works.fetch_add(1, Ordering::SeqCst);
+            // `real_devices_mine_together` alone sets this: a table of its package, and a block too hard to be found.
+            let real = std::env::var_os("SWN_REAL_PACKAGE").is_some();
+            let table = if real { 1004 } else { 1011 };
             let template = Template {
                 version: 1,
                 chain_id: NET.chain_id(),
                 height: 1,
                 prev_hash: [0; 32],
                 timestamp: 0,
-                table_id: 1011,
+                table_id: table,
                 table_version: 1,
-                difficulty_bits: 14 * 65_536,
-                rarity_bits: 8 * 65_536,
+                difficulty_bits: if real {
+                    48 * 65_536
+                } else if self.refuses_once.is_some() {
+                    65_536
+                } else {
+                    14 * 65_536
+                },
+                rarity_bits: std::env::var("SWN_REAL_RARITY").ok().and_then(|r| r.parse::<i64>().ok()).unwrap_or(8)
+                    * 65_536,
                 flags: 0,
                 tx_root: [0; 32],
                 share_root: [0; 32],
@@ -1473,7 +2085,7 @@ mod pool_mode_tests {
             };
             let reply = pb::TemplateReply {
                 height: 1,
-                table_id: 1011,
+                table_id: table,
                 table_version: 1,
                 difficulty_bits: template.difficulty_bits,
                 rarity_bits: template.rarity_bits,
@@ -1483,12 +2095,17 @@ mod pool_mode_tests {
                 transactions: borsh::to_vec(&Vec::<swanomaly_primitives::transaction::SignedTransaction>::new())
                     .unwrap(),
                 share_payouts: borsh::to_vec(&Vec::<swanomaly_primitives::block::ShareLeaf>::new()).unwrap(),
+                ..Default::default()
             };
             let stream = futures::stream::iter([Ok(reply)]).chain(futures::stream::pending());
             Ok(Response::new(Box::pin(stream)))
         }
         async fn submit_block(&self, _: Request<pb::RawRequest>) -> Result<Response<pb::SubmitReply>, Status> {
-            no()
+            let Some(calls) = &self.refuses_once else { return no() };
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                return Err(Status::invalid_argument("invalid block: timestamp: timestamp too far ahead"));
+            }
+            Ok(Response::new(pb::SubmitReply { hash: vec![7; 32], status: "extended".into() }))
         }
         async fn submit_share(&self, _: Request<pb::RawRequest>) -> Result<Response<pb::SubmitReply>, Status> {
             no()
@@ -1506,8 +2123,8 @@ mod pool_mode_tests {
             Ok(Response::new(pb::NetworkInfoReply {
                 chain_id: NET.chain_id(),
                 network: NET.hrp().into(),
-                genesis_hash: vec![0; 32],
-                height: 0,
+                genesis_hash: vec![self.genesis; 32],
+                height: self.height,
                 tip: vec![0; 32],
                 peers: 0,
                 mempool_transactions: 0,
@@ -1523,6 +2140,12 @@ mod pool_mode_tests {
             no()
         }
         async fn get_models(&self, _: Request<pb::Empty>) -> Result<Response<pb::ModelsReply>, Status> {
+            no()
+        }
+        async fn get_model_weights(
+            &self,
+            _: Request<pb::ModelWeightsRequest>,
+        ) -> Result<Response<pb::ModelWeightsReply>, Status> {
             no()
         }
     }
@@ -1548,10 +2171,24 @@ mod pool_mode_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
-        let node = NodeServer::new(Fake { pays, pool: String::new() });
+        let node = NodeServer::new(Fake {
+            pays,
+            pool: String::new(),
+            genesis: 0,
+            height: 0,
+            works: Arc::default(),
+            refuses_once: None,
+        });
         let mut server = tonic::transport::Server::builder();
         if let Some(pool) = pool {
-            let router = server.add_service(node).add_service(PoolServer::new(Fake { pays, pool }));
+            let router = server.add_service(node).add_service(PoolServer::new(Fake {
+                pays,
+                pool,
+                genesis: 0,
+                height: 0,
+                works: Arc::default(),
+                refuses_once: None,
+            }));
             tokio::spawn(router.serve_with_incoming(incoming));
         } else {
             tokio::spawn(server.add_service(node).serve_with_incoming(incoming));
@@ -1571,8 +2208,9 @@ mod pool_mode_tests {
             local_packages: vec![],
             release_key: None,
             builtin: true,
-            gpu: None,
+            gpus: Vec::new(),
             gpu_only: false,
+            simultaneous: false,
             pool,
         }
     }
@@ -1581,6 +2219,137 @@ mod pool_mode_tests {
         let status = Arc::new(Mutex::new(MinerStatus::default()));
         let out = tokio::time::timeout(Duration::from_secs(30), mine(s, std::future::pending(), status)).await;
         out.expect("the miner must refuse before the timeout").unwrap_err()
+    }
+
+    /// An engine that records its seeds, and fails after `good` batches.
+    struct Recording {
+        seeds: Vec<[u8; 32]>,
+        good: usize,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Engine for Recording {
+        fn table(&self) -> (u32, u32) {
+            (1011, 1)
+        }
+
+        fn run_batch(
+            &mut self,
+            seeds: &[[u8; 32]],
+            _: i64,
+            out: &mut [swanomaly_tsf::EngineResult],
+        ) -> Result<(), swanomaly_tsf::SimError> {
+            if self.good == 0 {
+                return Err(swanomaly_tsf::SimError::Unsupported);
+            }
+            self.good -= 1;
+            if self.good == 0 && seeds.len() > 4 {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+            self.seeds.extend_from_slice(seeds);
+            out.fill(swanomaly_tsf::EngineResult::default());
+            Ok(())
+        }
+    }
+
+    fn some_work() -> Arc<Work> {
+        let template = Template {
+            version: 1,
+            chain_id: NET.chain_id(),
+            height: 1,
+            prev_hash: [0; 32],
+            timestamp: 0,
+            table_id: 1011,
+            table_version: 1,
+            difficulty_bits: 48 * 65_536,
+            rarity_bits: 8 * 65_536,
+            flags: 0,
+            tx_root: [0; 32],
+            share_root: [0; 32],
+            state_root: [0; 32],
+            miner: address(1).0,
+        };
+        let template_hash = template.hash().unwrap();
+        Arc::new(Work { template, template_hash, transactions: Vec::new(), share_payouts: Vec::new() })
+    }
+
+    fn quiet_sinks() -> Sinks {
+        Sinks { blocks: unbounded_channel().0, shares: unbounded_channel().0, lost: unbounded_channel().0 }
+    }
+
+    #[test]
+    fn two_cards_on_one_template_never_try_the_same_seed() {
+        let work = some_work();
+        let run = || {
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut engine = Recording { seeds: Vec::new(), good: 50, stop: Arc::clone(&stop) };
+            assert!(!run_worker(&work, &mut engine, 64, &stop, &Stats::default(), &quiet_sinks(), None));
+            engine.seeds
+        };
+        let (a, b) = std::thread::scope(|s| {
+            let (a, b) = (s.spawn(run), s.spawn(run));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let all: std::collections::HashSet<_> = a.iter().chain(&b).collect();
+        assert_eq!((a.len(), b.len(), all.len()), (3_200, 3_200, 6_400));
+    }
+
+    #[test]
+    fn a_failing_engine_is_reported_and_the_others_are_not() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut engine = Recording { seeds: Vec::new(), good: 2, stop: Arc::clone(&stop) };
+        let stats = Stats::default();
+        assert!(run_worker(&some_work(), &mut engine, 4, &stop, &stats, &quiet_sinks(), None));
+        assert_eq!(stats.attempts.load(Ordering::Relaxed), 8);
+        assert!(!stop.load(Ordering::Relaxed), "the other devices of the job keep mining");
+    }
+
+    /// The whole mining path on real hardware, one mode after the other, with the rate of each device. Run alone:
+    /// `SWN_REAL_PACKAGE=<ATM-04 devnet package with both engines> cargo test --release -p swanomaly-miner --lib real_devices -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs an NVIDIA card and a package: see the doc comment"]
+    async fn real_devices_mine_together() {
+        let package = PathBuf::from(std::env::var_os("SWN_REAL_PACKAGE").expect("SWN_REAL_PACKAGE"));
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+        let cards = nvidia_cards();
+        println!("cards {cards:?}");
+        assert_ne!(cards, [] as [u32; 0]);
+        for (mode, gpus, gpu_only, simultaneous) in [
+            ("cpu", Vec::new(), false, false),
+            ("gpu", cards.clone(), true, false),
+            ("cpu+gpu", cards.clone(), false, true),
+            ("auto", cards.clone(), false, false),
+            // The first card twice: two loaded instances of the engine library, as two cards need.
+            ("two-instances", vec![cards[0], cards[0]], true, false),
+            // A card that does not answer (no such index) is left out; the first one mines.
+            ("missing-card", vec![cards[0], 7], true, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (pays, pays_text) = address(1);
+            let mut s = settings(serve(pays, None).await, pays_text, None, dir.path());
+            (s.threads, s.batch, s.builtin) = (4, 8, false);
+            if std::env::var("SWN_REAL_MODE").is_ok_and(|m| m != mode) {
+                continue;
+            }
+            (s.gpus, s.gpu_only, s.simultaneous) = (gpus, gpu_only, simultaneous);
+            s.local_packages = vec![package.clone()];
+            let status = Arc::new(Mutex::new(MinerStatus::default()));
+            let watched = Arc::clone(&status);
+            let sample = async {
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                watched.lock().unwrap().clone()
+            };
+            let stop = tokio::time::sleep(Duration::from_secs(46));
+            let (end, seen) = tokio::join!(mine(s, stop, Arc::clone(&status)), sample);
+            end.unwrap();
+            let rates: Vec<String> =
+                seen.device_rates.iter().map(|r| format!("{}={}", r.device, r.attempts_per_second)).collect();
+            println!("MODE {mode}: total={} attempts={} {}", seen.attempts_per_second, seen.attempts, rates.join(" "));
+            assert!(
+                !rates.is_empty() && seen.device_rates.iter().all(|r| r.attempts_per_second > 0),
+                "{mode}: {rates:?}"
+            );
+        }
     }
 
     /// Review 2026-12-19, M-2: the request timeout ends a call that gets no answer, but it must not cut the work stream, which stays open
@@ -1592,7 +2361,7 @@ mod pool_mode_tests {
         let short = LinkTimeouts { request: Duration::from_secs(1), ..LinkTimeouts::default() };
         let channel = connect_channel_with(&url, &short).await.unwrap();
         let mut stream = NodeClient::new(channel)
-            .subscribe_work(pb::TemplateRequest { miner: String::new() })
+            .subscribe_work(pb::TemplateRequest { miner: String::new(), short_body: false })
             .await
             .unwrap()
             .into_inner();
@@ -1600,6 +2369,41 @@ mod pool_mode_tests {
         // Three request timeouts of silence: the stream is still open and quiet (an error here would be a cut stream).
         let quiet = tokio::time::timeout(Duration::from_secs(3), stream.message()).await;
         assert!(quiet.is_err(), "the stream must stay open: {quiet:?}");
+    }
+
+    /// A block refused (here: found before the genesis time) must not leave the miner idle until the chain moves: at height 0 it may never.
+    #[tokio::test]
+    async fn after_a_refused_block_the_same_work_is_searched_again() {
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+        let dir = tempfile::tempdir().unwrap();
+        let (pays, pays_text) = address(1);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let node = NodeServer::new(Fake {
+            pays,
+            pool: String::new(),
+            genesis: 0,
+            height: 0,
+            works: Arc::default(),
+            refuses_once: Some(calls.clone()),
+        });
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(node)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        );
+        let mut s = settings(url, pays_text, None, dir.path());
+        s.blocks = Some(1);
+        let status = Arc::new(Mutex::new(MinerStatus::default()));
+        let out = tokio::time::timeout(Duration::from_secs(60), mine(s, std::future::pending(), status)).await;
+        assert!(
+            out.is_ok(),
+            "the miner stayed idle: {} submission(s)",
+            calls.load(std::sync::atomic::Ordering::SeqCst)
+        );
+        out.unwrap().unwrap();
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 2);
     }
 
     #[tokio::test]
@@ -1635,6 +2439,182 @@ mod pool_mode_tests {
         let error = run(settings(url, mine_text, Some(pool_text), dir.path())).await;
         let refused = error.downcast_ref::<TemplateRefused>().expect("a TemplateRefused error");
         assert!(refused.to_string().contains("pool address"), "{refused}");
+    }
+
+    // The app's own node is the default; while it cannot mine, a remote node does.
+    mod fallback {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+        use tokio::sync::{oneshot, watch};
+
+        use crate::node::{NodeState, NodeStatus, OwnNode, Remote, mine_with_fallback};
+
+        async fn counting(pays: Address, genesis: u8) -> (String, Arc<AtomicUsize>) {
+            counting_at(pays, genesis, 0).await
+        }
+
+        async fn counting_at(pays: Address, genesis: u8, height: u64) -> (String, Arc<AtomicUsize>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+            let works = Arc::new(AtomicUsize::new(0));
+            let node = NodeServer::new(Fake {
+                pays,
+                pool: String::new(),
+                genesis,
+                height,
+                works: Arc::clone(&works),
+                refuses_once: None,
+            });
+            tokio::spawn(tonic::transport::Server::builder().add_service(node).serve_with_incoming(incoming));
+            (url, works)
+        }
+
+        fn figures(state: NodeState) -> NodeStatus {
+            NodeStatus { state, height: 1, best_height: if state == NodeState::Synced { 1 } else { 100 }, peers: 1 }
+        }
+
+        fn own_node(url: &str, state: NodeState) -> (watch::Sender<NodeStatus>, OwnNode) {
+            let (tx, rx) = watch::channel(figures(state));
+            (tx, OwnNode { figures: rx, endpoint: url.to_owned(), genesis_hash: "00".repeat(32) })
+        }
+
+        struct Run {
+            task: tokio::task::JoinHandle<anyhow::Result<()>>,
+            stop: oneshot::Sender<()>,
+            on_remote: Arc<AtomicBool>,
+        }
+
+        fn start(own: Option<OwnNode>, remote: String, payout: String, dir: &std::path::Path) -> Run {
+            let (stop, stopped) = oneshot::channel::<()>();
+            let on_remote = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&on_remote);
+            let dir = dir.to_path_buf();
+            let task = tokio::spawn(async move {
+                let status = Arc::new(Mutex::new(MinerStatus::default()));
+                let remote = Remote { endpoints: remote.split(',').map(str::to_owned).collect(), genesis_hash: None };
+                let settings = move || Ok(settings(String::new(), payout.clone(), None, &dir));
+                let shutdown = async {
+                    let _ = stopped.await;
+                };
+                Box::pin(mine_with_fallback(own, remote, settings, shutdown, status, flag)).await
+            });
+            Run { task, stop, on_remote }
+        }
+
+        async fn until(what: &str, done: impl Fn() -> bool) {
+            let asked = Instant::now();
+            while !done() {
+                assert!(asked.elapsed() < Duration::from_secs(25), "never happened: {what}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        async fn end(run: Run) {
+            let _ = run.stop.send(());
+            let out = tokio::time::timeout(Duration::from_secs(20), run.task).await.expect("the miner stops");
+            out.unwrap().unwrap();
+        }
+
+        #[tokio::test]
+        async fn mines_remotely_until_the_own_node_is_in_step_and_again_when_it_stops() {
+            let dir = tempfile::tempdir().unwrap();
+            let (pays, mine_text) = address(1);
+            let (own, own_works) = counting(pays, 0).await;
+            let (remote, remote_works) = counting(pays, 0).await;
+            let (node, view) = own_node(&own, NodeState::Syncing);
+            let run = start(Some(view), remote, mine_text, dir.path());
+            until("mining on the remote node while syncing", || remote_works.load(Ordering::SeqCst) >= 1).await;
+            assert!(run.on_remote.load(Ordering::SeqCst));
+            assert_eq!(own_works.load(Ordering::SeqCst), 0, "a node that is catching up hands out no work");
+            node.send(figures(NodeState::Synced)).unwrap();
+            until("mining on the own node once in step", || own_works.load(Ordering::SeqCst) >= 1).await;
+            assert!(!run.on_remote.load(Ordering::SeqCst));
+            node.send(figures(NodeState::Stopped)).unwrap();
+            until("back on the remote node", || remote_works.load(Ordering::SeqCst) >= 2).await;
+            assert!(run.on_remote.load(Ordering::SeqCst));
+            end(run).await;
+        }
+
+        #[tokio::test]
+        async fn an_own_node_in_step_with_stale_peers_only_is_left_for_the_remote_node() {
+            let dir = tempfile::tempdir().unwrap();
+            let (pays, mine_text) = address(1);
+            let (own, own_works) = counting(pays, 0).await;
+            let (remote, remote_works) = counting_at(pays, 0, 500).await;
+            let (_node, view) = own_node(&own, NodeState::Synced);
+            let run = start(Some(view), remote, mine_text, dir.path());
+            until("mining on the own node", || own_works.load(Ordering::SeqCst) >= 1).await;
+            until("left for the remote node, which is far ahead", || remote_works.load(Ordering::SeqCst) >= 1).await;
+            assert!(run.on_remote.load(Ordering::SeqCst));
+            end(run).await;
+        }
+
+        #[tokio::test]
+        async fn an_own_node_that_never_started_leaves_the_remote_node() {
+            let dir = tempfile::tempdir().unwrap();
+            let (pays, mine_text) = address(1);
+            let (remote, remote_works) = counting(pays, 0).await;
+            let run = start(None, remote, mine_text, dir.path());
+            until("mining on the remote node", || remote_works.load(Ordering::SeqCst) >= 1).await;
+            assert!(run.on_remote.load(Ordering::SeqCst));
+            end(run).await;
+        }
+
+        #[tokio::test]
+        async fn a_lost_remote_node_is_replaced_by_the_next_one() {
+            let dir = tempfile::tempdir().unwrap();
+            let (pays, mine_text) = address(1);
+            let (second, second_works) = counting(pays, 0).await;
+            let (_node, view) = own_node("http://127.0.0.1:1", NodeState::Syncing);
+            let run = start(Some(view), format!("http://127.0.0.1:1,{second}"), mine_text, dir.path());
+            until("mining on the second remote node", || second_works.load(Ordering::SeqCst) >= 1).await;
+            end(run).await;
+        }
+
+        #[tokio::test]
+        async fn a_remote_node_on_another_chain_is_never_mined_on() {
+            let dir = tempfile::tempdir().unwrap();
+            let (pays, mine_text) = address(1);
+            let (own, own_works) = counting(pays, 0).await;
+            let (remote, remote_works) = counting(pays, 7).await;
+            let (node, view) = own_node(&own, NodeState::Syncing);
+            let run = start(Some(view), remote, mine_text, dir.path());
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            assert_eq!(remote_works.load(Ordering::SeqCst), 0);
+            assert!(!run.task.is_finished(), "it waits for its own node");
+            node.send(figures(NodeState::Synced)).unwrap();
+            until("mining on the own node", || own_works.load(Ordering::SeqCst) >= 1).await;
+            assert_eq!(remote_works.load(Ordering::SeqCst), 0);
+            end(run).await;
+        }
+
+        #[tokio::test]
+        async fn a_remote_node_that_does_not_answer_is_waited_out() {
+            let dir = tempfile::tempdir().unwrap();
+            let (pays, mine_text) = address(1);
+            let (own, own_works) = counting(pays, 0).await;
+            let (node, view) = own_node(&own, NodeState::NoPeers);
+            let run = start(Some(view), "http://127.0.0.1:1".into(), mine_text, dir.path());
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            assert!(!run.task.is_finished(), "the own node will be ready: an absent remote node does not end mining");
+            node.send(figures(NodeState::Synced)).unwrap();
+            until("mining on the own node", || own_works.load(Ordering::SeqCst) >= 1).await;
+            end(run).await;
+        }
+
+        #[tokio::test]
+        async fn a_remote_node_that_pays_someone_else_is_refused() {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, mine_text) = address(1);
+            let (other, _) = address(2);
+            let (remote, _) = counting(other, 0).await;
+            let (_node, view) = own_node("http://127.0.0.1:1", NodeState::Syncing);
+            let run = start(Some(view), remote, mine_text, dir.path());
+            let out = tokio::time::timeout(Duration::from_secs(25), run.task).await.expect("it refuses").unwrap();
+            assert!(out.unwrap_err().downcast_ref::<TemplateRefused>().is_some());
+        }
     }
 }
 
@@ -1723,5 +2703,112 @@ mod link_tests {
         for d in [t.connect, t.request, t.keep_alive_interval, t.keep_alive_timeout, t.tcp_keepalive] {
             assert!(d >= Duration::from_secs(1) && d <= Duration::from_secs(120), "{d:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    /// The CPU and two cards count apart: a rate for each device that mines the table, and their sum.
+    #[test]
+    fn every_card_the_driver_lists_is_found() {
+        assert_eq!(parse_cards("0\r\n1\r\n2\r\n"), [0, 1, 2]);
+        assert_eq!(parse_cards(" 0\n\n"), [0]);
+        assert_eq!(parse_cards("NVIDIA-SMI has failed\n"), [] as [u32; 0]);
+    }
+
+    #[test]
+    fn automatic_keeps_the_fastest_measure() {
+        assert_eq!(fastest(100, 1_000, 1_200), Fastest::Both);
+        assert_eq!(fastest(100, 1_000, 1_040), Fastest::Cards, "not a clear gain");
+        assert_eq!(fastest(100, 1_000, 700), Fastest::Cards, "the two compete: the cards alone");
+        assert_eq!(fastest(900, 100, 700), Fastest::Cpu);
+    }
+
+    #[test]
+    fn each_further_card_loads_its_own_copy_of_the_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.so");
+        std::fs::write(&path, b"engine").unwrap();
+        assert_eq!(instance_of(&path, 0).unwrap(), path);
+        let second = instance_of(&path, 1).unwrap();
+        assert_ne!(second, path);
+        std::fs::write(&second, b"planted").unwrap();
+        assert_eq!(std::fs::read(instance_of(&path, 1).unwrap()).unwrap(), b"engine");
+    }
+
+    #[test]
+    fn each_device_has_its_rate_and_the_total_is_their_sum() {
+        let cell = StatusCell::default();
+        update(&cell, |st| {
+            st.table = Some((8006, 1));
+            st.mining_table = true;
+            st.device_rates =
+                ["cpu", "gpu0", "gpu2"].map(|d| DeviceRate { device: d.into(), attempts_per_second: 0 }).to_vec();
+        });
+        let devices = Meters::new(&[0, 2]);
+        let kept = std::sync::atomic::AtomicU64::new(0);
+        let mut reporter = Reporter::new();
+        reporter.tick(&devices, &kept, &kept, &TurnedAway::default(), 0, &cell);
+        std::thread::sleep(Duration::from_millis(20));
+        for (device, attempts) in [(Device::Cpu, 100), (Device::Gpu(0), 1_000), (Device::Gpu(2), 2_000)] {
+            devices.of(device).attempts.store(attempts, Ordering::Relaxed);
+        }
+        reporter.tick(&devices, &kept, &kept, &TurnedAway::default(), 0, &cell);
+        let st = cell.lock().unwrap().clone();
+        let rates: Vec<u64> = st.device_rates.iter().map(|r| r.attempts_per_second).collect();
+        assert!(rates[0] > 0 && rates[1] > rates[0] && rates[2] > rates[1], "{rates:?}");
+        assert_eq!(st.attempts_per_second, rates.iter().sum::<u64>());
+        assert_eq!(st.attempts, 3_100);
+    }
+
+    #[test]
+    fn a_new_connection_keeps_the_figures_of_the_run() {
+        let cell = StatusCell::default();
+        update(&cell, |st| {
+            st.attempts = 1_000;
+            st.shares = 4;
+            st.network = Some("devnet".into());
+            st.error = Some("transport error".into());
+        });
+        record_block(&cell, 9, &Hash::default());
+        update(&cell, |st| *st = st.between_connections());
+        // The new connection counts from zero; the status goes on from where the run was.
+        let devices = Meters::new(&[]);
+        let stats = devices.of(Device::Cpu);
+        stats.attempts.store(50, Ordering::Relaxed);
+        stats.shares.store(1, Ordering::Relaxed);
+        let kept = std::sync::atomic::AtomicU64::new(0);
+        let mut reporter = Reporter::new();
+        reporter.tick(&devices, &kept, &kept, &TurnedAway::default(), 0, &cell);
+        stats.attempts.store(80, Ordering::Relaxed);
+        reporter.tick(&devices, &kept, &kept, &TurnedAway::default(), 0, &cell);
+        record_block(&cell, 12, &Hash::default());
+        let st = cell.lock().unwrap().clone();
+        assert_eq!((st.attempts, st.shares, st.blocks, st.last_block_height), (1_080, 5, 2, Some(12)));
+        assert_eq!((st.running, st.network, st.error), (true, None, None));
+    }
+
+    #[test]
+    fn a_batch_of_ten_seconds_gives_a_steady_rate_and_not_zero_between_batches() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let slow = Some((3, 1));
+        let mut meter = RateMeter::new(start);
+        // Read every second; a batch of 2,000 attempts ends every ten seconds.
+        for s in 1..=40 {
+            let rate = meter.rate(at(s), (s - 1) / 10 * 2_000, slow);
+            assert_eq!(rate, if s >= 11 { 200 } else { 0 }, "at {s} s");
+        }
+        // A card that stops finishing batches does not keep its last figure forever.
+        assert_eq!(meter.rate(at(150), 6_000, slow), 200);
+        assert_eq!(meter.rate(at(151), 6_000, slow), 0);
+        // Another table starts its own measure; a table with no engine has none.
+        assert_eq!(meter.rate(at(152), 6_000, Some((7, 1))), 0);
+        for s in 153..=170 {
+            assert_eq!(meter.rate(at(s), 6_000 + (s - 152) * 500, Some((7, 1))), 500, "at {s} s");
+        }
+        assert_eq!(meter.rate(at(171), 16_000, None), 0);
     }
 }

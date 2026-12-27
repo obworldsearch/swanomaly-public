@@ -152,6 +152,8 @@ export interface OutboxEntry {
   fee: number;
   /** Milliseconds since the epoch. */
   at: number;
+  /** The signed transaction (hex, public once broadcast), kept to send it again while it waits for a block. */
+  raw?: string;
 }
 
 /** Outbox entries the chain does not list yet. */
@@ -160,10 +162,40 @@ export function stillPending(outbox: readonly OutboxEntry[], chain: readonly { i
   return outbox.filter((e) => !seen.has(e.id));
 }
 
-/** A payment that has waited this long is shown as slower than usual (the wallet keeps waiting; nothing is lost). */
-export const SLOW_AFTER_MS = 120_000;
+/**
+ * A payment that has waited this long is shown as slower than usual. A block is aimed at every two minutes and the time
+ * between two blocks varies a lot, so ten minutes is past what chance alone explains in all but a few cases in a hundred.
+ */
+export const SLOW_AFTER_MS = 600_000;
+
+/**
+ * A payment still waiting is handed to the network again this often: a node keeps waiting transactions in memory only, so a
+ * restart forgets them. The same signed bytes give the same transaction: sending them twice can never pay twice.
+ */
+export const REBROADCAST_AFTER_MS = 90_000;
+
+/** The pending payments whose signed bytes are due to be sent again. `lastSent` holds the last attempt of each id. */
+export function dueForRebroadcast(pending: readonly OutboxEntry[], lastSent: ReadonlyMap<string, number>, now: number): OutboxEntry[] {
+  return pending.filter((e) => e.raw !== undefined && now - (lastSent.get(e.id) ?? e.at) >= REBROADCAST_AFTER_MS);
+}
 
 /** Optional device lock of a native wallet: whether opening it asks for the device's biometrics or passcode. */
 export function deviceLockRequired(setting: string | null): boolean {
   return setting !== "off";
+}
+
+/** Why part of a balance cannot be spent yet (consensus: reward maturity, testnet payout vesting). */
+export const LOCKED_NOTE =
+  "A mining reward becomes spendable 720 blocks after its block, about a day. A testnet program payout is released little by little over about six months.";
+
+/* ---------- The server ---------- */
+
+/**
+ * A node refuses an address of another network, so a wallet pointed at the wrong server (a testnet app on the servers the mainnet took over,
+ * or the reverse) can read nothing there and send nothing. Returns the words for that case, `null` for any other failure.
+ */
+export function otherNetworkMessage(error: string): string | null {
+  return /address prefix does not match the network/i.test(error)
+    ? "This server is on another network than this wallet. Your recovery phrase and funds are not affected: use a server of this wallet's network, or update the app."
+    : null;
 }

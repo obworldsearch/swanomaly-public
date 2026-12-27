@@ -71,12 +71,46 @@ pub struct WalletSection {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Devices {
+    /// Which devices mine. Unset: what `cpu.enabled` and `gpu.enabled` say (with both, each table is mined by the faster one).
+    #[serde(default)]
+    pub mode: Option<Mode>,
     /// CPU engine.
     #[serde(default)]
     pub cpu: Cpu,
     /// GPU engines.
     #[serde(default)]
     pub gpu: Option<Gpu>,
+}
+
+/// Which devices mine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Mode {
+    /// Detects the hardware: for each table, measures the CPU, the NVIDIA cards and both together, and keeps the fastest.
+    #[serde(rename = "auto")]
+    Auto,
+    /// The processor only (Intel or AMD).
+    #[serde(rename = "cpu")]
+    Cpu,
+    /// The NVIDIA cards only.
+    #[serde(rename = "gpu")]
+    Gpu,
+    /// The processor and the NVIDIA cards at the same time.
+    #[serde(rename = "cpu+gpu")]
+    CpuGpu,
+}
+
+impl std::str::FromStr for Mode {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Mode, String> {
+        match text {
+            "auto" => Ok(Mode::Auto),
+            "cpu" => Ok(Mode::Cpu),
+            "gpu" => Ok(Mode::Gpu),
+            "cpu+gpu" | "both" => Ok(Mode::CpuGpu),
+            _ => Err(format!("{text:?} is not a mode: auto, cpu, gpu or cpu+gpu")),
+        }
+    }
 }
 
 /// `cpu = { … }`.
@@ -177,6 +211,9 @@ pub struct Gpu {
     /// Mine on GPUs.
     #[serde(default)]
     pub enabled: bool,
+    /// CUDA indices of the cards; empty: every NVIDIA card.
+    #[serde(default)]
+    pub devices: Vec<u32>,
     /// Power limit in watts.
     #[serde(default)]
     pub power_limit_w: Option<u32>,

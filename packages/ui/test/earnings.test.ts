@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { dailyTotals, earningLabel, earningRows, earningsCsv, totalOf } from "../src/earnings.ts";
+import { memoText } from "../src/format.ts";
 
 const me = "dswnm1me";
 const day = 1_800_000_000; // 2027-01-15 08:00:00 UTC
@@ -46,4 +47,15 @@ test("CSV: header, oldest first, exact amounts, quoted text, no formula injectio
   const evil = earningsCsv([{ timestamp: day, height: 1, kind: "share", amount: 1n, reference: "=HYPERLINK(1)" }], me);
   assert.match(evil, /"'=HYPERLINK\(1\)"/);
   assert.equal(earningsCsv([], me), "date_utc,time_utc,block_height,type,amount_swnm,amount_cygnets,reference,address\r\n");
+});
+
+test("a public note is shown as text only when it is plain text", () => {
+  assert.equal(memoText("6c6f63616c2074657374"), "local test");
+  assert.equal(memoText("c3a9"), "é");
+  assert.equal(memoText(""), null);
+  assert.equal(memoText(null), null);
+  // A direction override, a control character and bytes that are not UTF-8 stay as hex: they could disguise what is on screen.
+  assert.equal(memoText("e280ae"), "0xe280ae");
+  assert.equal(memoText("0a"), "0x0a");
+  assert.equal(memoText("ff00"), "0xff00");
 });

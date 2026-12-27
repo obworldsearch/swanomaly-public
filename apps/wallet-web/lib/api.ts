@@ -1,5 +1,6 @@
 // The browser's view of the public API, through the same-origin bridge (app/api/v1). Amounts stay
 // below 2^53 cygnets (the supply cap is 2e15), so JSON numbers are exact.
+import type { RewardsInput } from "@swanomaly/ui";
 import type { VaultRecord } from "@swanomaly/wallet";
 import { unlock } from "@swanomaly/wallet";
 
@@ -50,6 +51,9 @@ export const blockAt = (height: number) =>
     .then((b) => b.block);
 export const account = (address: string) => fetch(`/api/v1/address/${address}`, { cache: "no-store" }).then((r) => json<Account>(r));
 export const history = (address: string) => fetch(`/api/v1/address/${address}/txs?limit=50`, { cache: "no-store" }).then((r) => json<Tx[]>(r));
+
+/** The public mining record of an address: blocks it won and shares paid to it, newest first (the latest 100 of each). */
+export const rewards = (address: string) => fetch(`/api/v1/address/${address}/rewards?limit=100`, { cache: "no-store" }).then((r) => json<RewardsInput>(r));
 
 export function broadcast(raw: string): Promise<{ id: string }> {
   return fetch("/api/v1/tx", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ raw }) }).then((r) =>

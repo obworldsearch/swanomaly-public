@@ -20,7 +20,7 @@ use swanomaly_primitives::state::{
     TABLE_DEPRECATED, TableState, TestnetParticipant, TokenomicsParams,
 };
 use swanomaly_primitives::transaction::{
-    KeySignature, MultisigPolicy, RegistryAction, SignedTransaction, Transaction, TxKind,
+    KeySignature, MultisigPolicy, RegistryAction, SignedTransaction, Transaction, TxKind, key_rotation_message,
 };
 use swanomaly_primitives::{Address, Network};
 
@@ -290,16 +290,16 @@ impl Devnet {
         assert_eq!(self.balance(&protocol(TABLE_COUNCIL)), SWNM / 4);
     }
 
-    /// Shares for the round of the current tip: every template is the tip's own (same parent, table and difficulty); only the
-    /// timestamp and the miner differ.
+    /// Shares for the round of the next block (ADR 0177): every template is the next block's (same parent, table and difficulty); only
+    /// the timestamp and the miner differ.
     fn share_round(&self, miners: &[u8]) -> Vec<ShareLeaf> {
-        let tip = self.tip();
+        let tip = self.template(vec![], vec![]).template;
         let mut leaves = Vec::new();
         for (n, m) in miners.iter().enumerate() {
             let template = Template {
                 timestamp: tip.timestamp.saturating_sub(1 + n as u64),
                 miner: key(*m).address(),
-                ..tip.template()
+                ..tip.clone()
             };
             let template_hash = template.hash().unwrap();
             let (nonce, d) = (0u32..1_000_000)
@@ -313,6 +313,11 @@ impl Devnet {
         }
         select_paid_shares(leaves)
     }
+}
+
+/// What the miner of a share gets of its value: the rest goes to the builder of the listing block (ADR 0177).
+fn sharer_part(value: u64) -> u64 {
+    value - value * swanomaly_primitives::params::SHARE_PRODUCER_BPS / swanomaly_primitives::params::BPS_DENOMINATOR
 }
 
 #[test]
@@ -435,7 +440,7 @@ fn blocks_pay_rewards_and_round_pools() {
     d.apply(block).unwrap();
     let per_share = 2 * a.round_pool / swanomaly_primitives::params::SHARE_POOL_SLOTS;
     for leaf in &leaves {
-        assert_eq!(d.balance(&leaf.miner()), per_share);
+        assert_eq!(d.balance(&leaf.miner()), sharer_part(per_share), "the builder keeps its part");
     }
     let totals = Overlay::new(&d.store).chain_totals().unwrap();
     assert_eq!(totals.mined_supply, 30 * SWNM);
@@ -667,7 +672,8 @@ fn rewards_mature_after_720_blocks_and_no_reorg_orphans_a_spent_reward() {
     let block = d.mine(vec![], leaves.clone());
     d.apply(block).unwrap();
     let sharer = key(30);
-    assert_eq!(d.balance(&sharer.address()), a.round_pool / swanomaly_primitives::params::SHARE_POOL_SLOTS);
+    let paid_share = sharer_part(a.round_pool / swanomaly_primitives::params::SHARE_POOL_SLOTS);
+    assert_eq!(d.balance(&sharer.address()), paid_share);
     while d.height() < 719 {
         d.step(vec![]);
     }
@@ -685,7 +691,7 @@ fn rewards_mature_after_720_blocks_and_no_reorg_orphans_a_spent_reward() {
     let too_much = transfer(&winner, 0, key(12).address(), a.winner);
     assert_eq!(d.template(vec![too_much], vec![]).executed.rejected, vec![(0, TxError::InsufficientFunds)]);
     // The share paid in block 2 is a slot of the pool (ADR 0168): spend half of it.
-    let share_spend = transfer(&sharer, 0, key(12).address(), a.round_pool / swanomaly_primitives::params::SHARE_POOL_SLOTS / 2);
+    let share_spend = transfer(&sharer, 0, key(12).address(), paid_share / 2);
     assert_eq!(
         d.template(vec![share_spend.clone()], vec![]).executed.rejected,
         vec![(0, TxError::InsufficientFunds)],
@@ -1041,7 +1047,10 @@ fn sponsorship_and_registry() {
     // The public read of running campaigns (ADR 0169 option A) lists it with its window and its pool.
     let running = Overlay::new(&d.store).sponsorships().unwrap();
     assert_eq!(running.len(), 1);
-    assert_eq!((running[0].id, running[0].table_id, running[0].weight, running[0].pool_remaining), (id, 1011, 10, 144_000_000));
+    assert_eq!(
+        (running[0].id, running[0].table_id, running[0].weight, running[0].pool_remaining),
+        (id, 1011, 10, 144_000_000)
+    );
     assert_eq!(running[0].end_height - running[0].start_height, 720);
     let end = h + 1 + 720;
     let schedule = Overlay::new(&d.store).schedule(end).unwrap();
@@ -1116,6 +1125,11 @@ fn per_table_correction_moves_with_block_times() {
     // A 120 s block gives e = log2(1) = 0: c_t unchanged.
     assert_eq!(d.table(drawn).c_t, 0);
     assert_eq!(d.tip().rarity_bits % 4_096, 0);
+    // DRAFT-0175: held at 0 whatever the block times (the Devnet helper's own spacing, then many blocks).
+    for _ in 0..64 {
+        d.step(vec![]);
+    }
+    assert!(Overlay::new(&d.store).tables().unwrap().iter().all(|t| t.c_t == 0));
 }
 
 #[test]
@@ -1341,10 +1355,13 @@ fn a_founder_multisig_moves_to_hybrid_keys_by_policy_update() {
     };
     let founders = [key(1), key(2), key(3)];
     let nonce = d.account(&council).nonce;
+    // Each new key proves that it signs (ADR 0176).
+    let message = key_rotation_message(CHAIN, &council, nonce, &new_policy).unwrap();
+    let proofs = hybrids.iter().map(|h| h.sign_deterministic(&message).unwrap()).collect();
     let update = build_any(
         council,
         nonce,
-        TxKind::MultisigUpdate { policy: new_policy.clone() },
+        TxKind::MultisigRotate { policy: new_policy.clone(), proofs },
         &[(0, &founders[0]), (1, &founders[1])],
     );
     d.step(vec![update]);
@@ -1842,29 +1859,388 @@ fn a_mainnet_genesis_pins_the_tokenomics_of_the_brief() {
     for (what, edit) in &edits {
         let mut t = brief;
         edit(&mut t);
-        assert_eq!(genesis::check_tokenomics_for(Network::Mainnet, &t), Err(GenesisError::TokenomicsNotBrief), "{what}");
+        assert_eq!(
+            genesis::check_tokenomics_for(Network::Mainnet, &t),
+            Err(GenesisError::TokenomicsNotBrief),
+            "{what}"
+        );
         // In range, so the other networks accept it.
         assert_eq!(genesis::check_tokenomics_for(Network::Testnet, &t), Ok(()), "{what}");
     }
 }
 
-// ADR 0168 (finding F2 of the internal review): the builder of a block chooses which shares of the previous round are paid, but a
-// share is paid at most pool / SHARE_POOL_SLOTS, so listing only his own share gains him nothing over an honest list.
+// ADR 0168: a listed share is paid at most pool / SHARE_POOL_SLOTS and the rest of the pool is carried.
 #[test]
-fn a_builder_that_lists_only_its_own_share_is_paid_a_slot_and_the_rest_is_carried() {
+fn a_single_listed_share_is_paid_a_slot_and_the_rest_is_carried() {
     let mut d = Devnet::new();
     d.step(vec![]);
     d.step(vec![]);
     let all = d.share_round(&[30, 31, 32, 33]);
     assert_eq!(all.len(), 4);
-    let own: Vec<ShareLeaf> = all.iter().filter(|l| l.miner() == key(33).address()).cloned().collect();
-    assert_eq!(own.len(), 1);
-    let selfish = d.mine(vec![], own);
-    d.apply(selfish).expect("a block that pays only the builder's own share is valid");
+    let one: Vec<ShareLeaf> = all.iter().filter(|l| l.miner() == key(33).address()).cloned().collect();
+    assert_eq!(one.len(), 1);
+    let single = d.mine(vec![], one);
+    d.apply(single).expect("a block that lists one share is valid");
     let pool = allocate(&TokenomicsParams::brief_defaults(Network::Devnet), 1, 10 * SWNM, 0).round_pool;
     let paid = d.balance(&key(33).address());
-    assert!(paid > 0 && paid <= 2 * pool / swanomaly_primitives::params::SHARE_POOL_SLOTS, "one share is paid at most a slot of the pool of two rounds");
+    assert!(
+        paid > 0 && paid <= 2 * pool / swanomaly_primitives::params::SHARE_POOL_SLOTS,
+        "one share is paid at most a slot of the pool of two rounds"
+    );
     for m in [30, 31, 32] {
-        assert_eq!(d.balance(&key(m).address()), 0, "the omitted shares are paid nothing in this block, their value is carried");
+        assert_eq!(d.balance(&key(m).address()), 0, "a share that is not listed is paid nothing, its value is carried");
+    }
+}
+
+// ADR 0177: shares are those of the block's own round, the builder gets a part of each one it lists, and nothing is created or lost.
+#[test]
+fn listing_shares_pays_their_miners_and_the_builder_out_of_the_pool() {
+    let (mut d, mut quiet) = (Devnet::new(), Devnet::new());
+    let pool = |d: &Devnet| Overlay::new(&d.store).chain_totals().unwrap().round_pool;
+    let mut paid = 0u64;
+    for n in 0..8u8 {
+        let miners: Vec<u8> = (30..31 + n % 4).collect();
+        let shares = d.share_round(&miners);
+        let value = pool(&d) / swanomaly_primitives::params::SHARE_POOL_SLOTS;
+        let builder = d.balance(&key(20).address());
+        let before: u64 = shares.iter().map(|s| d.balance(&s.miner())).sum();
+        let block = d.mine(vec![], shares.clone());
+        d.apply(block).unwrap();
+        quiet.step(vec![]);
+        let listed = shares.len() as u64;
+        let after: u64 = shares.iter().map(|s| d.balance(&s.miner())).sum();
+        assert_eq!(after - before, listed * sharer_part(value));
+        let winner = allocate(&TokenomicsParams::brief_defaults(Network::Devnet), d.height(), 10 * SWNM, 0).winner;
+        assert_eq!(d.balance(&key(20).address()) - builder, winner + listed * (value - sharer_part(value)));
+        paid += listed * value;
+        assert_eq!(pool(&d) + paid, pool(&quiet));
+    }
+    let (with, without) =
+        (crate::tokenomics::snapshot(&d.store).unwrap(), crate::tokenomics::snapshot(&quiet.store).unwrap());
+    assert_eq!((with.mined_supply, with.created()), (without.mined_supply, without.created()));
+}
+
+// A share of the round a block closed can no longer be listed, so it cannot be computed after the fact or paid twice.
+#[test]
+fn a_share_of_a_closed_round_is_refused() {
+    let mut d = Devnet::new();
+    d.step(vec![]);
+    let late = d.share_round(&[30]);
+    d.step(vec![]);
+    let mut b = d.mine(vec![], vec![]);
+    b.body.share_payouts = late;
+    b.header.share_root = share_root(&b.body.share_payouts).unwrap();
+    d.reseal(&mut b);
+    assert_eq!(d.validate(&b).unwrap_err(), BlockError::Shares("share template is not of this round"));
+}
+
+// A share computed on a competing block of the same height must not be paid: everything about it is right for its own parent (ticket and
+// replay included), so only the parent check can refuse it (ADR 0177). The same for a share of another difficulty (ADR 0151).
+#[test]
+fn a_share_of_another_parent_or_difficulty_is_refused() {
+    let mut d = Devnet::new();
+    d.step(vec![]);
+    let good = d.share_round(&[30]).remove(0);
+    let regrind = |template: Template| {
+        let template_hash = template.hash().unwrap();
+        let (nonce, digest) = (0u32..1_000_000)
+            .map(|i| {
+                let nonce = tagged_hash("test/share-nonce", &i.to_le_bytes());
+                (nonce, MockReplay::digest(&attempt_seed(&template_hash, &nonce)))
+            })
+            .find(|(_, t)| {
+                ticket_wins_share(&ticket(t, &template_hash), template.difficulty_bits, template.rarity_bits)
+            })
+            .unwrap();
+        ShareLeaf { template, nonce, trace_digest: digest, ticket: ticket(&digest, &template_hash) }
+    };
+    let sibling = Template { prev_hash: [7; 32], ..good.template.clone() };
+    let easier = Template { difficulty_bits: good.template.difficulty_bits - 1, ..good.template.clone() };
+    for template in [sibling, easier] {
+        let leaf = regrind(template);
+        let mut b = d.mine(vec![], vec![]);
+        b.body.share_payouts = vec![leaf];
+        b.header.share_root = share_root(&b.body.share_payouts).unwrap();
+        d.reseal(&mut b);
+        assert_eq!(d.validate(&b).unwrap_err(), BlockError::Shares("share template is not of this round"));
+    }
+    // The unchanged share is accepted: the refusals above are due to the changed field alone.
+    let block = d.mine(vec![], vec![good]);
+    d.apply(block).unwrap();
+}
+
+// A block of the previous protocol version is refused, whatever else it holds (programs of the previous share rule, ADR 0177).
+#[test]
+fn a_block_of_another_protocol_version_is_refused() {
+    let mut d = Devnet::new();
+    d.step(vec![]);
+    let mut b = d.mine(vec![], vec![]);
+    b.header.version -= 1;
+    d.reseal(&mut b);
+    assert_eq!(d.validate(&b).unwrap_err(), BlockError::Encoding);
+}
+
+// ---- ADR 0172 (PROPOSED): a training-only model table trains on every block and changes nothing the miners see ----
+
+/// The seven launch tables (ADR 0135, ADR 0166).
+const LAUNCH_IDS: [u32; 7] = [1003, 1004, 9001, 9004, 8006, 15001, 23012];
+/// SPA-10, the training-only table of the draft.
+const TESS: u32 = 8010;
+
+/// The seven launch tables at one weight, a model on each, and, with `eighth`, SPA-10 at weight 0 with its own model.
+fn launch(eighth: bool) -> impl FnOnce(&mut GenesisConfig) {
+    move |c| {
+        c.tables.retain(|t| LAUNCH_IDS.contains(&t.table_id));
+        for t in &mut c.tables {
+            t.base_weight = genesis::LAUNCH_BASE_WEIGHT;
+        }
+        let mut models: Vec<ModelGenesis> = LAUNCH_IDS.iter().map(|id| model_genesis(*id)).collect();
+        if eighth {
+            c.tables.push(tess_entry(&c.tables[0]));
+            models.push(model_genesis(TESS));
+        }
+        c.training = TrainingGenesis { start_height: 0, models };
+    }
+}
+
+fn tess_entry(like: &swanomaly_primitives::transaction::TableEntry) -> swanomaly_primitives::transaction::TableEntry {
+    let mut e = like.clone();
+    e.table_id = TESS;
+    e.code = *b"SPA-10";
+    e.family = *b"SPA";
+    e.sigil = 10;
+    e.public_name = "TESS light-curve vetting".into();
+    e.base_weight = 0;
+    e.work_offset = 0;
+    e
+}
+
+/// Two chains in lockstep, one with the seven tables, one with the seven and SPA-10: the second executes every block on the same chain
+/// view as the first (same parent, ancestors and timestamps). Draw, difficulty, allocation and every state entry except the three of
+/// SPA-10 are identical, block after block, across two held-out windows.
+#[test]
+fn a_training_only_model_table_changes_nothing_the_miners_see() {
+    let mut seven = Devnet::new_with(launch(false));
+    let mut eight = Devnet::new_with(launch(true));
+    let tess_keys = [StateKey::table(TESS), StateKey::model(TESS), StateKey::heldout(TESS)];
+    let weights = |d: &Devnet| {
+        Overlay::new(&d.store).draw_candidates().unwrap().into_iter().filter(|c| c.weight > 0).collect::<Vec<_>>()
+    };
+    assert_eq!(weights(&seven), weights(&eight));
+    let mut drawn_tables = std::collections::BTreeSet::new();
+    for h in 1..=1_500u64 {
+        // Uneven block times, so that the difficulty corrections of the drawn tables really move.
+        let gap = 30 + (h * 37) % 400;
+        (seven.gap, eight.gap) = (gap, gap);
+        let txs = if h % 50 == 0 {
+            let faucet = key(10);
+            let nonce = seven.account(&faucet.address()).nonce;
+            vec![transfer(&faucet, nonce, key(12).address(), SWNM / 100)]
+        } else {
+            vec![]
+        };
+        let a = seven.template(txs.clone(), vec![]);
+        let request = TemplateRequest {
+            miner: key(20).address(),
+            timestamp: seven.tip().timestamp + gap,
+            candidates: txs,
+            share_payouts: vec![],
+        };
+        let b = seven
+            .with_view(|v| transition::assemble(&eight.store, v, &request, &eight.engine, eight.trainer.as_ref()))
+            .unwrap();
+        assert_eq!(
+            (a.template.table_id, a.template.difficulty_bits, a.template.rarity_bits),
+            (b.template.table_id, b.template.difficulty_bits, b.template.rarity_bits),
+            "block {h}"
+        );
+        assert_eq!(a.executed.allocation, b.executed.allocation, "block {h}");
+        assert_eq!(a.executed.tx_root, b.executed.tx_root);
+        drawn_tables.insert(a.template.table_id);
+        let block = seven.seal(&a, vec![]);
+        seven.apply(block).unwrap();
+        eight.store.commit(b.executed.changes).unwrap();
+        let others = |d: &Devnet| {
+            d.store
+                .entries()
+                .filter(|(k, _)| !tess_keys.contains(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Vec<_>>()
+        };
+        if h % 100 == 1 || h == 1_439 || h == 1_500 {
+            assert_eq!(others(&seven), others(&eight), "block {h}");
+        }
+        // The extra step ran: one version per block, drawn or not.
+        assert_eq!(eight.model(TESS).unwrap().version, h);
+    }
+    assert_eq!(drawn_tables, LAUNCH_IDS.into_iter().collect(), "every launch table was drawn and SPA-10 never");
+    assert_eq!(seven.store.len() + 3, eight.store.len());
+    assert_eq!(eight.table(TESS).u_t, 0, "no work term on a table nobody mines");
+    // Window 1 (blocks 720..1439) scored H runs a block for SPA-10, far more than for any drawn table.
+    let frozen = eight.heldout(TESS).unwrap().frozen.unwrap();
+    assert_eq!((frozen.window, frozen.n, frozen.first_version, frozen.model_version), (1, 720 * 8, 719, 1_439));
+    for id in LAUNCH_IDS {
+        assert!(eight.heldout(id).unwrap().frozen.unwrap().n < 720 * 8);
+    }
+}
+
+/// The extra step is part of block validity: a node that skips it, or trains on another file, refuses every block, whatever the table
+/// drawn; and undoing a block restores the weights of the one before.
+#[test]
+fn the_extra_step_is_committed_by_the_state_root_and_undone_with_the_block() {
+    struct SkipsTess;
+    impl ModelTrainer for SkipsTess {
+        fn train(&self, r: &TrainRequest<'_>) -> Result<Trained, TrainError> {
+            if r.table_id == TESS {
+                return Ok(Trained { weights: r.weights.to_vec(), heldout: HeldoutSums::default() });
+            }
+            StandInTrainer.train(r)
+        }
+    }
+    struct NoTessFile;
+    impl ModelTrainer for NoTessFile {
+        fn train(&self, r: &TrainRequest<'_>) -> Result<Trained, TrainError> {
+            if r.table_id == TESS { Err(TrainError::WrongData) } else { StandInTrainer.train(r) }
+        }
+    }
+    let mut d = Devnet::new_with(launch(true));
+    for _ in 0..5 {
+        d.step(vec![]);
+    }
+    let block = d.mine(vec![], vec![]);
+    d.trainer = Box::new(SkipsTess);
+    assert_eq!(d.validate(&block).unwrap_err(), BlockError::StateRoot);
+    d.trainer = Box::new(NoTessFile);
+    assert_eq!(d.validate(&block).unwrap_err(), BlockError::Train("the dataset is not the one the genesis binds"));
+    d.trainer = Box::new(StandInTrainer);
+    let before = d.model(TESS).unwrap();
+    d.apply(block).unwrap();
+    assert_ne!(d.model(TESS).unwrap().weights, before.weights);
+    let root = d.headers[d.headers.len() - 2].state_root;
+    d.store.revert(d.undos.pop().unwrap()).unwrap();
+    assert_eq!((d.model(TESS).unwrap(), d.store.root()), (before, root));
+}
+
+/// The Table Council can still stop the extra step: a deprecated table is no longer trained.
+#[test]
+fn a_deprecated_training_only_table_stops_training() {
+    let mut d = Devnet::new_with(launch(true));
+    d.fund_council();
+    let stop = d.council_tx(
+        0,
+        TxKind::RegistryUpdate { action: RegistryAction::Deprecate { table_id: TESS, emergency: true } },
+    );
+    d.step(vec![stop]);
+    let at = d.model(TESS).unwrap().version;
+    for _ in 0..5 {
+        d.step(vec![]);
+    }
+    assert_eq!(d.model(TESS).unwrap().version, at);
+}
+
+/// ADR 0172 and 0174: the Table Council cannot give a training-only model table a draw weight, by `Reweight` or by `Upgrade` (it has
+/// no simulator: once drawn, the nodes would stop). No `Upgrade` passes at all, and a `Reweight` of a drawn table stands.
+#[test]
+fn a_training_only_model_table_cannot_be_given_a_draw_weight() {
+    let mut d = Devnet::new_with(launch(true));
+    d.fund_council();
+    let entry = |d: &Devnet, weight: u32| {
+        let mut e = d.table(TESS).entry;
+        (e.version, e.base_weight, e.activation_height) = (e.version + 1, weight, 100_000);
+        e
+    };
+    let reweight = |table_id| RegistryAction::Reweight { table_id, base_weight: 80, activation_height: 100_000 };
+    for (action, expected) in [
+        (reweight(TESS), vec![(0, TxError::TrainingOnlyTable)]),
+        (RegistryAction::Upgrade(entry(&d, 80)), vec![(0, TxError::TrainingOnlyTable)]),
+        (RegistryAction::Upgrade(entry(&d, 0)), vec![(0, TxError::InvalidRegistryAction)]),
+        (reweight(LAUNCH_IDS[0]), vec![]),
+    ] {
+        let tx = d.council_tx(0, TxKind::RegistryUpdate { action: action.clone() });
+        assert_eq!(d.template(vec![tx], vec![]).executed.rejected, expected, "{action:?}");
+    }
+}
+
+/// ADR 0176: a mainnet never starts with a founder policy that one lost or stolen key can freeze or take. The devnet keeps the freedom.
+#[test]
+fn a_mainnet_genesis_refuses_a_founder_policy_below_the_floor() {
+    let mut good = config(&[key(1), key(2), key(3)]);
+    launch(true)(&mut good);
+    good.network = Network::Mainnet;
+    good.devnet_faucet.clear();
+    good.tokenomics = TokenomicsParams::brief_defaults(Network::Mainnet);
+    for t in good.tables.iter_mut().filter(|t| t.table_id != TESS) {
+        (t.manifest_hash, t.package_hash, t.calibration_commitment) = ([1; 32], [2; 32], [3; 32]);
+    }
+    assert!(genesis::build(&good).is_ok(), "2 of 3, three different keys");
+    let keys = |n: &[u8]| n.iter().map(|i| key(*i).public_key()).collect::<Vec<_>>();
+    let weak = [
+        ("1 of 3", MultisigPolicy::ed25519(1, &keys(&[1, 2, 3]), vec![])),
+        ("3 of 3", MultisigPolicy::ed25519(3, &keys(&[1, 2, 3]), vec![])),
+        ("2 of 2", MultisigPolicy::ed25519(2, &keys(&[1, 2]), vec![])),
+        ("a required key", MultisigPolicy::ed25519(2, &keys(&[1, 2, 3]), vec![0])),
+    ];
+    for (what, policy) in weak {
+        for council in [false, true] {
+            let mut bad = good.clone();
+            if council {
+                bad.table_council_policy = policy.clone();
+            } else {
+                bad.dev_fund_policy = policy.clone();
+            }
+            assert_eq!(genesis::build(&bad).unwrap_err(), GenesisError::WeakFounderPolicy, "{what}");
+            bad.network = Network::Devnet;
+            bad.tokenomics = TokenomicsParams::brief_defaults(Network::Devnet);
+            assert!(genesis::build(&bad).is_ok(), "{what} on the devnet");
+        }
+    }
+}
+
+/// The public-network genesis accepts a table outside the catalogue, without package or calibration, only when it is a training-only
+/// model table.
+#[test]
+fn only_a_training_only_model_table_needs_no_catalogue_row_and_no_package() {
+    let mut good = config(&[key(1), key(2), key(3)]);
+    launch(true)(&mut good);
+    good.network = Network::Mainnet;
+    good.devnet_faucet.clear();
+    good.tokenomics = TokenomicsParams::brief_defaults(Network::Mainnet);
+    for t in good.tables.iter_mut().filter(|t| t.table_id != TESS) {
+        (t.manifest_hash, t.package_hash, t.calibration_commitment) = ([1; 32], [2; 32], [3; 32]);
+    }
+    assert!(genesis::build(&good).is_ok());
+    let mut no_model = good.clone();
+    no_model.training.models.retain(|m| m.table_id != TESS);
+    assert_eq!(genesis::build(&no_model).unwrap_err(), GenesisError::NotInCatalog(TESS));
+    let mut drawable = good.clone();
+    drawable.tables.last_mut().unwrap().base_weight = 100;
+    assert_eq!(genesis::build(&drawable).unwrap_err(), GenesisError::NotInCatalog(TESS));
+    let mut unfilled = good.clone();
+    unfilled.tables[0].package_hash = [0; 32];
+    assert!(matches!(genesis::build(&unfilled).unwrap_err(), GenesisError::UnfilledHashes(_)));
+}
+
+/// The cost of a whole scratch copy of the state, as the number of accounts grows: the node builds and copies one to check a block of a
+/// side branch before it stores it.
+#[test]
+#[ignore = "measurement: run in release with --ignored --nocapture"]
+fn measure_the_cost_of_a_scratch_copy_of_the_state() {
+    let genesis = Devnet::new().store;
+    for accounts in [1_000u32, 10_000, 100_000] {
+        let mut values: std::collections::BTreeMap<StateKey, Vec<u8>> =
+            genesis.entries().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for i in 0..accounts {
+            let mut a = [0u8; 21];
+            a[..4].copy_from_slice(&i.to_le_bytes());
+            values.insert(StateKey::account(&Address(a)), vec![0u8; 18]);
+        }
+        let entries = values.len();
+        let start = std::time::Instant::now();
+        let built = Store::from_values(values).unwrap();
+        let build_time = start.elapsed();
+        let start = std::time::Instant::now();
+        let copy = built.clone();
+        eprintln!("MEASURE state entries={entries} build={build_time:?} copy={:?}", start.elapsed());
+        assert_eq!(copy.root(), built.root());
     }
 }

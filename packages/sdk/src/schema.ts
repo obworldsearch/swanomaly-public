@@ -107,6 +107,13 @@ export interface paths {
                         "application/json": components["schemas"]["BlockDetail"];
                     };
                 };
+                /** @description Not a height or a 64-character hash */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
                 404: components["responses"]["NotFound"];
             };
         };
@@ -289,7 +296,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Mining rewards of an address: blocks it won and shares paid to it, newest first. Amounts follow the emission schedule (spec 6.12). */
+        /** Mining rewards of an address: blocks it won and shares paid to it, newest first. Amounts follow the emission schedule (spec 6.12); share amounts include what was carried into the pool and what sponsorships released. Answers 503 while the share history is still being read. */
         get: {
             parameters: {
                 query?: {
@@ -506,6 +513,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/ai/{table_id}/weights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The weights of one AI model after a block (the tip when height is absent), with the block hash and the model hash, so that they can be fetched, checked and used outside the chain. Heights older than the node keeps (1,440 blocks) answer 404, as does a table without a model. Compare the hash with a second node, or replay the chain, before trusting it. */
+        get: {
+            parameters: {
+                query?: {
+                    height?: number;
+                };
+                header?: never;
+                path: {
+                    table_id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Model weights */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AiWeights"];
+                    };
+                };
+                /** @description No model on this table, or a height no longer kept */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/proofs": {
         parameters: {
             query?: never;
@@ -605,6 +659,45 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["Table"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sponsorships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The sponsorship campaigns that are running (public chain data; a campaign's record is removed when it ends) */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Keep only the campaigns of this table */
+                    table_id?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Running campaigns: id (the SponsorTable transaction id), table_id, weight, start_height, end_height, pool_remaining */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": Record<string, never>[];
                     };
                 };
             };
@@ -767,6 +860,7 @@ export interface components {
             recipient: string | null;
             amount: number | null;
             table_id: number | null;
+            /** @description the memo's bytes in hex (at most 64 bytes); decode them as UTF-8 to read a text note */
             memo: string | null;
         };
         Share: {
@@ -778,6 +872,8 @@ export interface components {
             block: components["schemas"]["Block"];
             transactions: components["schemas"]["Transaction"][];
             shares: components["schemas"]["Share"][];
+            /** @description What the builder of the block received from the share pool for the shares it lists, in cygnets; null while the share history is being read */
+            listing_reward?: number | null;
         };
         Account: {
             address: string;
@@ -956,12 +1052,24 @@ export interface components {
             table_id: number;
             code: string;
             version: number;
+            training_only?: boolean;
             task_version: number;
             k: number;
             h: number;
             model_hash: string;
             open_window: null | components["schemas"]["AiWindow"];
             last_frozen: null | components["schemas"]["AiWindow"];
+        };
+        AiWeights: {
+            table_id: number;
+            height: number;
+            block_hash: string;
+            version: number;
+            dim: number;
+            hidden: number;
+            weights: number[];
+            model_hash: string;
+            training_only: boolean;
         };
         Ai: {
             height: number;

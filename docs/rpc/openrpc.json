@@ -1,0 +1,319 @@
+{
+  "openrpc": "1.3.2",
+  "info": {
+    "title": "Swanomaly node JSON-RPC",
+    "version": "1.0.0",
+    "description": "Methods of spec §6.19. Parameters are named. Binary structures travel as hex of their Borsh encoding (Appendix B); amounts are cygnets; addresses are Bech32m with the network prefix (swnm, tswnm, dswnm). Attempts are public: the header carries the plain nonce of the winning attempt and every node replays it. HTTP: POST /. WebSocket: GET /ws, which also serves subscribe_tips. Implementation: crates/swanomaly-rpc."
+  },
+  "components": {
+    "schemas": {
+      "Hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+      "Hex": { "type": "string", "pattern": "^([0-9a-f]{2})*$" },
+      "Address": { "type": "string", "pattern": "^(swnm|tswnm|dswnm)1[02-9ac-hj-np-z]+$" },
+      "BitUnits": { "type": "integer", "description": "1/65,536 bit" },
+      "Header": {
+        "type": "object",
+        "required": ["hash", "height", "prev_hash", "timestamp", "table_id", "difficulty_bits", "rarity_bits", "state_root", "miner", "trace_digest", "nonce"],
+        "properties": {
+          "hash": { "$ref": "#/components/schemas/Hash" },
+          "version": { "type": "integer" },
+          "chain_id": { "type": "integer" },
+          "height": { "type": "integer" },
+          "prev_hash": { "$ref": "#/components/schemas/Hash" },
+          "timestamp": { "type": "integer" },
+          "table_id": { "type": "integer" },
+          "table_version": { "type": "integer" },
+          "difficulty_bits": { "$ref": "#/components/schemas/BitUnits" },
+          "rarity_bits": { "$ref": "#/components/schemas/BitUnits" },
+          "hash_bits": { "$ref": "#/components/schemas/BitUnits" },
+          "flags": { "type": "integer" },
+          "tx_root": { "$ref": "#/components/schemas/Hash" },
+          "share_root": { "$ref": "#/components/schemas/Hash" },
+          "state_root": { "$ref": "#/components/schemas/Hash" },
+          "miner": { "$ref": "#/components/schemas/Address" },
+          "trace_digest": { "$ref": "#/components/schemas/Hash", "description": "digest every node recomputes by replaying the attempt" },
+          "nonce": { "$ref": "#/components/schemas/Hash", "description": "nonce of the winning attempt in the clear (32 bytes); seed = H(template_hash || nonce)" }
+        }
+      },
+      "Transaction": {
+        "type": "object",
+        "required": ["id", "kind", "sender", "nonce", "fee"],
+        "properties": {
+          "id": { "$ref": "#/components/schemas/Hash" },
+          "kind": { "type": "string", "enum": ["transfer", "multisig_create", "multisig_update", "sponsor_table", "registry_update", "multisig_rotate"], "description": "Borsh tags 0 to 5 in that order. Only transfer and sponsor_table carry the extra fields below." },
+          "sender": { "$ref": "#/components/schemas/Address" },
+          "nonce": { "type": "integer" },
+          "fee": { "type": "integer" },
+          "signatures": { "type": "integer" },
+          "to": { "$ref": "#/components/schemas/Address", "description": "transfer" },
+          "amount": { "type": "integer", "description": "transfer and sponsor_table, in cygnets" },
+          "memo": { "$ref": "#/components/schemas/Hex", "description": "transfer, at most 64 bytes" },
+          "table_id": { "type": "integer", "description": "sponsor_table" },
+          "duration_blocks": { "type": "integer", "description": "sponsor_table" }
+        }
+      },
+      "LabelledAccount": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "address": { "$ref": "#/components/schemas/Address" },
+          "balance": { "type": "integer" },
+          "spendable": { "type": "integer" }
+        }
+      },
+      "BlockSelector": {
+        "type": "object",
+        "description": "Either hash or height; neither selects the tip.",
+        "properties": { "hash": { "$ref": "#/components/schemas/Hash" }, "height": { "type": "integer" } }
+      }
+    },
+    "errors": {
+      "Rejected": { "code": -32000, "message": "rejected by the node" },
+      "NotFound": { "code": -32001, "message": "not found" },
+      "Unauthorised": { "code": -32004, "message": "admin methods need the bearer token" },
+      "RateLimited": { "code": -32005, "message": "rate limited" }
+    }
+  },
+  "methods": [
+    {
+      "name": "get_block",
+      "paramStructure": "by-name",
+      "params": [{ "name": "hash", "schema": { "$ref": "#/components/schemas/Hash" } }, { "name": "height", "schema": { "type": "integer" } }],
+      "result": { "name": "block", "schema": { "type": "object", "properties": {
+        "header": { "$ref": "#/components/schemas/Header" },
+        "transactions": { "type": "array", "items": { "$ref": "#/components/schemas/Transaction" } },
+        "share_payouts": { "type": "integer", "description": "number of paid shares in the block body" },
+        "raw": { "$ref": "#/components/schemas/Hex", "description": "borsh(Block)" } } } }
+    },
+    {
+      "name": "get_header",
+      "paramStructure": "by-name",
+      "params": [{ "name": "hash", "schema": { "$ref": "#/components/schemas/Hash" } }, { "name": "height", "schema": { "type": "integer" } }],
+      "result": { "name": "header", "schema": { "type": "object", "properties": { "header": { "$ref": "#/components/schemas/Header" }, "raw": { "$ref": "#/components/schemas/Hex" } } } }
+    },
+    {
+      "name": "get_account",
+      "paramStructure": "by-name",
+      "params": [{ "name": "address", "required": true, "schema": { "$ref": "#/components/schemas/Address" } }],
+      "result": { "name": "account", "schema": { "type": "object", "properties": {
+        "address": { "$ref": "#/components/schemas/Address" },
+        "balance": { "type": "integer" },
+        "spendable": { "type": "integer", "description": "balance minus the vesting lock at the next height" },
+        "nonce": { "type": "integer" },
+        "multisig": { "type": ["object", "null"], "properties": {
+          "threshold": { "type": "integer" },
+          "keys": { "type": "array", "items": { "oneOf": [ { "$ref": "#/components/schemas/Hex", "description": "Ed25519 public key" }, { "type": "object", "description": "hybrid key (ADR 0134)", "properties": { "scheme": { "type": "string", "enum": ["hybrid"] }, "ed25519": { "$ref": "#/components/schemas/Hex" }, "ml_dsa_65": { "$ref": "#/components/schemas/Hex" } } } ] } },
+          "required": { "type": "array", "items": { "type": "integer" }, "description": "key indexes that must always sign" } } },
+        "vesting": { "type": ["object", "null"], "properties": {
+          "allocation": { "type": "integer" },
+          "start_height": { "type": "integer" },
+          "locked_bps_at_start": { "type": "integer" },
+          "duration_blocks": { "type": "integer" } } } } } }
+    },
+    {
+      "name": "get_balance_at",
+      "description": "Balance of an account after the best-chain block at the given height. NotFound when the node no longer keeps the history needed (pruned) or the height is above the tip.",
+      "paramStructure": "by-name",
+      "params": [{ "name": "address", "required": true, "schema": { "$ref": "#/components/schemas/Address" } }, { "name": "height", "required": true, "schema": { "type": "integer" } }],
+      "result": { "name": "balance", "schema": { "type": "object", "properties": {
+        "address": { "$ref": "#/components/schemas/Address" },
+        "height": { "type": "integer" },
+        "balance": { "type": "integer" } } } },
+      "errors": [{ "$ref": "#/components/errors/NotFound" }]
+    },
+    {
+      "name": "send_transaction",
+      "paramStructure": "by-name",
+      "params": [{ "name": "raw", "required": true, "schema": { "$ref": "#/components/schemas/Hex", "description": "borsh(SignedTransaction)" } }],
+      "result": { "name": "accepted", "schema": { "type": "object", "properties": { "id": { "$ref": "#/components/schemas/Hash" } } } },
+      "errors": [{ "$ref": "#/components/errors/Rejected" }]
+    },
+    {
+      "name": "get_template",
+      "paramStructure": "by-name",
+      "params": [{ "name": "miner", "required": true, "schema": { "$ref": "#/components/schemas/Address" } }],
+      "result": { "name": "template", "schema": { "type": "object", "properties": {
+        "height": { "type": "integer" },
+        "table_id": { "type": "integer" },
+        "table_version": { "type": "integer" },
+        "difficulty_bits": { "$ref": "#/components/schemas/BitUnits" },
+        "rarity_bits": { "$ref": "#/components/schemas/BitUnits" },
+        "hash_bits": { "$ref": "#/components/schemas/BitUnits" },
+        "template_hash": { "$ref": "#/components/schemas/Hash" },
+        "template": { "$ref": "#/components/schemas/Hex", "description": "borsh(Template)" },
+        "transactions": { "$ref": "#/components/schemas/Hex", "description": "borsh(Vec<SignedTransaction>)" },
+        "share_payouts": { "$ref": "#/components/schemas/Hex", "description": "borsh(Vec<ShareLeaf>): the shares paid by this block; each carries its own template, nonce and trace digest" } } } }
+    },
+    {
+      "name": "submit_share",
+      "description": "Submits a share of the round of the tip: a template, its nonce and the trace digest it replays to (ADR 0139). The node replays it, keeps it for the next block and gossips it.",
+      "paramStructure": "by-name",
+      "params": [{ "name": "raw", "required": true, "schema": { "$ref": "#/components/schemas/Hex", "description": "borsh(ShareLeaf)" } }],
+      "result": { "name": "outcome", "schema": { "type": "object", "properties": {
+        "commitment": { "$ref": "#/components/schemas/Hash", "description": "share commitment" },
+        "status": { "type": "string", "enum": ["kept", "already_known", "stale"] } } } },
+      "errors": [{ "$ref": "#/components/errors/Rejected" }]
+    },
+    {
+      "name": "submit_block",
+      "paramStructure": "by-name",
+      "params": [{ "name": "raw", "required": true, "schema": { "$ref": "#/components/schemas/Hex", "description": "borsh(Block)" } }],
+      "result": { "name": "outcome", "schema": { "type": "object", "properties": {
+        "hash": { "$ref": "#/components/schemas/Hash" },
+        "status": { "type": "string", "enum": ["extended", "reorganised", "side_chain", "already_known", "orphan"] } } } },
+      "errors": [{ "$ref": "#/components/errors/Rejected" }]
+    },
+    {
+      "name": "get_table_registry",
+      "params": [],
+      "result": { "name": "registry", "schema": { "type": "object", "properties": { "sponsorships": { "type": "array", "description": "sponsorship pools of the registry", "items": { "type": "object", "properties": { "id": { "$ref": "#/components/schemas/Hash" }, "table_id": { "type": "integer" }, "weight": { "type": "integer" }, "start_height": { "type": "integer" }, "end_height": { "type": "integer" }, "pool_remaining": { "type": "integer" } } } }, "tables": { "type": "array", "items": { "type": "object", "description": "Public registry fields of B.4 plus the state of the table", "properties": {
+        "table_id": { "type": "integer" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "family": { "type": "string" },
+        "version": { "type": "integer" },
+        "status": { "type": "string", "enum": ["scheduled", "active", "deprecated", "retired", "unknown"] },
+        "cost_class": { "type": "string", "enum": ["S", "M", "L", "?"] },
+        "base_weight": { "type": "integer" },
+        "sponsored_weight": { "type": "integer" },
+        "alpha_q16": { "type": "integer" },
+        "cal_min": { "$ref": "#/components/schemas/BitUnits" },
+        "cal_max": { "$ref": "#/components/schemas/BitUnits" },
+        "c_t": { "$ref": "#/components/schemas/BitUnits", "description": "per-table calibration correction" },
+        "u_t": { "$ref": "#/components/schemas/BitUnits", "description": "self-correcting work term (ADR 0118)" },
+        "work_offset": { "$ref": "#/components/schemas/BitUnits", "description": "static work offset w_t (ADR 0118)" },
+        "sigil": { "type": "integer" },
+        "manifest_hash": { "$ref": "#/components/schemas/Hash" },
+        "package_hash": { "$ref": "#/components/schemas/Hash" },
+        "calibration_commitment": { "$ref": "#/components/schemas/Hash" },
+        "activation_height": { "type": "integer" } } } } } } }
+    },
+    {
+      "name": "get_difficulty",
+      "params": [],
+      "result": { "name": "difficulty", "schema": { "type": "object", "properties": {
+        "height": { "type": "integer" },
+        "table_id": { "type": "integer" },
+        "difficulty_bits": { "$ref": "#/components/schemas/BitUnits" },
+        "rarity_bits": { "$ref": "#/components/schemas/BitUnits" },
+        "hash_bits": { "$ref": "#/components/schemas/BitUnits" },
+        "calibration_extension_alert": { "type": "boolean" },
+        "rarity_phrase": { "type": "string" } } } }
+    },
+    {
+      "name": "get_draw",
+      "params": [],
+      "result": { "name": "draw", "schema": { "type": "object", "properties": {
+        "height": { "type": "integer" },
+        "table_id": { "type": "integer", "description": "table drawn for the next block" },
+        "total_weight": { "type": "integer" },
+        "active_tables": { "type": "integer" } } } }
+    },
+    {
+      "name": "get_model",
+      "description": "The public model trained by mining for an AI table (ADR 0142): integer weights, parameters, hash, the open held-out window and the last frozen window. Public data only; error -32602 (\"this table has no model\") when the table has no model, and -32603 when the backend does not train.",
+      "params": [{ "name": "table_id", "required": true, "schema": { "type": "integer" } }],
+      "result": { "name": "model", "schema": { "type": "object", "properties": {
+        "height": { "type": "integer" },
+        "table_id": { "type": "integer" },
+        "training_start_height": { "type": ["integer", "null"] },
+        "task_version": { "type": "integer" },
+        "version": { "type": "integer" },
+        "dim": { "type": "integer" },
+        "hidden": { "type": "integer" },
+        "k": { "type": "integer" },
+        "h": { "type": "integer" },
+        "lr_q16": { "type": "integer" },
+        "clip": { "type": "integer" },
+        "baseline_q16": { "type": "integer" },
+        "weights": { "type": "array", "items": { "type": "integer" }, "description": "Q16 integers" },
+        "model_hash": { "type": ["string", "null"], "description": "Hex, 32 bytes; null when the layout does not hash" },
+        "open_window": { "type": ["object", "null"], "properties": {
+          "window": { "type": "integer" }, "first_version": { "type": "integer" },
+          "score_num": { "type": "string" }, "baseline_num": { "type": "string" }, "n": { "type": "integer" } } },
+        "last_frozen_window": { "type": ["object", "null"], "properties": {
+          "window": { "type": "integer" }, "first_version": { "type": "integer" }, "model_version": { "type": "integer" },
+          "score_num": { "type": "string" }, "baseline_num": { "type": "string" }, "n": { "type": "integer" } } } } } }
+    },
+    {
+      "name": "get_network_info",
+      "params": [],
+      "result": { "name": "network", "schema": { "type": "object", "properties": {
+        "chain_id": { "type": "integer" },
+        "network": { "type": "string", "enum": ["swnm", "tswnm", "dswnm"] },
+        "genesis_hash": { "$ref": "#/components/schemas/Hash" },
+        "height": { "type": "integer" },
+        "tip": { "$ref": "#/components/schemas/Hash" },
+        "peers": { "type": "integer" },
+        "mempool_transactions": { "type": "integer" },
+        "mempool_bytes": { "type": "integer" },
+        "protocol_version": { "type": "integer" } } } }
+    },
+    {
+      "name": "get_tokenomics",
+      "description": "Supply figures and the labelled founder accounts at the tip (ADR 0087). Amounts in cygnets. operations_account and founder_vesting_account are labelled accounts.",
+      "params": [],
+      "result": { "name": "tokenomics", "schema": { "type": "object", "properties": {
+        "height": { "type": "integer" },
+        "params": { "type": "object", "properties": {
+          "slow_start_blocks": { "type": "integer" },
+          "slow_start_initial_bps": { "type": "integer" },
+          "founder_operations_bps": { "type": "integer" },
+          "founder_vesting_blocks": { "type": "integer" },
+          "testnet_ceiling": { "type": "integer" },
+          "testnet_conversion_cap": { "type": "integer" },
+          "testnet_tswnm_per_swnm": { "type": "integer" },
+          "dev_fund_bps": { "type": "integer" },
+          "launch_dev_fund_bps": { "type": "integer" },
+          "launch_fund_blocks": { "type": "integer" } } },
+        "mined_supply": { "type": "integer" },
+        "max_supply": { "type": "integer" },
+        "created_supply": { "type": "integer", "description": "account balances plus the pending round pool" },
+        "total_supply": { "type": "integer", "description": "created minus burned" },
+        "circulating_supply": { "type": "integer", "description": "total minus vesting locks, the sponsorship pool and the round pool (ADR 0106)" },
+        "round_pool": { "type": "integer", "description": "share pool of the last block, credited by the next one" },
+        "sponsorship_pool": { "type": "integer" },
+        "mining_ceiling": { "type": "integer" },
+        "slow_start_unemitted": { "type": "integer" },
+        "slow_start_factor_bps": { "type": "integer" },
+        "operations_account": { "$ref": "#/components/schemas/LabelledAccount" },
+        "founder_vesting_account": { "$ref": "#/components/schemas/LabelledAccount" },
+        "founder_vesting_locked": { "type": "integer" },
+        "founder_sponsored": { "type": "integer" },
+        "founder_reserved_for_sponsorship": { "type": "integer" },
+        "burned": { "type": "integer" },
+        "testnet": { "type": "object", "properties": {
+          "participants": { "type": "integer" },
+          "payouts": { "type": "integer" },
+          "vesting_locked": { "type": "integer" },
+          "loyalty_bonuses": { "type": "integer" },
+          "loyalty_locked": { "type": "integer" } } } } } }
+    },
+    {
+      "name": "subscribe_tips",
+      "description": "WebSocket only. Returns a subscription number, then pushes {\"method\": \"tip\", \"params\": {\"subscription\": n, \"result\": {\"height\", \"hash\"}}} for every new tip.",
+      "params": [],
+      "result": { "name": "subscription", "schema": { "type": "integer" } }
+    },
+    {
+      "name": "admin_pending_reorg",
+      "description": "Admin (HTTP header Authorization: Bearer <token>, not over WebSocket). The heavier branch refused by the reorganisation guard, if any (ADR 0018).",
+      "params": [],
+      "result": { "name": "pending", "schema": { "type": ["object", "null"], "properties": {
+        "tip": { "$ref": "#/components/schemas/Hash" },
+        "depth": { "type": "integer" } } } },
+      "errors": [{ "$ref": "#/components/errors/Unauthorised" }]
+    },
+    {
+      "name": "admin_confirm_reorg",
+      "description": "Admin. Switches to the pending branch after validating every block of it (§6.9, ADR 0018).",
+      "paramStructure": "by-name",
+      "params": [{ "name": "tip", "required": true, "schema": { "$ref": "#/components/schemas/Hash" } }],
+      "result": { "name": "outcome", "schema": { "type": "object", "properties": {
+        "hash": { "$ref": "#/components/schemas/Hash" },
+        "status": { "type": "string" } } } },
+      "errors": [{ "$ref": "#/components/errors/Unauthorised" }, { "$ref": "#/components/errors/Rejected" }]
+    }
+    
+  ]
+}

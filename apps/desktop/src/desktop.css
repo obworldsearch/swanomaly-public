@@ -1712,3 +1712,18 @@
     transition: none;
   }
 }
+
+/* Science: the contribution tables. */
+.dk-science-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.dk-science-table th,
+.dk-science-table td {
+  padding-block: 0.35rem;
+  padding-inline-end: 0.75rem;
+  text-align: start;
+  vertical-align: top;
+}

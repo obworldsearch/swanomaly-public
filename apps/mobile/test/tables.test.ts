@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { LAUNCH_TABLES, tableGroup, tableLabel, tableName } from "../src/tables.ts";
+import { LAUNCH_TABLES, tableGroup, tableLabel, tableName, trainingOnlyNote } from "../src/tables.ts";
 
 test("the seven launch tables carry the labels the project states", () => {
   assert.deepEqual(LAUNCH_TABLES.map(tableLabel), ["ATM-03", "ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"]);
@@ -22,3 +22,9 @@ test("groups follow the family: space weather is space, finance is economy", () 
   assert.equal(tableGroup(1003), "earth");
   assert.equal(tableGroup(3), null);
 });
+
+test("the training-only note appears only when the API reports such a model", () => {
+  assert.equal(trainingOnlyNote([{ code: "ATM-03" }, { code: "ATM-04", training_only: false }]), null);
+  assert.match(trainingOnlyNote([{ code: "SPA-10", training_only: true }]) ?? "", /^SPA-10 is training only.*eight AI training tasks for seven mined tables\.$/);
+});
+

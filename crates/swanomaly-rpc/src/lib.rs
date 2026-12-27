@@ -4,7 +4,7 @@
 //! `get_account`, `get_balance_at`, `send_transaction`, `get_template`, `submit_share`, `submit_block`, `get_table_registry`,
 //! `get_difficulty`, `get_draw`, `get_model`, `get_network_info`, `get_tokenomics` and
 //! `subscribe_tips` (WebSocket only). Their
-//! typed schemas live in an internal working paper.
+//! typed schemas live in `docs/rpc/openrpc.json`.
 //!
 //! - HTTP: `POST /` with a request or a batch. WebSocket: `GET /ws`, same requests plus
 //!   `subscribe_tips`, which pushes `{"method": "tip", "params": {...}}` notifications.
@@ -19,9 +19,11 @@
 #![forbid(unsafe_code)]
 
 pub mod connections;
+pub mod delta;
 pub mod grpc;
 pub mod proxy;
 pub mod server;
+pub mod silent;
 
 use serde_json::{Value, json};
 
@@ -52,6 +54,8 @@ pub mod codes {
     pub const NOT_FOUND: i64 = -32_001;
     /// Too many requests.
     pub const RATE_LIMITED: i64 = -32_005;
+    /// No mining work: the node is catching up with its peers.
+    pub const NOT_SYNCED: i64 = -32_006;
     /// Admin method without a valid bearer token.
     pub const UNAUTHORISED: i64 = -32_004;
 }
@@ -182,6 +186,10 @@ pub struct TipEvent {
 pub trait Backend: Send + Sync + 'static {
     /// Chain id of the network.
     fn chain_id(&self) -> u32;
+    /// Whether the genesis time is still ahead of the node clock: no work is handed out until then.
+    fn not_started(&self) -> bool {
+        false
+    }
     /// A block.
     fn block(&self, id: BlockId) -> Result<Option<(Hash, Block)>, RpcError>;
     /// A header.
@@ -197,10 +205,24 @@ pub trait Backend: Send + Sync + 'static {
     fn send_transaction(&self, tx: SignedTransaction) -> Result<Hash, RpcError>;
     /// A template paying `miner`.
     fn template(&self, miner: Address) -> Result<TemplateInfo, RpcError>;
+    /// [`Self::template`] for a call that came from `client` over the network (`None`: not known). A node shares the templates it has to
+    /// build between clients; backends without such a limit keep the default.
+    fn template_for(&self, miner: Address, _client: Option<std::net::IpAddr>) -> Result<TemplateInfo, RpcError> {
+        self.template(miner)
+    }
     /// Submits a share of the round of the tip (a template, its nonce and the trace digest it replays to). The node replays it,
     /// keeps it for the next block and gossips it (ADR 0139). Returns the share commitment and an outcome label.
     fn submit_share(&self, _share: ShareLeaf) -> Result<(Hash, String), RpcError> {
         Err(RpcError::internal("shares are not accepted by this backend"))
+    }
+    /// [`Self::submit_share`] for a call that came from `client` over the network (`None`: not known). A node bounds the replays a
+    /// client can ask for; backends without such a limit keep the default.
+    fn submit_share_from(
+        &self,
+        share: ShareLeaf,
+        _client: Option<std::net::IpAddr>,
+    ) -> Result<(Hash, String), RpcError> {
+        self.submit_share(share)
     }
     /// Submits a block. Returns its hash and an outcome label.
     fn submit_block(&self, block: Block) -> Result<(Hash, String), RpcError>;
@@ -214,9 +236,9 @@ pub trait Backend: Send + Sync + 'static {
     fn difficulty(&self) -> Result<DifficultyInfo, RpcError>;
     /// Draw of the next block.
     fn draw(&self) -> Result<DrawInfo, RpcError>;
-    /// The AI model of a table at the tip and its held-out window (ADR 0142), as JSON; an error where the table has no model or the
-    /// backend does not train.
-    fn model(&self, _table_id: u32) -> Result<Value, RpcError> {
+    /// The AI model of a table and its held-out window (ADR 0142), as JSON, after the block at `height` (the tip when `None`); an error
+    /// where the table has no model, the height is no longer kept or the backend does not train.
+    fn model(&self, _table_id: u32, _height: Option<u64>) -> Result<Value, RpcError> {
         Err(RpcError::internal("models are not available from this backend"))
     }
     /// Network summary.
@@ -329,6 +351,7 @@ fn kind_name(kind: &TxKind) -> &'static str {
         TxKind::MultisigUpdate { .. } => "multisig_update",
         TxKind::SponsorTable { .. } => "sponsor_table",
         TxKind::RegistryUpdate { .. } => "registry_update",
+        TxKind::MultisigRotate { .. } => "multisig_rotate",
     }
 }
 
@@ -401,8 +424,19 @@ fn table_json(t: &TableState) -> Value {
 }
 
 /// Dispatches one method call. `subscribe_tips` is handled by the WebSocket layer.
-#[allow(clippy::too_many_lines, reason = "one flat match arm per method of §6.19")]
 pub fn dispatch(backend: &dyn Backend, method: &str, params: &Value, admin: bool) -> Result<Value, RpcError> {
+    dispatch_from(backend, method, params, admin, None)
+}
+
+/// [`dispatch`] for a call that came from `client` over the network (`None`: not known).
+#[allow(clippy::too_many_lines, reason = "one flat match arm per method of §6.19")]
+pub fn dispatch_from(
+    backend: &dyn Backend,
+    method: &str,
+    params: &Value,
+    admin: bool,
+    client: Option<std::net::IpAddr>,
+) -> Result<Value, RpcError> {
     let chain_id = backend.chain_id();
     if method.starts_with("admin_") && !admin {
         return Err(RpcError { code: codes::UNAUTHORISED, message: "admin methods need a bearer token".into() });
@@ -482,7 +516,7 @@ pub fn dispatch(backend: &dyn Backend, method: &str, params: &Value, admin: bool
         }
         "submit_share" => {
             let share: ShareLeaf = raw_param(params)?;
-            let (commitment, status) = backend.submit_share(share)?;
+            let (commitment, status) = backend.submit_share_from(share, client)?;
             Ok(json!({ "commitment": hx(&commitment), "status": status }))
         }
         "submit_block" => {
@@ -516,7 +550,11 @@ pub fn dispatch(backend: &dyn Backend, method: &str, params: &Value, admin: bool
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .ok_or_else(|| RpcError::params("`table_id` must be an integer"))?;
-            backend.model(table_id)
+            let height = match param(params, "height") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_u64().ok_or_else(|| RpcError::params("`height` must be an integer"))?),
+            };
+            backend.model(table_id, height)
         }
         "get_draw" => {
             let d = backend.draw()?;
@@ -603,6 +641,16 @@ impl core::fmt::Display for Fixed16 {
 
 /// Handles one JSON-RPC request object; `None` for a notification.
 pub fn handle_request(backend: &dyn Backend, request: &Value, admin: bool) -> Option<Value> {
+    handle_request_from(backend, request, admin, None)
+}
+
+/// [`handle_request`] for a request of `client`.
+pub fn handle_request_from(
+    backend: &dyn Backend,
+    request: &Value,
+    admin: bool,
+    client: Option<std::net::IpAddr>,
+) -> Option<Value> {
     let id = request.get("id").cloned();
     let valid = request.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
     let method = request.get("method").and_then(Value::as_str);
@@ -610,7 +658,7 @@ pub fn handle_request(backend: &dyn Backend, request: &Value, admin: bool) -> Op
         (true, Some(m)) => {
             let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
             if params.is_object() {
-                dispatch(backend, m, &params, admin)
+                dispatch_from(backend, m, &params, admin, client)
             } else {
                 Err(RpcError::params("params must be an object of named parameters"))
             }
@@ -629,6 +677,16 @@ pub const MAX_BATCH: usize = 100;
 
 /// Handles a request body: one request or a batch.
 pub fn handle_body(backend: &dyn Backend, body: &[u8], admin: bool) -> Option<Value> {
+    handle_body_from(backend, body, admin, None)
+}
+
+/// [`handle_body`] for a body sent by `client`.
+pub fn handle_body_from(
+    backend: &dyn Backend,
+    body: &[u8],
+    admin: bool,
+    client: Option<std::net::IpAddr>,
+) -> Option<Value> {
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
         return Some(
             json!({ "jsonrpc": "2.0", "id": null, "error": { "code": codes::PARSE_ERROR, "message": "parse error" } }),
@@ -642,10 +700,10 @@ pub fn handle_body(backend: &dyn Backend, body: &[u8], admin: bool) -> Option<Va
             json!({ "jsonrpc": "2.0", "id": null, "error": { "code": codes::INVALID_REQUEST, "message": "batch too long" } }),
         ),
         Value::Array(items) => {
-            let out: Vec<Value> = items.iter().filter_map(|r| handle_request(backend, r, admin)).collect();
+            let out: Vec<Value> = items.iter().filter_map(|r| handle_request_from(backend, r, admin, client)).collect();
             (!out.is_empty()).then_some(Value::Array(out))
         }
-        other => handle_request(backend, &other, admin),
+        other => handle_request_from(backend, &other, admin, client),
     }
 }
 

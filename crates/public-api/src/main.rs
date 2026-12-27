@@ -11,6 +11,7 @@ use swanomaly_indexer::pg::PgStore;
 use swanomaly_public_api::{Api, ApiOptions, StreamLimits, metrics_router, router, spawn_tip_watcher};
 use swanomaly_public_api::{cache::CachedNode, node::GrpcNode};
 use swanomaly_rpc::proxy::TrustedProxies;
+use swanomaly_rpc::silent::Guard;
 
 /// Command line.
 #[derive(Parser)]
@@ -54,14 +55,22 @@ struct Cli {
     stream_idle_seconds: u64,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
     let cli = Cli::parse();
-    let db = cli.database.clone();
-    let store: Arc<dyn Store> = Arc::new(tokio::task::spawn_blocking(move || PgStore::connect_read_only(&db)).await??);
+    // The database client is synchronous and runs a runtime of its own: it is opened before this one starts and closed after it ends.
+    // Dropped inside, it panics, and a start-up error such as "address in use" was lost in that panic.
+    let store: Arc<dyn Store> = Arc::new(PgStore::connect_read_only(&cli.database)?);
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(serve(cli, Arc::clone(&store)));
+    drop(runtime);
+    drop(store);
+    result
+}
+
+async fn serve(cli: Cli, store: Arc<dyn Store>) -> anyhow::Result<()> {
     let options = ApiOptions {
         trusted_proxies: TrustedProxies::parse(&cli.trusted_proxies)?,
         streams: StreamLimits {
@@ -87,13 +96,14 @@ async fn main() -> anyhow::Result<()> {
         let metrics_api = Arc::clone(&api);
         tracing::info!(%addr, "metrics listening");
         tokio::spawn(async move {
-            if let Err(e) = axum::serve(metrics_listener, metrics_router(metrics_api)).await {
+            if let Err(e) = Guard::default().serve_http(metrics_listener, metrics_router(metrics_api)).await {
                 tracing::error!(error = %e, "metrics server stopped");
             }
         });
     }
     let listener = tokio::net::TcpListener::bind(cli.listen).await?;
     tracing::info!(listen = %cli.listen, "public API listening");
-    axum::serve(listener, router(api).into_make_service_with_connect_info::<SocketAddr>()).await?;
+    // Silent connections are closed; the streams ping their clients (`StreamLimits`), so a live one is never silent.
+    Guard::default().serve_http(listener, router(api)).await?;
     Ok(())
 }

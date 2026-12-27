@@ -141,7 +141,6 @@ impl BlockHeader {
             miner: self.miner,
         }
     }
-
 }
 
 /// Block body (B.3).

@@ -4,10 +4,10 @@ import { test } from "node:test";
 
 import { explainError } from "../src/advice.ts";
 import type { Health, MinerStatus } from "../src/commands.ts";
-import { type StatusInput, deriveStatus, otherNetwork } from "../src/status.ts";
+import { type StatusInput, deriveStatus, localNodeText, otherNetwork, reachText } from "../src/status.ts";
 
 const MINER: MinerStatus = {
-  running: true, network: "devnet", payout: "dswnm1x", height: 120, table: [3011, 1], difficulty_bits: 1_441_792, mining_table: true,
+  running: true, network: "devnet", payout: "dswnm1x", height: 120, table: [3011, 1], difficulty_bits: 1_441_792, mining_table: true, loading_engine: false,
   attempts_per_second: 48_200, attempts: 9_000, shares: 12, shares_verified: 11, blocks: 1, last_block_unix: 1_800_000_000, last_block_height: 118,
   last_block_hash: "ab".repeat(32), last_block_table: 3011, error: null,
 };
@@ -74,6 +74,9 @@ test("offline, node unreachable and too hot each say what to do", () => {
   const node = deriveStatus(input({ health: { ...OK, node: { ok: false, error: "timed out" } } }));
   assert.equal(node.kind, "node-unreachable");
   assert.deepEqual(node.action, { kind: "open", label: "Open network settings", screen: "Network" });
+  // The node on this computer only starts with mining: an unreachable remote node is not a problem then.
+  const local = deriveStatus(input({ health: { ...OK, node: { ok: false, error: "refused" } }, localSelected: true, miner: { running: false, attempts: 0, blocks: 0 } }));
+  assert.equal(local.kind, "ready");
   const hot = deriveStatus(input({ pausedForHeat: true }));
   assert.equal(hot.kind, "paused-heat");
   assert.equal(hot.label, "Paused");
@@ -121,4 +124,77 @@ test("losing the mining core is explained as such, with what to do", () => {
   const a = explainError("The app lost contact with its mining core: Failed to fetch");
   assert.equal(a.title, "The app lost contact with its mining core");
   assert.match(a.todo, /Close the app and open it again/);
+});
+
+test("while the local node catches up, the screens say mining waits for it", () => {
+  const running = input({ localNode: { state: "syncing", height: 3, best_height: 9, peers: 1 } });
+  const s = deriveStatus({ ...running, miner: { ...running.miner, running: true } });
+  assert.equal(s.kind, "connecting");
+  assert.match(s.detail, /block 3 of 9/);
+  assert.equal(s.action?.kind, "stop");
+});
+
+test("between two connections the miner stays on: it offers to stop, never to start or to try again", () => {
+  const lost: Partial<MinerStatus> = { running: true, network: null, table: null, error: null, attempts: 0, blocks: 0 };
+  const connecting = deriveStatus(input({ miner: lost }));
+  assert.equal(connecting.kind, "connecting");
+  assert.deepEqual(connecting.action, { kind: "stop", label: "Stop mining" });
+  assert.match(connecting.detail, /keeps trying by itself/);
+  const down = deriveStatus(input({ miner: lost, health: { api: { ok: true, height: 120 }, node: { ok: false, error: "refused" } } as Health }));
+  assert.equal(down.kind, "node-unreachable");
+  assert.match(down.detail, /resumes by itself/);
+});
+
+test("an engine that is still loading is not reported as missing", () => {
+  const s = deriveStatus(input({ miner: { mining_table: false, loading_engine: true } }));
+  assert.equal(s.kind, "waiting");
+  assert.equal(s.attention, false);
+  assert.match(s.headline, /Loading the engine/);
+  assert.doesNotMatch(s.detail, /no engine/);
+});
+
+test("a stopped miner is never promised that it will resume by itself", () => {
+  const stopped: Partial<MinerStatus> = { running: false };
+  const refused = { api: { ok: true, height: 120 }, node: { ok: false, error: "refused" } } as Health;
+  for (const s of [deriveStatus(input({ miner: stopped, health: refused })), deriveStatus(input({ miner: stopped, online: false }))]) {
+    assert.doesNotMatch(s.detail, /by itself|try again/i);
+    assert.match(s.detail, /Press Start/);
+  }
+  assert.match(deriveStatus(input({ online: false })).detail, /by itself/);
+});
+
+// The app's own node is the default; while it cannot mine, a remote node does. The screens say which one is in use.
+const OWN_SYNCING = { state: "syncing", height: 1_000, best_height: 5_000, peers: 3, fallback: true } as const;
+
+test("mining through the remote node while the own node catches up is mining, not waiting", () => {
+  const s = deriveStatus(input({ localSelected: true, localNode: OWN_SYNCING }));
+  assert.equal(s.kind, "running");
+  assert.equal(s.headline, "Mining Hydrology and water");
+  assert.match(s.detail, /remote node while the node on this computer catches up \(block 1,000 of 5,000\)/);
+  assert.equal(s.attention, false);
+});
+
+test("a stopped own node is said when the remote node mines in its place", () => {
+  const s = deriveStatus(input({ localSelected: true, localNode: { ...OWN_SYNCING, state: "stopped" } }));
+  assert.equal(s.kind, "running");
+  assert.match(s.detail, /node on this computer is not running/);
+});
+
+test("a remote node that does not answer is said while it is the one in use", () => {
+  const down: Health = { api: { ok: true, height: 120 }, node: { ok: false, error: "refused" } };
+  const s = deriveStatus(input({ health: down, localSelected: true, localNode: OWN_SYNCING, miner: { network: null } }));
+  assert.equal(s.kind, "node-unreachable");
+});
+
+test("the sentence about the own node does not say that mining waits when the remote node mines", () => {
+  assert.equal(localNodeText(OWN_SYNCING), "The local node is syncing: block 1,000 of 5,000. Mining goes through the remote node meanwhile.");
+  assert.equal(localNodeText({ ...OWN_SYNCING, fallback: false }), "The local node is syncing: block 1,000 of 5,000. Mining waits.");
+});
+
+test("a node is called reachable only once a node from outside has connected", () => {
+  assert.equal(reachText(undefined, 18600), null);
+  assert.equal(reachText("", 18600), null);
+  assert.match(reachText("opened", 18600)!, /not proven reachable/);
+  assert.match(reachText("confirmed", 18600)!, /^Reachable/);
+  for (const word of ["searching", "no_router", "shared_address", "closed"]) assert.match(reachText(word, 18600)!, /^Not reachable/);
 });

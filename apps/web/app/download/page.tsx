@@ -1,6 +1,7 @@
 // Download (master brief §5, ADR 0070): every file with its SHA-256 and minisign signature, the signing key, how to
 // check a file, and the first-launch warnings of unsigned installers. The visitor's system is read from the User-Agent
-// on the server, so the page needs no script. When no release is published the page says so and shows no file.
+// on the server, so the page needs no script. When no release is published the page says so and shows no file. The key shown is the
+// mainnet site signing key (lib/release.ts); the link tool of the testnet program is shared in the link channel, not listed here.
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
@@ -21,9 +22,9 @@ export const dynamic = "force-dynamic";
 const PLATFORM_NAME: Record<Platform, string> = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android" };
 
 const WAITING = [
-  { kind: "laptop", tag: "Windows, macOS, Linux", title: "Desktop app and miner", text: "The wallet and the miner for your computer, as signed installers and archives." },
-  { kind: "phone", tag: "Android", title: "Android app", text: "Watch your mining computer, and get a note when an address you follow is paid." },
-  { kind: "browser", tag: "Any browser", title: "Web wallet", text: "Needs no download: it opens in your browser, and works on iPhone too." },
+  { kind: "laptop", tag: "Windows, Linux", title: "Desktop app and miner", text: "The wallet and the miner for your computer, as installers and archives, signed with our own key.", state: "Waiting for the first signed release" },
+  { kind: "phone", tag: "Android", title: "Android app", text: "Your wallet on your phone. Planned as a signed APK from this site, not from a store.", state: "Not available yet" },
+  { kind: "browser", tag: "Any browser", title: "Web wallet", text: "Needs no download: it opens in your browser, and works on iPhone too.", state: "Opens in your browser" },
 ] as const;
 
 function FileRow({ f }: { f: ReleaseFile }) {
@@ -51,8 +52,17 @@ function FileRow({ f }: { f: ReleaseFile }) {
 export default async function Download() {
   const [release, ua] = await Promise.all([loadRelease(), headers().then((h) => h.get("user-agent"))]);
   const platform = platformOf(ua);
-  const mine = release?.files.filter((f) => f.platform === platform && f.kind !== "app-update") ?? [];
+  // The node's side files (genesis, data, network) stay in the table below and are never offered as the visitor's download.
+  const mine = release?.files.filter((f) => f.platform === platform && !["app-update", "genesis", "node-data", "network"].includes(f.kind)) ?? [];
   const wallet = companion("wallet");
+  // Instructions for a system appear only when the release holds a file for it; what it does not hold is said to be unavailable.
+  const holds = (system: Platform) => release?.files.some((f) => f.platform === system) ?? false;
+  const hiveos = release?.files.some((f) => /hiveos/i.test(f.name)) ?? false;
+  const missing = [
+    holds("macos") ? null : "macOS",
+    holds("android") ? null : "Android",
+    hiveos ? null : "HiveOS",
+  ].filter(Boolean);
   return (
     <Page>
       <header className="lp-hero grain vignette">
@@ -96,6 +106,8 @@ export default async function Download() {
               <StatusChip status="done" />
               <span>{t("web.download.version", { version: release.version, date: release.date.slice(0, 10) })}</span>
             </p>
+            {missing.length ? <p>Not available yet: {missing.join(", ")}.</p> : null}
+            {hiveos ? <p>The HiveOS archive is not yet tested on a real rig. Graphics cards need the NVIDIA Turing generation or newer: GTX 10xx and older cards have no engine.</p> : null}
             {mine.length ? (
               <div className="reco">
                 <p className="t-eyebrow">
@@ -148,7 +160,7 @@ export default async function Download() {
                   <p className="t-eyebrow">{d.tag}</p>
                   <h3>{d.title}</h3>
                   <p>{d.text}</p>
-                  <p className="device-state">Waiting for the first signed release</p>
+                  <p className="device-state">{d.state}</p>
                 </li>
               ))}
             </ul>
@@ -158,6 +170,18 @@ export default async function Download() {
             </p>
           </>
         )}
+        <Callout tone="note" title="The testnet program’s link tool is not on this page">
+          <p>
+            The signed <code>swanomaly-link</code> tool, which links a testnet address to a mainnet address, is shared in the link channel, not here, and it is not signed with the
+            key below. How to get it, check it and use it is on the <Link href="/testnet#link">testnet program page</Link>.
+          </p>
+        </Callout>
+      </Section>
+
+      <Section id="node" eyebrow="Operators" title="Run your own node">
+        <p>
+          A full node checks every block on your own computer. Which files it needs and how to start it: <Link href="/run-a-node">run your own node</Link>.
+        </p>
       </Section>
 
       <Section id="key" eyebrow="Trust" title={t("web.download.keyTitle")}>
@@ -170,8 +194,12 @@ export default async function Download() {
       <Section id="check" eyebrow="Verify" title={t("web.download.verifyTitle")} lead={t("web.download.verifyIntro")}>
         <h3>{t("web.download.verifyWindows")}</h3>
         <Code label="PowerShell" copyLabel="the Windows check commands">{`Get-FileHash .\\<file> -Algorithm SHA256\nminisign -Vm <file> -P ${RELEASE_PUBLIC_KEY}`}</Code>
-        <h3>{t("web.download.verifyMac")}</h3>
-        <Code label="Terminal" copyLabel="the macOS check commands">{`shasum -a 256 <file>\nminisign -Vm <file> -P ${RELEASE_PUBLIC_KEY}`}</Code>
+        {holds("macos") ? (
+          <>
+            <h3>{t("web.download.verifyMac")}</h3>
+            <Code label="Terminal" copyLabel="the macOS check commands">{`shasum -a 256 <file>\nminisign -Vm <file> -P ${RELEASE_PUBLIC_KEY}`}</Code>
+          </>
+        ) : null}
         <h3>{t("web.download.verifyLinux")}</h3>
         <Code label="Shell" copyLabel="the Linux check commands">{`sha256sum -c SHA256SUMS --ignore-missing\nminisign -Vm SHA256SUMS -P ${RELEASE_PUBLIC_KEY}\nminisign -Vm <file> -P ${RELEASE_PUBLIC_KEY}`}</Code>
         <Callout tone="note">
@@ -182,9 +210,9 @@ export default async function Download() {
       <Section id="warnings" eyebrow="First launch" title={t("web.download.warningsTitle")} lead={t("web.download.warningsIntro")}>
         <ul>
           <li>{t("web.download.warnWindows")}</li>
-          <li>{t("web.download.warnMac")}</li>
+          {holds("macos") ? <li>{t("web.download.warnMac")}</li> : null}
           <li>{t("web.download.warnLinux")}</li>
-          <li>{t("web.download.warnAndroid")}</li>
+          {holds("android") ? <li>{t("web.download.warnAndroid")}</li> : null}
         </ul>
         <h3>{t("web.download.iphoneTitle")}</h3>
         <p>{t("web.download.iphoneBody")}</p>

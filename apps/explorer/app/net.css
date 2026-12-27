@@ -30,6 +30,7 @@
 .net-hero__eyebrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .net-count { max-width: 100%; margin: 10px 0 4px; font: 600 clamp(3.5rem, 1.4rem + 10.5vw, 8.75rem)/1 var(--font-display); letter-spacing: -0.04em; font-variant-numeric: tabular-nums lining-nums; color: var(--theme-text); overflow-wrap: anywhere; }
 .net-hero[data-variant="band"] .net-count { font-size: clamp(3rem, 1.6rem + 6.2vw, 6rem); }
+.net-count.net-count--unknown, .net-hero[data-variant="band"] .net-count.net-count--unknown { font-size: clamp(2.25rem, 1.4rem + 3vw, 4rem); overflow-wrap: normal; }
 .net-count__label { max-width: 52ch; margin: 0; color: var(--theme-text-secondary); font-size: 15px; line-height: 1.55; text-wrap: pretty; }
 .net-catchup { margin: 10px 0 0; padding: 10px 14px; border: 1px solid var(--theme-control-border); border-left: 3px solid var(--theme-data-1); border-radius: 8px; background: color-mix(in srgb, var(--theme-data-1) 8%, transparent); font-size: 13.5px; line-height: 1.55; }
 .net-honest { margin: 22px 0 0; padding-top: 14px; border-top: 1px solid var(--theme-hairline); max-width: 90ch; color: var(--theme-text-secondary); font-size: 13px; line-height: 1.6; }

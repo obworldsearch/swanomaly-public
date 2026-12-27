@@ -1,4 +1,4 @@
-// The pieces of the AI view: the seven-table ribbon, the training lattice, the window ring, the skill gauge, the two error bars and the
+// The pieces of the AI view: the ribbon of mined tables, the training lattice, the window ring, the skill gauge, the two error bars and the
 // trend of closed windows. Each draws only what ai-view.ts computed, each has a text alternative, and none moves unless something
 // real happened (a training step arrived, a value changed). Reduced motion: the same pieces, still.
 import { useMemo } from "react";
@@ -12,7 +12,7 @@ import { familyColor } from "./table-view.ts";
 
 const famStyle = (group: TableEntry["group"]) => (group ? { ["--fam" as string]: familyColor(group) } : undefined);
 
-/** The tables that are drawn, one block in seven on the mainnet, with the one being mined lit in its family colour. */
+/** The tables that are drawn (the mined ones), with the one being mined lit in its family colour. */
 export function TableRibbon({ tables, current, label }: { tables: readonly TableEntry[]; current: number | null; label: string }) {
   if (tables.length === 0) return null;
   return (

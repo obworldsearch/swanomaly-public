@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use swanomaly_consensus::emission::{allocate, mined_through_on, round_payout, subsidy_on};
 use swanomaly_indexer::{BlockRow, IndexError, Indexed, ShareRow, Store, TxRow};
 use swanomaly_primitives::Network;
-use swanomaly_primitives::params::BIT_UNIT;
+use swanomaly_primitives::params::{BIT_UNIT, BPS_DENOMINATOR, SHARE_PRODUCER_BPS};
 use swanomaly_primitives::state::TokenomicsParams;
 use swanomaly_rpc::connections::{ConnectionCap, ConnectionPermit};
 use swanomaly_rpc::proxy::TrustedProxies;
@@ -39,6 +39,7 @@ pub mod network_history;
 pub mod node;
 pub mod proof;
 pub mod proof_cache;
+pub mod share_pool;
 
 /// Most items one list call returns.
 pub const MAX_LIMIT: u32 = 100;
@@ -99,6 +100,9 @@ pub struct BlockDetail {
     block: BlockView,
     transactions: Vec<TxView>,
     shares: Vec<ShareView>,
+    /// What the builder of this block received, from the share pool, for the shares it lists (ADR 0177), in cygnets. 0 when it
+    /// lists none; null while the share history is still being read (and on GraphQL, which does not give it).
+    listing_reward: Option<u64>,
 }
 
 /// Chain status.
@@ -356,6 +360,7 @@ fn detail(x: &Indexed, tip: u64) -> BlockDetail {
         block: block_view(&x.block, tip),
         transactions: x.txs.iter().map(tx_view).collect(),
         shares: x.shares.iter().map(share_view).collect(),
+        listing_reward: x.shares.is_empty().then_some(0),
     }
 }
 
@@ -427,8 +432,11 @@ pub struct AiModelView {
     pub table_id: u32,
     /// Table code, for example `SPA-02` (empty when the registry does not list it).
     pub code: String,
-    /// Training steps applied so far (one per block won on this table).
+    /// Training steps applied so far: one per block won on this table, or, for a training-only table, one per block of the chain.
     pub version: u64,
+    /// A table of base weight 0 with a model (ADR 0172): no block is ever mined on it, and every node trains it on every block.
+    #[serde(default)]
+    pub training_only: bool,
     /// Version of the set of tasks that trains the model.
     pub task_version: u32,
     /// Training runs per block.
@@ -456,6 +464,30 @@ pub struct AiView {
     pub first_scored_height: u64,
     /// One entry per table that has a model.
     pub models: Vec<AiModelView>,
+}
+
+/// The weights of one model after a block, so that they can be fetched, checked and used outside the chain (ADR 0172). The hash is
+/// BLAKE3 `derive_key("swanomaly/v1/mined-train/model", dim | hidden | weights)`, the integers little endian; the weights are Q16.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiWeightsView {
+    /// Table id.
+    pub table_id: u32,
+    /// Block the weights are those after.
+    pub height: u64,
+    /// Hash of that block (hex).
+    pub block_hash: String,
+    /// Training steps applied by then.
+    pub version: u64,
+    /// Features of the model.
+    pub dim: u32,
+    /// Hidden units (0: logistic regression).
+    pub hidden: u32,
+    /// The weights, Q16 integers.
+    pub weights: Vec<i32>,
+    /// Hash of the weights (hex).
+    pub model_hash: String,
+    /// Whether the table is training-only.
+    pub training_only: bool,
 }
 
 /// A sponsorship campaign that is running (the record is removed by the chain when the campaign ends).
@@ -498,6 +530,11 @@ pub trait NodeApi: Send + Sync {
     }
     /// The AI models of the node's tip state, with their held-out windows (code and window sizes are filled in by the API).
     async fn models(&self) -> Result<AiView, String> {
+        Err("model information is not available".into())
+    }
+    /// The weights of a table's model at the tip or at a recent height; `None` when the table has no model or the node no longer keeps
+    /// that height.
+    async fn model_weights(&self, _table_id: u32, _height: Option<u64>) -> Result<Option<AiWeightsView>, String> {
         Err("model information is not available".into())
     }
     /// The Borsh block at a height. Only [`proof::proof_view`] reads it: nothing else of it is
@@ -568,6 +605,8 @@ pub struct Api {
     wallets: std::sync::Mutex<Option<(std::time::Instant, u64)>>,
     /// The network view built from the store and when: it reads a window of 1,000 blocks, so it is rebuilt at most every [`NETWORK_TTL`].
     network_view: std::sync::Mutex<Option<(std::time::Instant, NetworkView)>>,
+    /// The share pool each block paid, for the rewards of an address.
+    share_pools: share_pool::SharePools,
 }
 
 impl Api {
@@ -613,6 +652,7 @@ impl Api {
             started: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             wallets: std::sync::Mutex::new(None),
             network_view: std::sync::Mutex::new(None),
+            share_pools: share_pool::SharePools::default(),
         })
     }
 
@@ -721,7 +761,15 @@ async fn block(State(api): State<Arc<Api>>, Path(id): Path<String>) -> Reply<Blo
     };
     let Some(height) = height else { return Err(ApiError::not_found()) };
     let x = api.blocking(move |s| s.block(height)).await?.ok_or_else(ApiError::not_found)?;
-    Ok(axum::Json(detail(&x, tip)))
+    let mut view = detail(&x, tip);
+    let listed = u32::try_from(x.shares.len()).unwrap_or(u32::MAX);
+    if listed > 0 {
+        let chain_id = api.node.network().await.map_err(|e| ApiError::internal(&e))?.chain_id;
+        let pools = api.share_pools.clone();
+        let paid_from = api.blocking(move |s| pools.paid_from(s, chain_id, &[height])).await?;
+        view.listing_reward = paid_from.and_then(|p| p.first().map(|pool| listing_reward(*pool, listed)));
+    }
+    Ok(axum::Json(view))
 }
 
 async fn tx(State(api): State<Arc<Api>>, Path(id): Path<String>) -> Reply<TxView> {
@@ -928,6 +976,20 @@ async fn ai(State(api): State<Arc<Api>>) -> Reply<AiView> {
     Ok(axum::Json(view))
 }
 
+#[derive(Deserialize)]
+struct WeightsQuery {
+    height: Option<u64>,
+}
+
+async fn ai_weights(
+    State(api): State<Arc<Api>>,
+    Path(table_id): Path<u32>,
+    Query(q): Query<WeightsQuery>,
+) -> Reply<AiWeightsView> {
+    let view = api.node.model_weights(table_id, q.height).await.map_err(|e| ApiError::internal(&e))?;
+    view.map(axum::Json).ok_or_else(ApiError::not_found)
+}
+
 /// The brief's default genesis parameters of a network, matching [`subsidy_on`].
 fn default_params(chain_id: u32) -> TokenomicsParams {
     TokenomicsParams::brief_defaults(Network::from_chain_id(chain_id).unwrap_or(Network::Mainnet))
@@ -940,13 +1002,21 @@ pub fn winner_reward(chain_id: u32, height: u64, fees: u64) -> u64 {
     allocate(&default_params(chain_id), height, b, fees).winner
 }
 
-/// Amount per share paid in block `height` with `paid` shares: the round pool of block
-/// `height - 1` divided evenly (§6.12, B.3).
+/// What the miner of a listed share receives when a block that lists `paid` shares pays them from `pool` (§6.12, B.3, ADR 0177): the
+/// value of one share less the part of the block's builder. `pool` is the chain's pool for that block, carried and sponsored amounts
+/// included: see [`share_pool`].
 #[must_use]
-pub fn per_share_reward(chain_id: u32, height: u64, paid: u32) -> u64 {
-    let Some(round) = height.checked_sub(1) else { return 0 };
-    let b = subsidy_on(chain_id, round, mined_through_on(chain_id, round.saturating_sub(1)));
-    round_payout(allocate(&default_params(chain_id), round, b, 0).round_pool, u16::try_from(paid).ok()).per_share
+pub fn per_share_reward(pool: u64, paid: u32) -> u64 {
+    let value = round_payout(pool, u16::try_from(paid).ok()).per_share;
+    value - value.saturating_mul(SHARE_PRODUCER_BPS) / BPS_DENOMINATOR
+}
+
+/// What the builder of a block that lists `paid` shares receives for them out of `pool` (ADR 0177): the part of each share's
+/// value that its miner does not.
+#[must_use]
+pub fn listing_reward(pool: u64, paid: u32) -> u64 {
+    let value = round_payout(pool, u16::try_from(paid).ok()).per_share;
+    (value - per_share_reward(pool, paid)).saturating_mul(u64::from(paid))
 }
 
 async fn address_rewards(
@@ -961,6 +1031,12 @@ async fn address_rewards(
     let a = addr.clone();
     let mined = api.blocking(move |s| s.mined_blocks(&a, before, lim)).await?;
     let shares = api.blocking(move |s| s.share_payouts(&addr, before, lim)).await?;
+    let heights: Vec<u64> = shares.iter().map(|s| s.height).collect();
+    let pools = api.share_pools.clone();
+    // No amount is better than a wrong one: until the pools are read up to these blocks, the caller is asked to come back.
+    let paid_from = api.blocking(move |s| pools.paid_from(s, chain_id, &heights)).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "the share history is still being read, try again shortly")
+    })?;
     Ok(axum::Json(RewardsView {
         blocks: mined
             .iter()
@@ -975,8 +1051,9 @@ async fn address_rewards(
             .collect(),
         shares: shares
             .iter()
-            .map(|s| {
-                let per_share = per_share_reward(chain_id, s.height, s.paid);
+            .zip(paid_from)
+            .map(|(s, pool)| {
+                let per_share = per_share_reward(pool, s.paid);
                 ShareReward {
                     height: s.height,
                     timestamp: s.timestamp,
@@ -1110,6 +1187,7 @@ async fn serve_stream_inner(api: &Arc<Api>, mut socket: WebSocket, from: Option<
 /// WebSocket clients.
 pub fn spawn_tip_watcher(api: Arc<Api>, every: std::time::Duration) {
     ai_history::spawn_recorder(Arc::clone(&api));
+    share_pool::spawn_follower(Arc::clone(&api));
     tokio::spawn(async move {
         let mut last: Option<(u64, String)> = None;
         loop {
@@ -1158,7 +1236,7 @@ async fn limit_rate(
     let started = Instant::now();
     let method = req.method().as_str().to_owned();
     let template = req.extensions().get::<MatchedPath>().map(|m| m.as_str().to_owned());
-    let mut r = next.run(req).await;
+    let mut r = json_errors(next.run(req).await).await;
     let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     api.metrics.record(&method, template.as_deref(), r.status().as_u16(), elapsed);
     let h = r.headers_mut();
@@ -1183,6 +1261,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/supply"),
     ("get", "/v1/ai"),
     ("get", "/v1/ai/history"),
+    ("get", "/v1/ai/{table_id}/weights"),
     ("get", "/v1/contribution"),
     ("get", "/v1/proofs"),
     ("get", "/v1/tables"),
@@ -1208,6 +1287,7 @@ pub fn router(api: Arc<Api>) -> axum::Router {
         .route("/v1/supply", get(supply))
         .route("/v1/ai", get(ai))
         .route("/v1/ai/history", get(ai_history::ai_history))
+        .route("/v1/ai/{table_id}/weights", get(ai_weights))
         .route("/v1/contribution", get(contribution_counts))
         .route("/v1/proofs", get(proofs))
         .route("/v1/tables", get(tables))
@@ -1238,6 +1318,31 @@ pub fn metrics_router(api: Arc<Api>) -> axum::Router {
             }),
         )
         .with_state(api)
+}
+
+/// The longest message of the framework that is passed on in an error answer.
+const ERROR_TEXT_CAP: usize = 2_048;
+
+/// Every refused request answers `{"error": "..."}`, the framework's own refusals (a body that is not JSON, a parameter that is
+/// not a number, an unknown path) included: a client reads one shape.
+async fn json_errors(r: Response) -> Response {
+    let status = r.status();
+    let is_json = r.headers().get(header::CONTENT_TYPE).is_some_and(|t| t.as_bytes().starts_with(b"application/json"));
+    if !(status.is_client_error() || status.is_server_error()) || is_json {
+        return r;
+    }
+    let (parts, body) = r.into_parts();
+    let text = axum::body::to_bytes(body, ERROR_TEXT_CAP).await.unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let message = if text.is_empty() { status.canonical_reason().unwrap_or("error") } else { text.as_ref() };
+    let mut out = ApiError::new(status, message).into_response();
+    // What the framework said besides the text (the allowed method of a 405) stays.
+    for (name, value) in &parts.headers {
+        if name != header::CONTENT_TYPE && name != header::CONTENT_LENGTH {
+            out.headers_mut().insert(name.clone(), value.clone());
+        }
+    }
+    out
 }
 
 /// Read-only GraphQL over the same data.

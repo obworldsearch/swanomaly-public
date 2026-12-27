@@ -61,6 +61,19 @@ impl NodeApi for FakeNode {
     async fn network(&self) -> Result<NodeNetwork, String> {
         Ok(NodeNetwork { chain_id: 3, network: "dswnm".into(), peers: 2, mempool_transactions: 1, protocol_version: 1 })
     }
+    async fn model_weights(&self, table_id: u32, height: Option<u64>) -> Result<Option<AiWeightsView>, String> {
+        Ok((table_id == 8010).then(|| AiWeightsView {
+            table_id,
+            height: height.unwrap_or(42),
+            block_hash: "cd".repeat(32),
+            version: 42,
+            dim: 2,
+            hidden: 0,
+            weights: vec![-5, 0, 65_536],
+            model_hash: "ab".repeat(32),
+            training_only: true,
+        }))
+    }
     async fn models(&self) -> Result<AiView, String> {
         let window = AiWindow {
             window: 0,
@@ -80,6 +93,7 @@ impl NodeApi for FakeNode {
                 table_id: 1011,
                 code: String::new(),
                 version: 7,
+                training_only: false,
                 task_version: 1,
                 k: 32,
                 h: 8,
@@ -105,6 +119,7 @@ fn indexed(height: u64, prev: &str) -> Indexed {
         amount: Some(500_000_000),
         table_id: Some(1011),
         memo: None,
+        duration_blocks: Some(720),
     };
     let transfer = TxRow { id: format!("t{height}"), kind: "transfer".into(), position: 0, ..sponsor.clone() };
     Indexed {
@@ -360,10 +375,26 @@ async fn rewards_and_network() {
     assert_eq!(r["blocks"].as_array().map(Vec::len), Some(0));
     assert_eq!(r["shares"][0]["height"], 3);
     assert_eq!((r["shares"][0]["shares"].as_u64(), r["shares"][0]["paid"].as_u64()), (Some(1), Some(1)));
-    // The single paid share would take the whole round pool of the previous block (70% of the miners' part, 630,000,000), but a paid share
-    // receives at most pool / 64 (ADR 0168), and the rest is carried: 9,843,750.
-    assert_eq!(r["shares"][0]["amount"].as_u64(), Some(630_000_000 / 64));
-    assert_eq!(per_share_reward(chain, 0, 1), 0, "genesis pays no share");
+    // A listed share is worth pool / SHARE_POOL_SLOTS and its miner gets half (ADR 0177); the rest of the pool is carried. Block 2
+    // lists a share of block 1's share part. Block 3 pays from block 2's part, plus what block 2 left unpaid, plus the first release of
+    // block 1's sponsorship (250,000,000 over 720 blocks: 347,223).
+    // What the miner of a listed share gets from a pool: its value less the builder's part.
+    let sharer = |pool: u64| {
+        let v = pool / swanomaly_primitives::params::SHARE_POOL_SLOTS;
+        v - v * swanomaly_primitives::params::SHARE_PRODUCER_BPS / 10_000
+    };
+    let first = 900_000_000 * swanomaly_primitives::params::ROUND_POOL_BPS_OF_M / 10_000;
+    let second = first - first / swanomaly_primitives::params::SHARE_POOL_SLOTS + first + 347_223;
+    assert_eq!(r["shares"][1]["per_share"].as_u64(), Some(sharer(first)));
+    assert_eq!(r["shares"][0]["per_share"].as_u64(), Some(sharer(second)));
+    assert_eq!(r["shares"][0]["amount"].as_u64(), Some(sharer(second)));
+    assert_eq!(per_share_reward(0, 1), 0, "an empty pool pays nothing");
+    // The builder's part of the listed share of blocks 2 and 3 is what their miner does not get.
+    for (height, pool) in [(2, first), (3, second)] {
+        let (_, body) = http(addr, "GET", &format!("/v1/blocks/{height}"), "").await;
+        let v = pool / swanomaly_primitives::params::SHARE_POOL_SLOTS;
+        assert_eq!(json(&body)["listing_reward"].as_u64(), Some(v - sharer(pool)), "block {height}: {body}");
+    }
 
     let (code, body) = http(addr, "GET", "/v1/network", "").await;
     let n = json(&body);
@@ -425,6 +456,36 @@ async fn the_ai_route_names_the_tables_and_states_the_score_windows() {
     assert!(m["last_frozen"].is_null());
 }
 
+#[tokio::test]
+async fn the_weights_route_serves_a_model_at_a_height_and_404_where_there_is_none() {
+    let addr = serve(Api::new(store(3), Arc::new(FakeNode), 1_000, 1_000)).await;
+    let (code, body) = http(addr, "GET", "/v1/ai/8010/weights?height=17", "").await;
+    assert_eq!(code, 200);
+    let v = json(&body);
+    assert_eq!((v["height"].as_u64(), v["training_only"].as_bool()), (Some(17), Some(true)));
+    assert_eq!(v["weights"], serde_json::json!([-5, 0, 65_536]));
+    assert_eq!(http(addr, "GET", "/v1/ai/1003/weights", "").await.0, 404);
+    assert_eq!(http(addr, "GET", "/v1/ai/abc/weights", "").await.0, 400);
+}
+
+#[tokio::test]
+async fn every_refusal_has_the_same_json_shape() {
+    let addr = serve(Api::new(store(1), Arc::new(FakeNode), 1_000, 1_000)).await;
+    for (method, path, body, status) in [
+        ("GET", "/v1/blocks?limit=abc", "", 400),
+        ("GET", "/v1/ai/abc/weights", "", 400),
+        ("GET", "/v1/proofs", "", 400),
+        ("GET", "/v1/nothing", "", 404),
+        ("POST", "/v1/tx", "{}", 422),
+        ("POST", "/v1/tx", "not json", 400),
+        ("POST", "/v1/status", "", 405),
+    ] {
+        let (code, out) = http(addr, method, path, body).await;
+        assert_eq!(code, status, "{method} {path}: {out}");
+        assert!(json(&out)["error"].as_str().is_some_and(|m| !m.is_empty()), "{method} {path}: {out}");
+    }
+}
+
 #[test]
 fn six_digit_decimals() {
     assert_eq!(micro_decimal(0), "0.000000");
@@ -461,7 +522,8 @@ async fn openapi_documents_every_route_and_graphql_is_bounded() {
 
 #[tokio::test]
 async fn the_rate_limit_answers_429() {
-    let api = Api::new(store(1), Arc::new(FakeNode), 3, 1);
+    // No refill: exactly three of the five pass, however slow the machine.
+    let api = Api::new(store(1), Arc::new(FakeNode), 3, 0);
     let addr = serve(Arc::clone(&api)).await;
     let codes: Vec<u16> = futures::future::join_all((0..5).map(|_| http(addr, "GET", "/v1/status", "")))
         .await
@@ -524,9 +586,10 @@ fn a_hybrid_account_policy_is_shown_without_the_large_key() {
     assert_eq!((plain.needed, plain.required.clone(), plain.keys[1].scheme.as_str()), (2, vec![0], "ed25519"));
 }
 
+/// An API behind a proxy list whose buckets never refill: the tests count requests, whatever time the machine takes to make them.
 fn behind(proxies: &[&str], burst: u32) -> Arc<Api> {
     let options = ApiOptions { trusted_proxies: TrustedProxies::parse(proxies).unwrap(), ..ApiOptions::default() };
-    Api::with_options(store(1), Arc::new(FakeNode), burst, 1, options)
+    Api::with_options(store(1), Arc::new(FakeNode), burst, 0, options)
 }
 
 /// Statuses of `n` sequential requests that claim to come from `client` through the proxy.
@@ -560,7 +623,7 @@ async fn an_untrusted_peer_cannot_pick_its_own_bucket_with_the_header() {
     }
     assert_eq!(codes.iter().filter(|c| **c == 200).count(), 3, "spoofed headers gave fresh buckets: {codes:?}");
     // With no list at all (the default) the same holds.
-    let addr = serve(Api::new(store(1), Arc::new(FakeNode), 3, 1)).await;
+    let addr = serve(Api::new(store(1), Arc::new(FakeNode), 3, 0)).await;
     let mut codes = Vec::new();
     for i in 0..6 {
         codes.extend(forwarded(addr, &format!("198.51.100.{i}"), 1).await);

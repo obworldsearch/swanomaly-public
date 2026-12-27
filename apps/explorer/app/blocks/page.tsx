@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 
-import { EmptyState, ErrorState, Hash } from "@swanomaly/ui/components";
+import { EmptyState, Hash } from "@swanomaly/ui/components";
 
 import { Crumbs } from "@/components/Crumbs";
 import { DataTable, type Col } from "@/components/DataTable";
@@ -14,6 +14,7 @@ import { famClass } from "@/lib/activity";
 import { figure } from "@/lib/format";
 import type { ChainBlock } from "@/lib/chain";
 import { lite } from "@/lib/chain";
+import { LoadError } from "@/components/Phase";
 
 export const metadata: Metadata = { title: "Blocks" };
 export const dynamic = "force-dynamic";
@@ -28,9 +29,9 @@ async function List({ before }: { before?: number | undefined }) {
   ]);
   if (blocks === null) {
     return (
-      <ErrorState title="The blocks did not load" headingLevel={2}>
+      <LoadError title="The blocks did not load" headingLevel={2}>
         The explorer could not reach the public API. Reload the page to try again.
-      </ErrorState>
+      </LoadError>
     );
   }
   if (blocks.length === 0) {
