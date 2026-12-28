@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 
 import { reach } from "@/lib/contact";
 import { operator } from "@/lib/operator";
+import { SOURCE_URL } from "@/lib/site";
 
 export interface LegalPage {
   slug: string;
@@ -18,6 +19,8 @@ export interface LegalPage {
 }
 
 export const LEGAL_UPDATED = "24 December 2026";
+/** The terms of use and the legal notice: what they say of the source code was corrected. */
+const LICENCE_UPDATED = "28 December 2026";
 
 function Mail({ kind }: { kind: "security" | "privacy" | "general" }): ReactNode {
   const to = reach(kind);
@@ -98,9 +101,10 @@ const TERMS = (): ReactNode => (
 
     <h2>7. Our software and content</h2>
     <p>
-      The Services, the miner, the table packages, the apps, their code, designs, brand and texts belong to the project or its licensors. We grant you a
-      personal, non-exclusive, non-transferable, revocable right to use them as offered, under these terms and, for the miner, its licence. Open-source
-      components stay under their own licences; nothing here restricts your rights under them.
+      The code in the project&apos;s <a href={SOURCE_URL} rel="noopener noreferrer">source repository</a> is open source, under the Apache License, Version 2.0, and
+      that licence governs your rights over it. The Services themselves, the Swanomaly name and logos, and anything that is not in the source repository belong to
+      the project or its licensors. We grant you a personal, non-exclusive, non-transferable, revocable right to use them as offered, under these terms.
+      Open-source components stay under their own licences; nothing here restricts your rights under them or under the Apache License.
     </p>
 
     <h2>8. Availability and changes</h2>
@@ -415,8 +419,13 @@ const NOTICE = (): ReactNode => {
 
       <h2>Intellectual property</h2>
       <p>
-        The website, the apps, the software, the texts, the designs, the Swanomaly name, the seal symbol and the SWNM ticker belong to the project or its
-        licensors, and may not be reproduced without permission. Open-source components stay under their own licences.
+        The code in the project&apos;s <a href={SOURCE_URL} rel="noopener noreferrer">source repository</a> is open source, under the{" "}
+        <strong>Apache License, Version 2.0</strong>: you may use, copy, change and share it as that licence says.
+      </p>
+      <p>
+        That licence does not cover the Swanomaly name, the logos, the seal symbol and the SWNM ticker. They belong to the project. You may use the files of the{" "}
+        <Link href="/brand">media kit</Link> to write about the project or to list it, and not to present something else as Swanomaly. Anything on this website that is
+        not in the source repository belongs to the project or its licensors. Open-source components stay under their own licences.
       </p>
 
       <h2>Simulation notice</h2>
@@ -550,12 +559,12 @@ const THIRD_PARTY = (): ReactNode => (
 );
 
 export const LEGAL_PAGES: readonly LegalPage[] = [
-  { slug: "terms", title: "Terms of use", summary: "The agreement for the website, wallets, miner and API: no promise of value, your keys, results, acceptable use.", updated: LEGAL_UPDATED, body: TERMS },
+  { slug: "terms", title: "Terms of use", summary: "The agreement for the website, wallets, miner and API: no promise of value, your keys, results, acceptable use.", updated: LICENCE_UPDATED, body: TERMS },
   { slug: "privacy", title: "Privacy notice", summary: "What we process, why, for how long, and your rights. No trackers, no cookies.", updated: LEGAL_UPDATED, body: PRIVACY },
   { slug: "cookies", title: "Cookies and storage", summary: "We set no cookies. What your browser keeps locally, and why.", updated: LEGAL_UPDATED, body: COOKIES },
   { slug: "risk", title: "Risk disclosure", summary: "The risks of mining and holding SWNM, in plain words.", updated: LEGAL_UPDATED, body: RISK },
   { slug: "safety", title: "Safety policy", summary: "What Swanomaly never builds, what is allowed, and how it is reviewed.", updated: LEGAL_UPDATED, body: SAFETY },
-  { slug: "notice", title: "Legal notice", summary: "Who publishes the site, where it is hosted, and its regulatory status.", updated: LEGAL_UPDATED, body: NOTICE },
+  { slug: "notice", title: "Legal notice", summary: "Who publishes the site, where it is hosted, and its regulatory status.", updated: LICENCE_UPDATED, body: NOTICE },
   { slug: "testnet", title: "Testnet rules", summary: "The rules that still govern the testnet program: who may take part, what we ask and what we promise.", updated: LEGAL_UPDATED, body: TESTNET_RULES },
   { slug: "miner-licence", title: "Miner licence", summary: "How the Swanomaly Miner and its table packages are licensed: Apache-2.0 source, official signed builds.", updated: LEGAL_UPDATED, body: MINER_LICENCE },
   { slug: "third-party", title: "Third-party software", summary: "The open-source components we build on, and our licence policy.", updated: LEGAL_UPDATED, body: THIRD_PARTY },

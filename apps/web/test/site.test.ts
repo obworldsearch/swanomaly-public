@@ -68,6 +68,9 @@ test("every legal page of the list is written, and none keeps a placeholder", as
   const legal = text("lib/legal-content.tsx"); // a .tsx file cannot be imported by node --test
   for (const p of ALL_PATHS.filter((x) => x.startsWith("/legal/"))) assert.ok(legal.includes(`slug: "${p.slice(7)}"`), `no legal text for ${p}`);
   const all = SITE_SOURCES.map(text).join("\n");
+  // The source code is public under the Apache License: no legal text may reserve the software as a whole.
+  assert.ok(!/may not be reproduced|(the apps, )?their code, designs/.test(legal), "a legal text contradicts the open source licence");
+  assert.equal(legal.match(/href=\{SOURCE_URL\}/g)?.length, 2);
   assert.ok(!/\[(COMPANY|ADDRESS|EMAIL|DOMAIN|DATE|FOUNDER TO CONFIRM|UNVERIFIED)[^\]]*\]/.test(all), "a legal placeholder is left in the site");
   assert.ok(!/lorem ipsum|intentionally empty|written with the first release|to be written/i.test(all), "an empty-page marker is left in the site");
 });
