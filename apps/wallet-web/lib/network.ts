@@ -1,5 +1,5 @@
-// What the wallet says about the network it is on. Pure, so the words are tested: the mainnet speaks of its seven launch
-// tables, the testnet says it is the testnet (and keeps its twelve tables), a development network says so.
+// What the wallet says about the network it is on. Pure, so the words are tested: the mainnet speaks of the six simulations in
+// the draw, the testnet says it is the testnet (and keeps its twelve tables), a development network says so.
 import { HRP, type Network } from "@swanomaly/wallet";
 
 export const networkLabel = (n: Network): string => ({ mainnet: "Mainnet", testnet: "Testnet", devnet: "Devnet" })[n];
@@ -12,7 +12,7 @@ export function networkNote(n: Network): { title: string; body: string } {
   if (n === "mainnet")
     return {
       title: "Proof of work made of simulations",
-      body: "Every block is mined by running a scientific simulation, and every block also advances a small AI model that every full node computes, and one more that belongs to no mined table: eight training tasks in all. Seven launch tables share the mining equally, and the supply is capped at 20,000,000 SWNM.",
+      body: "The chain draws one of six scientific simulations for every block, and every miner runs that one. Each block also advances a small AI model that every full node computes. The supply is capped at 20,000,000 SWNM.",
     };
   if (n === "testnet")
     return {

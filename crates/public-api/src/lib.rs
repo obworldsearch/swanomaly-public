@@ -31,6 +31,7 @@ use swanomaly_rpc::connections::{ConnectionCap, ConnectionPermit};
 use swanomaly_rpc::proxy::TrustedProxies;
 use swanomaly_rpc::server::RateLimiter;
 
+pub mod addresses;
 pub mod ai_history;
 pub mod cache;
 pub mod contribution;
@@ -280,6 +281,8 @@ pub struct BlockReward {
     pub reward: u64,
     /// Fees in the block, cygnets.
     pub fees: u64,
+    /// What the block paid its builder for the shares it lists (ADR 0177), cygnets. It comes on top of `reward`.
+    pub listing_reward: u64,
 }
 
 /// Share payouts of an address in one block.
@@ -607,6 +610,8 @@ pub struct Api {
     network_view: std::sync::Mutex<Option<(std::time::Instant, NetworkView)>>,
     /// The share pool each block paid, for the rewards of an address.
     share_pools: share_pool::SharePools,
+    /// The balances read lately, for the list of addresses.
+    balances: addresses::Balances,
 }
 
 impl Api {
@@ -653,6 +658,7 @@ impl Api {
             wallets: std::sync::Mutex::new(None),
             network_view: std::sync::Mutex::new(None),
             share_pools: share_pool::SharePools::default(),
+            balances: addresses::Balances::default(),
         })
     }
 
@@ -960,6 +966,23 @@ async fn supply(State(api): State<Arc<Api>>) -> Reply<SupplyView> {
     api.node.supply().await.map(axum::Json).map_err(|e| ApiError::internal(&e))
 }
 
+/// Cygnets as SWNM with eight decimals, exact.
+fn swnm_text(cygnets: u64) -> String {
+    format!("{}.{:08}", cygnets / 100_000_000, cygnets % 100_000_000)
+}
+
+/// One supply figure alone, in SWNM, as plain text: the form that sites which follow coins read.
+async fn supply_figure(State(api): State<Arc<Api>>, Path(figure): Path<String>) -> Result<Response, ApiError> {
+    let read: fn(&SupplyView) -> u64 = match figure.as_str() {
+        "circulating" => |s| s.circulating_supply,
+        "total" => |s| s.total_supply,
+        "max" => |s| s.max_supply,
+        _ => return Err(ApiError::not_found()),
+    };
+    let s = api.node.supply().await.map_err(|e| ApiError::internal(&e))?;
+    Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], swnm_text(read(&s))).into_response())
+}
+
 /// Blocks in a held-out score window (ADR 0142), and the age a block needs before it can be scored.
 const AI_WINDOW_BLOCKS: u64 = 720;
 
@@ -1031,22 +1054,25 @@ async fn address_rewards(
     let a = addr.clone();
     let mined = api.blocking(move |s| s.mined_blocks(&a, before, lim)).await?;
     let shares = api.blocking(move |s| s.share_payouts(&addr, before, lim)).await?;
-    let heights: Vec<u64> = shares.iter().map(|s| s.height).collect();
+    let heights: Vec<u64> = shares.iter().map(|s| s.height).chain(mined.iter().map(|m| m.block.height)).collect();
     let pools = api.share_pools.clone();
     // No amount is better than a wrong one: until the pools are read up to these blocks, the caller is asked to come back.
-    let paid_from = api.blocking(move |s| pools.paid_from(s, chain_id, &heights)).await?.ok_or_else(|| {
+    let mut paid_from = api.blocking(move |s| pools.paid_from(s, chain_id, &heights)).await?.ok_or_else(|| {
         ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "the share history is still being read, try again shortly")
     })?;
+    let built_from = paid_from.split_off(shares.len());
     Ok(axum::Json(RewardsView {
         blocks: mined
             .iter()
-            .map(|m| BlockReward {
+            .zip(built_from)
+            .map(|(m, pool)| BlockReward {
                 height: m.block.height,
                 hash: m.block.hash.clone(),
                 timestamp: m.block.timestamp,
                 table_id: m.block.table_id,
                 reward: winner_reward(chain_id, m.block.height, m.fees),
                 fees: m.fees,
+                listing_reward: if m.block.share_count == 0 { 0 } else { listing_reward(pool, m.block.share_count) },
             })
             .collect(),
         shares: shares
@@ -1258,7 +1284,9 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("get", "/v1/address/{address}/rewards"),
     ("get", "/v1/network"),
     ("get", "/v1/network/history"),
+    ("get", "/v1/addresses"),
     ("get", "/v1/supply"),
+    ("get", "/v1/supply/{figure}"),
     ("get", "/v1/ai"),
     ("get", "/v1/ai/history"),
     ("get", "/v1/ai/{table_id}/weights"),
@@ -1284,7 +1312,9 @@ pub fn router(api: Arc<Api>) -> axum::Router {
         .route("/v1/address/{address}/rewards", get(address_rewards))
         .route("/v1/network", get(network))
         .route("/v1/network/history", get(network_history::network_history))
+        .route("/v1/addresses", get(addresses::addresses))
         .route("/v1/supply", get(supply))
+        .route("/v1/supply/{figure}", get(supply_figure))
         .route("/v1/ai", get(ai))
         .route("/v1/ai/history", get(ai_history::ai_history))
         .route("/v1/ai/{table_id}/weights", get(ai_weights))

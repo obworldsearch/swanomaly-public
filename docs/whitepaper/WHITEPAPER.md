@@ -1,13 +1,10 @@
 # Swanomaly (SWNM): proof of work made of scientific simulations
 
-**White paper, first draft (version 0.1)**
+**White paper, version 1.0, 28 December 2026**
 
-Status of this document: a draft written from the project's source and decision records as they stand on the date above. It describes the rules of the
-Swanomaly network, the public testnet, which ran an earlier design and closed at block 6,138, and the mainnet, which has not started. Every number in it comes from the protocol parameters or from a decision record of the project. Where something is not decided or not verified, the text says so or leaves it out.
-Nothing in this paper is an offer to sell anything, a promise of a price, a return or a listing, or investment advice.
-
-Update: the sections on the tables (3) and on the AI (7) now describe the mainnet launch set of seven mined tables (decisions 0157 and 0166) and
-eight AI training tasks (the eighth is decision 0172), not the twelve tables of the public testnet. The testnet had its own set, and section 10 describes the testnet as it closed.
+This paper describes the rules of the Swanomaly mainnet, which has been running since 27 December 2026, as they stand at the date above, and what the project
+plans next. Its numbers come from the protocol parameters, from the project's decision records or from the public chain. Where something is not decided or not
+measured, the text says so. Nothing in this paper is an offer to sell anything, a promise of a price, a return or a listing, or investment advice.
 
 ---
 
@@ -16,11 +13,11 @@ eight AI training tasks (the eighth is decision 0172), not the twelve tables of 
 Swanomaly is a blockchain secured by proof of work. In most proof-of-work systems the work is a hash search whose only purpose
 is to be expensive. In Swanomaly the work is a scientific simulation.
 
-Each block, the protocol draws one simulation table at random. A table is a simulator of one scenario: extreme rainfall, a
-tropical cyclone, a geomagnetic storm, a stellar superflare, a market crash and so on. A miner starts an attempt from a
-seed derived from the block template and a nonce, runs the simulator, and measures how extreme the simulated event is. A block
-is won when the event is rare enough and a small hash condition also holds. Rarer events need more attempts, so the network
-explores more extreme outcomes as more computing power joins, up to the limit set by each table's rarity curve.
+Each block, the protocol draws one simulation table at random. A table is a simulator of one scenario: a tropical cyclone, a geomagnetic
+storm, a stellar superflare, a market crash and so on. A miner starts an attempt from a seed derived from the block template and a
+nonce, and runs the simulator. The run gives a score, which says how extreme the simulated event is, and a trace digest, which is the
+fingerprint of the whole run. The digest becomes a lottery ticket: a block is won when the ticket is low enough. A ticket cannot be had
+without running the simulation, every valid run has the same chance, and more computing power means more simulated events.
 
 Everything that decides whether a block is valid can be recomputed by anyone. The simulators use fixed-point integer
 arithmetic and are designed to give identical results on every machine. The winning attempt is public: its nonce is in the block header, and
@@ -32,11 +29,14 @@ The coin, SWNM, is capped at 20,000,000 units. It is created only by mining, blo
 ninety per cent goes to miners. One per cent of the supply is set aside for people who help test the network.
 
 Each block also advances two small machine-learning models by one step each: the model of the table it was won on, and one model that belongs to no
-mined table. There are eight training tasks on seven mined tables. Training is deterministic and part of block
+mined table. Training is deterministic and part of block
 validity: every full node computes the same steps while it checks the block. The mining work does not compute them. A model never decides anything: it does not change which blocks are valid,
 who is paid, or what counts as a discovery.
 
 Simulations are not forecasts. A simulated event is a statement about a model, not about the real world.
+
+Where the project is going: organizations that need simulations will be able to sponsor research campaigns in SWNM, and the miners who run them will earn more for
+it (section 11).
 
 ## 2. The idea
 
@@ -52,7 +52,7 @@ work is.
   reader with the table's engine, runs the simulator on that nonce and compares the result with the header. A replay costs one
   simulator run.
 - **Attempts are public by design.** Because anyone can replay a winning attempt, a table whose output should not be published
-  is not part of launch. Health, biology, chemistry and cyber subjects stay at population, system or aggregate level; no table
+  is not mined. Health, biology, chemistry and cyber subjects stay at population, system or aggregate level; no table
   gives instructions or content that could help anyone cause harm.
 
 What the network produces is a public, reproducible stream of simulated extreme events, drawn across many scientific domains,
@@ -61,13 +61,13 @@ section 8 and is deliberately kept outside the protocol.
 
 ## 3. The tables
 
-The catalogue holds 228 tables across 29 domains. Seven tables are in the mainnet launch set (decisions 0157 and 0166): the tables whose small model learns a modest
-pattern on real public data (section 7.4). Each has a processor engine and an NVIDIA GPU engine; the signed packages of the closed testnet carried the processor engine only, and the mainnet launch packages are built with both. Every launch table starts with the same base draw weight, 100, so each is
-drawn one block in seven. The public testnet ran its own, wider set of twelve tables; that set is not the mainnet's.
+The catalogue holds 228 tables across 29 domains. The genesis opened seven of them to mining: the tables whose small model learns a modest pattern on real public
+data (section 7.4). The Table Council withdrew one, extreme rainfall (ATM-03), at block 302, so six are drawn today. Each has a processor engine and an NVIDIA GPU
+engine, and the miner packages carry both. The six have the same base draw weight, 100, so each is drawn about one block in six.
 
 | Code | Scenario | What is simulated | Extreme statistic |
 | --- | --- | --- | --- |
-| ATM-03 | Extreme rainfall | A statistical space-time rain generator (storms and rain cells), not convective physics | Largest 24-hour accumulation in any cell |
+| ATM-03 (withdrawn) | Extreme rainfall | A statistical space-time rain generator (storms and rain cells), not convective physics | Largest 24-hour accumulation in any cell |
 | ATM-04 | Tropical cyclone intensity | A reduced model of cyclone intensity in a synthetic random environment | Maximum sustained wind |
 | SWX-01 | Geomagnetic superstorm | Solar wind coupling to the magnetosphere with stochastic coronal mass ejections | Deepest value of a geomagnetic storm index |
 | SWX-04 | Ionospheric blackout | Radio absorption in the ionosphere caused by random solar flares | Outage area times duration over a window |
@@ -75,20 +75,20 @@ drawn one block in seven. The public testnet ran its own, wider set of twelve ta
 | FIN-01 | Market crash | A synthetic index with two switching groups of traders; no order book and no real market | Largest one-day drawdown |
 | PHY-12 | Dimuon bump search | A binned spectrum of dimuon invariant mass with a smooth background | Largest local significance of an excess |
 
-The seven tables span five domains: atmosphere, space weather, space, finance and particle physics. No table helps anyone cause harm. Because winning attempts are public,
-each table's output is reviewed with that in mind, and a table that fails the review is not part of launch. The simulators are not the learning tasks: SWX-04 and SPA-06
-carry vetting tasks on public candidate lists that are not the physics of their tables (section 7.4). The miner's built-in reference table, ATM-11, is not in the launch set.
+The six tables span five domains: atmosphere, space weather, space, finance and particle physics. No table helps anyone cause harm. Because winning attempts are public,
+each table's output is reviewed with that in mind, and a table that fails the review is not mined. The simulators are not the learning tasks: SWX-04 and SPA-06
+carry vetting tasks on public candidate lists that are not the physics of their tables (section 7.4). A withdrawn table is no longer drawn, its blocks stay on the chain
+and can still be replayed, and its model stops training.
 
 The registry holds one more entry, SPA-10, which is not a mined table. It has a draw weight of 0, so it is never drawn: it has no simulator, no engine, no
-package, no attempts, no shares, no reward and no sponsorship. It exists only to train the eighth model (section 7.4). Where this paper says "seven tables",
-it means the mined ones.
+package, no attempts, no shares, no reward and no sponsorship. It exists only to train a model of its own (section 7.4).
 
-The set of tables is the one written at the genesis. No transaction adds a table or a new version of one, not even one signed with the Table Council keys
+The set of tables was written at the genesis. No transaction adds a table or a new version of one, not even one signed with the Table Council keys
 (section 9): a table can only be played with its simulator and rarity curve, which are node software, so a table drawn on a node that lacks them would stop
-the chain. A new table, or a new version, takes a coordinated software upgrade (section 9), and none is built today. A table is a
+the chain. A new table, or a new version, takes a coordinated software upgrade (section 9). A table is a
 signed package: its manifest hash and package hash are named in the registry entry, so a node can tell whether an engine is
 the one the chain names. The simulators forbid floating-point arithmetic and draw their randomness only from the project's own
-deterministic generator. Each table has 1,000 golden test vectors that every engine must reproduce bit for bit. In the project's checks the reference simulator and the processor and NVIDIA engines of all seven launch tables reproduced all 1,000 vectors on one Linux machine and on one Windows laptop (the NVIDIA engines on one RTX 50 card); no other hardware, operating system or GPU generation has been checked, so cross-platform agreement is a measurement still to be completed (section 12). The processor
+deterministic generator. Each table has 1,000 golden test vectors that every engine must reproduce bit for bit. In the project's checks before the launch, the reference simulator and the processor and NVIDIA engines of every launch table reproduced all 1,000 vectors on one Linux machine and on one Windows laptop (the NVIDIA engines on one RTX 50 card). The project has not run them on other hardware, operating systems or GPU generations (section 12). The processor
 reference engine is the only one that decides validity, and a GPU engine is a miner-side accelerator that never decides
 anything.
 
@@ -115,15 +115,14 @@ capped: the weight added to one table by sponsors is at most 5% of the total dra
 
 ### 4.3 Winning a block, and shares
 
-A block has two conditions, both of which must hold:
+The ticket decides. Every valid run, that is every run whose score is above zero, is one ticket, and a block is won when the ticket is
+below a target set by the block's difficulty L, in bits. The probability that one ticket wins is about 2^-L, whichever table is drawn, so a
+miner wins blocks in proportion to the simulations it runs.
 
-- the event is rare enough: S reaches the rarity threshold of the table for the block's rarity level b;
-- the ticket is below a hash target that depends on the remaining difficulty L - b.
+This rule applies from block 300. In blocks 1 to 299 the difficulty was split in two: the score also had to reach a rarity threshold of
+the table, and the ticket carried the rest. Nodes still check those blocks with the rule they were mined under (section 9).
 
-The block's total difficulty L, in bits, is split between the two conditions. The probability that one attempt wins a block is
-about 2^-L.
-
-A **share** is a near-winning attempt: four bits less rarity and two bits less hash than a block, so 2^6 = 64 times easier. Shares
+A **share** is a near-winning attempt: its ticket may be 6 bits easier than a block's, so shares are 2^6 = 64 times easier to find. Shares
 let a miner be rewarded without finding a block, with or without a pool. Shares of a round are not on the chain until a block includes them.
 A block lists at most 128 shares of its own round (the same height and the same parent block), and every listed share is
 checked. Each listed share is worth 1/1,024 of the share pool: half of it goes to the miner who computed the share and half to
@@ -136,8 +135,8 @@ A full node accepts a block at height h only when the ordinary structural, trans
 pass and the replay succeeds:
 
 1. the nonce in the header gives the seed, the node runs the engine of the drawn table and version, and obtains D and S;
-2. S reaches the rarity threshold for the header's rarity level;
-3. the ticket is below the hash target;
+2. S is above zero (for a block before block 300, S reaches the rarity threshold of its table);
+3. the ticket is below the target of the block's difficulty;
 4. D equals the trace digest in the header;
 5. every paid share named in the block is replayed the same way, against the template of its own round; a block that carries
    more than 128 shares is invalid before any replay.
@@ -146,12 +145,12 @@ The node never trusts anyone's claim about D, S or the ticket. A miner who build
 because the block is invalid. Header-first synchronisation replays one winning attempt per header, so a new node can verify
 the whole header chain itself without a trusted checkpoint.
 
-The cost of replay is bounded by construction. The specification estimates about 10 milliseconds on one core for the slowest
-tables; that is an estimate, not a measurement, and measuring it on every table is a condition for the mainnet (section 11).
+The cost of replay is bounded by construction: one simulator run for the winning attempt and at most 128 for the shares. On the slowest table, ATM-04, one run
+takes about 22 milliseconds of one processor thread, measured on one laptop. The other tables take less.
 
 ### 4.4.1 What the header carries
 
-Besides the usual version, chain id, height, parent hash, timestamp, table id and version, difficulty and rarity levels, state
+Besides the usual version, chain id, height, parent hash, timestamp, table id and version, difficulty and rarity levels (the rarity level is 0 since block 300), state
 and transaction roots and the miner address, the header carries the nonce of the winning attempt (32 bytes) and the trace
 digest. A block is at most 2,000,000 bytes.
 
@@ -161,8 +160,8 @@ digest. A block is at most 2,000,000 bytes.
 - **Difficulty.** Total difficulty L is adjusted block by block with an exponential rule whose half-life is 1,200 seconds on the
   mainnet (3,600 seconds on the closed testnet): fast blocks raise it, slow blocks lower it. L is bounded between 12 and 160 bits.
   On the mainnet, if a block is more than 600 seconds late, the next block is mined at a lower difficulty: one bit less for every
-  300 seconds of waiting. The chain starts at 17 bits.
-- **One table is not cheaper than another.** Each table has a work offset, within 8 bits, set from the measured cost of its
+  300 seconds of waiting. The chain started at 17 bits.
+- **One table should not be cheaper than another.** Each table has a work offset, within 8 bits, set from the measured cost of its
   attempts, and a small self-correcting term that moves work between tables when blocks of one table come slower or faster
   than target. The aim is that expected work per block, and so pay per unit of computing time, does not depend on which table
   is drawn.
@@ -201,14 +200,14 @@ What this protects, and what it does not:
 
 - It protects the spending authority of any hybrid account, including the founder accounts (section 9), as far as ML-DSA-65
   and its implementation hold. If a flaw is found in ML-DSA-65 alone, the Ed25519 half still stands; a flaw in both would
-  require a protocol upgrade (section 9), and none is built for that.
+  require a protocol upgrade (section 9).
 - It does not protect an Ed25519-only account that has already signed, because its public key is then on the chain.
 - Block validity itself contains no asymmetric signature. It does not protect peer authentication or the network transport,
   which are outside the consensus rules.
-- The ML-DSA implementation is a young library that has had no independent audit that we found. Before the genesis is signed,
-  the project requires four gates: a build check that the implementation uses its portable code on every node, a check of the
+- The ML-DSA implementation is a young library that has had no independent audit that we found. Before the genesis was signed,
+  the project required four gates: a build check that the implementation uses its portable code on every node, a check of the
   upstream release, the NIST test vectors and a differential test against a second implementation, and a review of the two
-  short source files that wrap it. The gate that asks for a second reader of the two source files was met by an independent
+  short source files that wrap it. The gate that asked for a second reader of the two source files was met by an independent
   automated reviewer, not by a person or an outside firm; the founder accepted that for this gate (section 12).
 
 ### 5.3 Addresses
@@ -286,7 +285,7 @@ Each block's subsidy is split in two:
   of the pool, **half for the miner of the share and half for the builder of the block**. What is not paid stays in the pool and
   stays with the miners. Rounding remainders go to the operations account.
 
-  The pool is therefore a reserve. It starts empty, so shares are worth less during the first hours of the chain. Once it has
+  The pool is therefore a reserve. It started empty, so shares were worth less during the first hours of the chain. Once it has
   filled, what leaves it in a block equals on average what enters it. In effect, of each 10 SWNM block about **5.85 SWNM reach the
   builder of the block** (2.70 as winner and 3.15 for listing shares) and about **3.15 SWNM the miners of the shares**, that is
   about 65 % and 35 % of the miner portion (measured on a development chain over 400 blocks: 65.1 % and 34.9 %). A miner
@@ -320,32 +319,31 @@ the network. The rules are fixed in the protocol parameters and published on the
 - **What counts.** Every block reward and share payout credited to a testnet address. The list was built from the public testnet chain,
   so there is nothing to register to be counted. The testnet is stopped. The list is published on the site; the blocks needed to recompute
   it are not. A list first frozen read share payouts as the public API showed them and left out the part of the share pool that the chain
-  carried from one block to the next; the published list includes it, and no address has less than before. To be paid, a participant must
-  link an address (see "How to be included").
-- **Conversion.** 20 tSWNM earned give 1 SWNM, that is 5% of what was earned, paid once when the mainnet starts. 1,000 tSWNM
-  earned give 50 SWNM.
-- **Vesting.** 10% of a payout is credited at genesis with the normal 720-block maturity; the other 90% unlocks linearly over
+  carried from one block to the next; the published list includes it, and no address has less than before. To be paid, a participant had to
+  link an address (see "Who was included").
+- **Conversion.** 20 tSWNM earned give 1 SWNM, that is 5% of what was earned, paid once, at the genesis. 1,000 tSWNM
+  earned give 50 SWNM. The genesis created 1,994.72 SWNM this way.
+- **Vesting.** 10% of a payout was credited at genesis with the normal 720-block maturity; the other 90% unlocks linearly over
   131,400 blocks (about six months).
 - **Loyalty bonus.** 25% of the payout on top, minted at the end of block 64,800 and vesting over the following 64,800 blocks,
   for participants whose address is credited with a mining reward in at least 6 of the first 9 periods of 7,200 blocks (about
   ten days each).
 - **Ceilings.** At most 160,000 SWNM are paid in conversions. If the testnet earned more, every payout is scaled down by the same
   factor. Loyalty bonuses together cannot exceed 40,000 SWNM. The sum of both is the 200,000 SWNM ceiling.
-- **How to be included.** A participant links a testnet address to the mainnet address to be paid by signing a message with the
-  testnet key, with the signed `swanomaly-link` tool. Only linked addresses appear at genesis. The final testnet ledger is frozen at
-  block 6,138 (41 addresses); nothing mined after that block counts. The link deadline is 25 December 2026, 23:59 UTC: a link that
-  arrives later cannot be in the genesis. Several testnet addresses linked to one mainnet address are added
-  together. The founder, the team and the project's own funds are excluded. The final list is frozen and published, with a
-  Merkle root, before the genesis, so that each participant can check their own line.
-- **Honest limits.** If the mainnet does not launch, nothing is paid. Splitting mining across many addresses gains little and
-  the final list is reviewed for it; addresses that abuse the rules may be excluded. The program is not an offer to sell
-  anything and promises no value and no market.
+- **Who was included.** A participant linked a testnet address to the mainnet address to be paid by signing a message with the
+  testnet key. The final testnet ledger was frozen at block 6,138 (41 addresses); nothing mined after that block counts. Linking closed on
+  25 December 2026, 23:59 UTC, and only the addresses linked by then are in the genesis. The founder, the team and the project's own funds were
+  excluded. The final list was published, with a Merkle root, so that each participant can check their own line.
+- **Limits.** The program is closed: no address can be added and nothing more can be claimed. The only payment still to come is the loyalty
+  bonus. The program was not an offer to sell anything and promises no value and no market.
 
 ### 6.7 Table sponsorship
 
-An organisation can pay to raise a table's draw weight for a period of 720 to 262,800 blocks. The price per unit of weight
+Anyone, an organization for example, can pay in SWNM to raise a table's draw weight for a period of 720 to 262,800 blocks. The price per unit of weight
 rises with the weight the table already holds. Half of the payment is burned at once; the other half is released into the share
-pools of the blocks drawn on that table during the campaign, and what is left at its end goes to the share pool of its last block. The weight that sponsors add to one table may not exceed 5% of the total draw weight, and all sponsorships together are capped at 40%. With seven launch tables of equal weight each table holds about 14.3% of the draw, and a sponsorship can raise one table to about 18.5% at the most.
+pools of the blocks drawn on that table during the campaign, and what is left at its end goes to the share pool of its last block. The weight that sponsors add to one table may not exceed 5% of the total draw weight, and all sponsorships together are capped at 40%. With six tables of equal weight each holds about 16.7% of the draw, and a sponsorship can raise one table to about 20.8% at the most.
+
+The mechanism is in the protocol since the genesis. No campaign has used it yet. It is the base of the sponsored research campaigns of section 11.
 
 ### 6.8 Not a price
 
@@ -356,8 +354,8 @@ to profits, revenue, assets or results.
 
 ### 7.1 What is in the protocol today
 
-The mainnet has **seven mined tables and eight AI training tasks**: each mined table has a model, and SPA-10, the training-only entry of the registry, has the
-eighth. A model is a small integer neural network, with weights in fixed point and integer accumulators and
+The genesis wrote **eight AI training tasks**: one for each of its seven mined tables, and one for SPA-10, the training-only entry of the registry. The model of ATM-03 has
+been paused since that table was withdrawn, so seven models train today. A model is a small integer neural network, with weights in fixed point and integer accumulators and
 no floating-point arithmetic, stored in the chain state, so the state root commits to every model.
 
 For every block of a table that has a model, every node performs one training step as part of validating the block. It then performs one more for SPA-10,
@@ -372,7 +370,7 @@ whatever table the block was won on. Each step goes as follows:
 
 The steps are computed by full nodes. A miner's computer computes them only if it also runs a full node, its own or the one the
 miner program can start beside itself (an option), and more miners do not train a model faster: there is one step per block for the drawn table and one for SPA-10. More miners make the chain harder to attack and
-the recorded simulated events rarer, up to a limit set for each table.
+the number of simulated events larger.
 
 A block whose state root does not match the training step every node computes is invalid. No gradient is sent over the network;
 nothing is submitted, so there is nothing to cheat; and nothing is paid for training.
@@ -386,29 +384,28 @@ training step ever reads. The results are added to a window record. Every
 publishes it. The score is a Brier score compared with a constant baseline. A score is a measurement, not a discovery, and a
 model's result changes nothing about which blocks are valid or who is paid.
 
-Scoring starts at block 720 and the first window closes at block 1,439. At the time of writing the
-mainnet had not started, so there is no published score.
+Scoring started at block 720 and the first window closes at block 1,439. From then on the explorer shows every closed exam of every model, good or bad.
 
 ### 7.3 What it can and cannot do
 
-The data volume is small: 32 labelled examples per block and per step, the drawn table's spread over seven tables, give a few thousand records per mined table per
+The data volume is small: 32 labelled examples per block and per step, the drawn table's spread over six tables, give a few thousand records per mined table per
 day, and 23,040 a day for SPA-10, which takes a step on every block.
 That trains a small network and not a large one. Earlier tests of this training, on simulator runs, measured a very small
-benefit. On real data the eight launch tasks learn modest patterns, not more. We promise no result.
+benefit. On real data, before the launch, the tasks learned modest patterns, not more. We promise no result.
 The same step is a risk as well as a feature: any difference between two builds in the training step would split the chain,
 which is why it is covered by golden vectors and differential tests.
 
-### 7.4 Real-data tasks (in the mainnet launch set)
+### 7.4 Real-data tasks
 
-Small open models learn modest, verified patterns on real public data, scored on held-out data, never a discovery. The founder approved the mechanism (decision record 0146)
-and the mainnet launch set uses it for all eight training tasks. For each table the chain fixes one committed dataset of real records, with a deterministic split into a training part
+Small open models learn modest, verified patterns on real public data, scored on held-out data, never a discovery. All eight
+training tasks of the genesis use this mechanism. For each table the chain fixes one committed dataset of real records, with a deterministic split into a training part
 and a held-out part. The hash of each dataset file is recorded in the genesis state; a node refuses to start with a different file. Training records are drawn from the
 training part by the same unbiased seed rule, and the held-out score is computed on real held-out records, with the base-rate baseline stated next to it. A table gets its
-real-data task at the genesis. No transaction adds or changes one on a live network; only a protocol upgrade could (section 9), and none is built.
+real-data task at the genesis. No transaction adds or changes one on a live network; only a protocol upgrade could (section 9).
 
 The eight tasks, each with the credit its provider asks for:
 
-- **ATM-03:** whether a station records at least 25.4 mm of rain the next day. Trained on public daily precipitation records (NOAA GHCN-Daily).
+- **ATM-03** (paused): whether a station records at least 25.4 mm of rain the next day. Trained on public daily precipitation records (NOAA GHCN-Daily).
 - **ATM-04:** whether the wind of a cyclone rises sharply within 24 hours. Trained on public hurricane records (NOAA National Hurricane Center, HURDAT2).
 - **SWX-01:** whether the Kp geomagnetic index reaches 5 within 24 hours. Trained on public records of the solar wind (NASA OMNI2) and of the Kp index (GFZ Potsdam, CC BY 4.0).
 - **SWX-04:** a vetting task on public Kepler candidates: it predicts the catalogue's confirmed or false-positive disposition for stars held out at random.
@@ -465,10 +462,11 @@ Governance is deliberately simple and is, today, one person.
   governance and no foundation that decides in the founder's place. Every consensus change, tokenomics change or signed design document needs a
   recorded decision of the founder.
 - **Protocol upgrades.** Consensus rules can change after the genesis by an announced protocol upgrade: a published software release that applies new rules
-  from a stated block height. It is meant to keep the genesis, every block already produced and every balance, and a new node must still be able to check the
+  from a stated block height. It keeps the genesis, every block already produced and every balance, and a new node must still be able to check the
   chain from the genesis. An ordinary upgrade is announced at least 30 days ahead, and each operator of a node chooses whether to install it; there is no on-chain vote. Upgrades are how the
-  models, their tasks, their data and the scientific domains are meant to evolve. The software at launch contains no upgrade mechanism and no way to add a model or
-  a dataset.
+  models, their tasks, their data and the scientific domains evolve. No transaction can do it.
+- **The upgrade already made.** One upgrade has taken place. Since block 300, the ticket alone decides the winner (section 4.3). It was treated as urgent and carried out in the
+  first day of the chain, with a shorter notice than the ones written here. The genesis, the earlier blocks and the balances were kept.
 - **Emergency upgrades.** A critical vulnerability (one that could create coins, take balances, forge signatures, split the chain or stop it) may be
   fixed on shorter notice: at least 72 hours, less only while it is being exploited and never under 24 hours while the chain runs; a stopped chain can be
   fixed from its next block. Only the smallest fix is allowed, never a change to the monetary rules or to a balance. A public report with the proof follows
@@ -485,13 +483,13 @@ Governance is deliberately simple and is, today, one person.
   1. *The last table that can be drawn stays.* A deprecation that would leave no active table with a draw weight is invalid. A delayed
      deprecation is checked again when it takes effect, and is skipped if by then it would leave none.
   2. *No new table and no new version.* The registry actions that add or upgrade a table are invalid. Either takes a coordinated software upgrade.
-  3. *No draw weight for a table of weight 0.* Such a table is for training only and cannot be mined. SPA-10 is the only one at launch; the Council can deprecate
+  3. *No draw weight for a table of weight 0.* Such a table is for training only and cannot be mined. SPA-10 is the only one; the Council can deprecate
      it, which stops its training for good.
 - **What two Council keys can still do**, without any software upgrade:
   - change the draw weight of a table to any value above zero, after at least 2,160 blocks (about three days). There is no floor and no
     ceiling: with one table at a very high weight and the others at 1, the others are almost never drawn;
   - deprecate tables down to the last one that can be drawn: after 2,160 blocks, or at the next block as an emergency. A deprecation cannot
-    be undone or cancelled without a software upgrade, and the table's model stops training. A deprecated table can then be retired;
+    be undone or cancelled without a software upgrade, and the table's model stops training. This is how ATM-03 was withdrawn. A deprecated table can then be retired;
   - replace the Council's own keys and threshold, at the next block. Every new key has to prove that it signs, and the new policy always
     needs at least two signatures and holds at least one key more than that. Two stolen keys are still a lasting takeover of the Council;
   - spend the Council account and sponsor tables with it, within the caps of section 6.7.
@@ -502,7 +500,7 @@ Governance is deliberately simple and is, today, one person.
   signature of every new key, so that a mistyped or unusable key is never installed; a policy with a threshold of 1, with no spare key, with a key
   used twice or going back from hybrid keys is refused. Two lost keys of three freeze the account for good: there is no other way to take it.
 - **Development Fund.** The operations account and the vesting account are controlled by a 2-of-3 policy of hybrid keys, all three also held by the founder.
-  The vesting coins are limited as described in section 6.4. The address the fund pays is written at the genesis, is one more key of the founder, and no transaction changes it.
+  The vesting coins are limited as described in section 6.4. The address the fund pays was written at the genesis, is one more key of the founder, and no transaction changes it.
 - **Discoveries.** Only the founder confirms a discovery; the protocol never announces one and never pays for one (section 8).
 
 What this means, plainly: the Table Council and the Development Fund are the founder alone, and the protocol offers no way for
@@ -514,34 +512,39 @@ committed not to change the monetary rules. The first check is weak while few pe
 
 The public testnet ran an earlier design, with its own set of twelve tables, and used the coin tSWNM, which had no value. Its
 address prefix was `tswnm1...`. It is closed: its final ledger is frozen at block 6,138 and holds 41 addresses. Section 6.6
-describes how it is counted. Anyone offering to buy or sell tSWNM is running a scam. The mainnet launch set is the seven tables of
-section 3.
+describes how it is counted. Anyone offering to buy or sell tSWNM is running a scam. The mainnet has its own tables (section 3).
 
-During the testnet very few independent addresses mined, and most blocks were found by a few of them. The number of independent
-miners is not a launch condition (section 12 describes the risk of concentration).
+During the testnet very few independent addresses mined, and most blocks were found by a few of them. Section 12 describes the risk of
+concentration.
 
-## 11. The path to the mainnet, and the roadmap
+## 11. Roadmap
 
-The mainnet has no date. The start is announced by the founder on the official channels, and the project site switches to the
-mainnet when the genesis is published. No date is given before that.
+A network secured by miners, research funded by organizations, an ecosystem powered by SWNM: that is where the project is going, in four steps. The periods below are
+targets, not promises. Order and scope change when measurements say so.
 
-Work that is still open, and that section 12 describes as risk:
+| Period | Step | What it covers |
+| --- | --- | --- |
+| December 2026 | Foundation (done) | Public testnet completed, mainnet launched, source code published |
+| January to February 2027 | Ecosystem | Network optimization, new mining pools, improved tools, community growth, and a first exchange listing as a priority |
+| March to April 2027 | Scientific intelligence | Measurable on-chain AI results, expansion of the Discovery Engine, validation of new research tables |
+| May to June 2027 | Sponsored scientific computing | Companies and research institutions sponsor scientific simulations directly in SWNM |
 
-1. every launch table has a reviewed design document signed before it is active on the mainnet;
-2. the cost of replaying one attempt is measured on every table, with the limits it sets (for example the number of paid shares per
-   block). The estimate of about 10 milliseconds on the slowest tables is not a measurement;
-3. signed genesis and backup ceremonies, and a disaster-recovery drill passed.
+A listing depends on the exchanges as well as on the project. No exchange is named here, and none lists SWNM at the date of this paper. New research tables, and new tasks for the
+models, arrive by announced protocol upgrades (section 9), one at a time, once each has been reviewed. Subjects that are dual-use or harmful stay excluded.
 
-On launch the testnet program (section 6.6) pays out from the frozen list, and the mainnet genesis is built from signed parameters
-and hybrid founder keys. After the launch, the project's plans are:
+### 11.1 Sponsored research campaigns
 
-- the public score of the on-chain models, from the first closed window, with an explorer page;
-- a better real-data task for a table: it can only arrive by a protocol upgrade (section 9), which is not built;
-- more tables from the catalogue of 228, one at a time as each is reviewed and signed. Each takes a coordinated software upgrade (section 9), which is not built;
-  subjects that are dual-use or harmful stay excluded;
-- studies for organisations that manage risk.
+The goal is that an organization pays in SWNM for the simulations it needs, and that the network runs them. An energy company could fund research into solar storms. An insurer
+could sponsor extreme-weather simulations.
 
-Order and scope change when measurements say so. Nothing here is a promise.
+- Organizations fund research campaigns in SWNM.
+- Miners provide the decentralized computing power.
+- Sponsorships fund additional rewards for the miners who take part.
+- Results are independently verifiable: every winning run can be run again by anyone.
+
+Part of this exists: the protocol has a sponsorship transaction that raises the draw weight of a table, burns half of the payment and gives the other half to the share pools of the
+sponsored blocks (section 6.7). What is still to be built and validated is the service around it: how a campaign is defined with an organization, which tables answer its question, and how
+the results are gathered and delivered. The target is a first pilot campaign within six months, by the end of June 2027, subject to technical validation and to partners taking part.
 
 ## 12. Risks
 
@@ -553,22 +556,21 @@ This section is as important as the rest. Please read it before you take part in
    ML-DSA library has not had an independent audit that we found.
 2. **Rules that can change.** Consensus rules can be changed by protocol upgrades. A defect can be corrected that way, but an upgrade can bring a new one, and
    if some operators do not install it there can be two chains with the same history up to the activation height; a transaction sent on one may then be
-   accepted on the other. No upgrade has been carried out on the mainnet, and the commitment on the monetary rules is a promise backed by the code, not an
+   accepted on the other. One upgrade has been carried out, at block 300 (section 9). The commitment on the monetary rules is a promise backed by the code, not an
    impossibility.
 3. **A chain split from a determinism error.** Every node must agree bit for bit on every simulation and on every training step. A
-   difference between two builds on any machine could split the chain. All seven launch tables pass their golden vectors on one
-   Linux machine and one Windows laptop (processor and NVIDIA engines); no other hardware or operating system has been checked. Golden vectors and differential tests reduce this risk and
+   difference between two builds on any machine could split the chain. All launch tables passed their golden vectors on one
+   Linux machine and one Windows laptop (processor and NVIDIA engines); the project has not run them on other hardware or operating systems. Golden vectors and differential tests reduce this risk and
    do not remove it.
-4. **Replay cost is not yet measured.** The cost of replaying every winning attempt, every paid share and the training steps is a
-   design estimate until it is measured on every table; if it is too high for ordinary machines, limits such as the share cap
-   would change, and that is a reason to delay the mainnet.
+4. **Replay cost is known from one computer only.** One attempt of the slowest table takes about 22 milliseconds of one processor thread on one laptop. It has not been
+   measured on small or old machines. A node that is too slow to replay the blocks falls behind.
 5. **Small, early network.** A young network with few independent miners is exposed to concentration of computing power, including
    attacks that need a majority of it.
 6. **Simulations are not real-world forecasts.** A simulated extreme event describes a model, not the world. Results are
    simulation-based insight, not predictions. The on-chain models are small and have measured, at best, a modest benefit;
    a score is a measurement and never a discovery.
-7. **Public results.** Because attempts are public, a table must pass a safety review for that reason; one that fails is not part of
-   launch. Safe at launch does not mean every future table is.
+7. **Public results.** Because attempts are public, a table must pass a safety review for that reason; one that fails is not
+   mined. That the present tables passed does not mean every future one will.
 8. **Concentration of governance.** The founder is the sole decision-maker, holds all the Table Council and Development Fund keys, and
    alone confirms discoveries. With two Council keys, the draw can be concentrated on one table, and every table but one can be switched off
    for good (section 9). Ten per cent of every subsidy goes to the Development Fund.
@@ -578,22 +580,22 @@ This section is as important as the rest. Please read it before you take part in
 10. **Keys.** Losing a recovery phrase or a key loses the funds; there is no recovery.
 11. **Work imbalance between tables.** The work offsets are meant to make every table equally costly per unit of reward. If a table
     turns out cheaper or dearer than measured, miners may favour the profitable ones; the self-correcting term lowers this, and the
-    measurements continue. The offsets are set from the cost on a processor, and a graphics card is faster than a processor on every launch table (about 4 times on ATM-03
-    and about 57 times on SWX-04, measured on one laptop), so with engines for graphics cards in the launch packages mining favours
-    machines with an NVIDIA GPU: a GPU machine would do several times the work of a
+    measurements continue. The offsets are set from the cost on a processor, and a graphics card is faster than a processor on every table (up to
+    about 57 times on SWX-04, measured on one laptop), so mining favours machines with an NVIDIA GPU: a GPU machine does several times the work of a
     processor-only machine. The project has decided to monitor the share of each table and of the largest miners.
-12. **tSWNM has no value.** The testnet is closed. The testnet program pays in mainnet SWNM, once, under published rules, and only if the mainnet launches.
-    It promises no value and no market, and the final list is reviewed for abuse.
+12. **tSWNM has no value.** The testnet is closed. The testnet program paid in mainnet SWNM, at the genesis, under published rules.
+    It promises no value and no market.
 13. **No price, no return, no listing.** SWNM may lose its value in part or in full and gives no right to profits, revenue, assets
-    or results. Whether SWNM will ever be traded anywhere is not something the project can promise.
+    or results. A first listing is an aim of the roadmap (section 11);
+    whether and when SWNM is traded anywhere is not something the project can promise.
 14. **Not investment advice.** Nothing in this paper is financial, investment or any other kind of advice. Check what applies to you
     before you take part.
 
 ## 13. Disclaimer
 
-This white paper is a draft. It describes a technical design and a project plan. It is not a prospectus, not an offer or
-solicitation of any kind, and not advice. Figures are protocol rules, not forecasts. The mainnet may be delayed, changed or never
-launched, and the rules described here may change before a genesis is signed.
+This white paper describes a technical design and a project plan. It is not a prospectus, not an offer or
+solicitation of any kind, and not advice. Figures are protocol rules, not forecasts. The plans of section 11 may be delayed,
+changed or dropped, and the rules described here may change by the upgrades of section 9. This paper is updated when they do; its date says which state it describes.
 
 ## References
 

@@ -37,22 +37,34 @@ export interface Prefs {
   celebrate: boolean;
   /** A soft two-note chime with it. Off by default. */
   chime: boolean;
+  /** The 3D scenes move. When off, they hold still. */
+  scenes: boolean;
 }
 
-export const DEFAULT_PREFS: Prefs = { celebrate: true, chime: false };
+export const DEFAULT_PREFS: Prefs = { celebrate: true, chime: false, scenes: true };
 export const PREFS_KEY = "swanomaly.desktop.prefs";
 
 /** Reads stored preferences; anything unreadable falls back to the defaults, key by key. */
 export function parsePrefs(raw: string | null): Prefs {
   try {
     const v = raw ? (JSON.parse(raw) as Partial<Prefs>) : {};
-    return { celebrate: typeof v.celebrate === "boolean" ? v.celebrate : DEFAULT_PREFS.celebrate, chime: typeof v.chime === "boolean" ? v.chime : DEFAULT_PREFS.chime };
+    const read = (k: keyof Prefs) => (typeof v[k] === "boolean" ? v[k] : DEFAULT_PREFS[k]);
+    return { celebrate: read("celebrate"), chime: read("chime"), scenes: read("scenes") };
   } catch {
     return { ...DEFAULT_PREFS };
   }
 }
 
+/**
+ * Pictures a second of the 3D scenes. The graphics card belongs to the miner: few pictures while it mines, none new when the window is not the
+ * one in use, and none at all when the person turned the movement off.
+ */
+export function scenePace(p: Pick<Prefs, "scenes">, mining: boolean, focused: boolean): number {
+  if (!p.scenes || !focused) return 0;
+  return mining ? 20 : 40;
+}
+
 /** What actually plays: reduced motion switches the sweep off; the chime is its own choice and never plays by default. */
-export function effects(p: Prefs, reducedMotion: boolean): { sweep: boolean; chime: boolean } {
+export function effects(p: Pick<Prefs, "celebrate" | "chime">, reducedMotion: boolean): { sweep: boolean; chime: boolean } {
   return { sweep: p.celebrate && !reducedMotion, chime: p.celebrate && p.chime };
 }

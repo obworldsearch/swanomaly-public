@@ -13,9 +13,9 @@ test("every network has a label and the prefix its addresses start with", () => 
   assert.equal(addressPrefix("devnet"), "dswnm1");
 });
 
-test("the mainnet note speaks of the seven launch tables and the cap; the testnet note says testnet and twelve tables", () => {
+test("the mainnet note speaks of the six simulations and the cap; the testnet note says testnet and twelve tables", () => {
   const main = networkNote("mainnet");
-  assert.match(main.body, /Seven launch tables/);
+  assert.match(main.body, /six scientific simulations/);
   assert.match(main.body, /20,000,000 SWNM/);
   assert.match(main.body, /advances a small AI model that every full node computes/);
   assert.doesNotMatch(main.body, /testnet/i);
@@ -23,7 +23,7 @@ test("the mainnet note speaks of the seven launch tables and the cap; the testne
   assert.match(test.title, /testnet/i);
   assert.match(test.body, /twelve tables/);
   assert.match(test.body, /not mainnet SWNM/);
-  assert.doesNotMatch(networkNote("devnet").body, /seven|twelve/i);
+  assert.doesNotMatch(networkNote("devnet").body, /\bsix\b|twelve/i);
 });
 
 test("the password meter counts characters and never calls a password safe", () => {

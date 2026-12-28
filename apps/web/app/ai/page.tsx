@@ -1,17 +1,16 @@
-// The AI trained by the miners (ADR 0142, 0146, 0149, 0166): every block trains the small model of its table, every node recomputes the step, and
+// The AI (ADR 0142, 0146, 0149, 0166): every block trains the small model of its table, every node recomputes the step, and
 // every 720 blocks each model is graded on records it never trained on, against a constant guess. A measurement only. The page explains it in
-// plain words, shows the live state of the eight models with honest empty states, lists the real-data tasks with their reserves and credits,
+// plain words, shows the models with their real weights and honest empty states, lists the real-data tasks with their reserves and credits,
 // and says what this AI is not. Every figure comes from the public API or is a fixed rule of the chain.
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { AiPulse, AiWindows, BlockLoop, ModelBoard } from "@/components/AiBits";
-import { ButtonLink, Callout, Card, Cards, Faq, Page, PageHero, Section } from "@/components/blocks";
+import { AiPulse, AiWindows, ModelBoard } from "@/components/AiBits";
+import { ButtonLink, Callout, Faq, Page, PageHero, Section, Steps } from "@/components/blocks";
 import { api } from "@/lib/api";
-import { groupOfTable } from "@/lib/scene";
-import { DATA_CREDITS, LAUNCH_TABLES, MAINNET, TRAINING_ONLY_TASKS, companion } from "@/lib/site";
+import { readModels, readTables, sceneModels } from "@/lib/chain";
+import { DATA_CREDITS, MAINNET, MINED_TABLES, TRAINING_ONLY_TASKS, companion } from "@/lib/site";
 
-import "../wow.css";
 
 export const metadata: Metadata = {
   title: "The AI trained block by block",
@@ -26,7 +25,7 @@ const FAQ = [
   },
   {
     q: "Do more miners train the AI faster?",
-    a: <p>No. There is one training step per block and one block about every two minutes, whatever the number of miners. Full nodes compute the step; the mining work computes none of it. A miner can also run a full node on the same computer, which then computes that same step once per block. More miners make the chain harder to attack and the recorded simulated events rarer, up to a limit set for each table.</p>,
+    a: <p>No. There is one training step per block and one block about every two minutes, whatever the number of miners. Full nodes compute the step; the mining work computes none of it. A miner can also run a full node on the same computer, which then computes that same step once per block. More miners make the chain harder to attack.</p>,
   },
   {
     q: "Can a model score below zero?",
@@ -44,7 +43,7 @@ const FAQ = [
     q: "Where can I see the scores?",
     a: (
       <p>
-        On this page for the eight training tasks, and in the <a href={`${companion("explorer")}/ai`}>explorer</a> with the figures of every window. Until the first window closes, no score exists, and the
+        On this page, and in the <a href={`${companion("explorer")}/ai`}>explorer</a> with the figures of every window. Until the first window closes, no score exists, and the
         pages say so.
       </p>
     ),
@@ -52,84 +51,101 @@ const FAQ = [
 ];
 
 export default async function AiPage() {
-  const ai = await api()
-    .ai()
-    .catch(() => null);
+  const [ai, models, tables] = await Promise.all([
+    api()
+      .ai()
+      .catch(() => null),
+    readModels(),
+    readTables(),
+  ]);
+  const scene = models?.list.length ? sceneModels(models, tables) : [];
   const W = MAINNET.windowBlocks.toLocaleString("en-US");
   return (
     <Page>
       <PageHero
-        eyebrow="The AI trained block by block"
-        title="Every block teaches a small AI. Every node checks the lesson."
-        lead={`Mining here is a search. Each block also advances two small AI models by one step on real public data: the model of its table, and one that no miner works on. Every full node computes those steps while it checks the block; the mining work does not, and more miners do not train a model faster. Every ${W} blocks the models are graded on records they never trained on.`}
-        seed={21}
+        title="Every block teaches a small AI."
+        lead={`Each block gives one lesson to a small model, on real public data, and every full node computes it again to check it. Every ${W} blocks the models sit an exam on records they never saw.`}
+        scene={scene.length && models ? { kind: "brain", models: scene, done: (models.height % models.window) + 1, window: models.window } : { kind: "bell" }}
+        sceneKey={`brain-${models?.height ?? 0}`}
+        hint={scene.length ? "Their real weights, read from the chain. Pale links push an answer up, blue links push it down. The ring is the exam under way." : undefined}
       >
-        <ButtonLink href="#board" arrow>
-          See the eight models
+        <ButtonLink href="#board">
+          See the models
         </ButtonLink>
         <ButtonLink href="#grading" variant="secondary">
           How it is graded
         </ButtonLink>
       </PageHero>
 
-      <Section id="loop" eyebrow="One block, two jobs" title="What happens when a block is made" lead="The simulation proves the work. The model steps are a second job, done by the full nodes. They share one block, one hash and one state.">
-        <BlockLoop />
+      <Section id="live" title="Where they stand" lead="Read from the chain each time this page loads. A figure that cannot be read is written as unknown." wide>
+        <AiPulse ai={ai} />
+        <ModelBoard ai={ai} />
         <p>
-          A node that computes another model than the block says refuses the block, exactly as it refuses a block whose replay does not match. Nobody has to be trusted to say the AI was trained.
+          <a href={`${companion("explorer")}/ai`} className="v-link">
+            Follow them in the explorer <span aria-hidden="true">→</span>
+          </a>
         </p>
       </Section>
 
-      <Section id="live" eyebrow="Right now" title="Where the chain stands" lead="Read from the public API each time this page loads. Unknown is written as unknown.">
-        <AiPulse ai={ai} />
+      <Section id="loop" title="One block, one lesson" lead="The simulation proves the work. The lesson is a second job, done by the full nodes, not by the mining hardware.">
+        <Steps
+          items={[
+            ["A simulation is drawn", <p key="1">Every miner works on the same one. A lucky run wins the block.</p>],
+            ["Its model gets a lesson", <p key="2">The chain picks 32 real records from the model&rsquo;s public file. 24 are studied, 8 are only used to grade. One more model, SPA-10, gets a lesson with every block.</p>],
+            ["Every node does it again", <p key="3">In whole numbers, so the result is the same on every machine. A node that finds another model than the block says refuses the block.</p>],
+            [`After ${W} blocks, an exam`, <p key="4">The model is compared with a constant guess, always the same answer. The result is published whatever it is.</p>],
+          ]}
+        />
       </Section>
 
-      <Section id="board" eyebrow="The eight models" title="Seven mined tables, eight small lessons" lead="Each mined table trains its own model on its own real public data. An eighth model, SPA-10, is trained with every block and is never mined. A model that has not been graded shows no score: the empty track is on purpose.">
-        <ModelBoard ai={ai} />
-        <h3>What each model is asked</h3>
-        <Cards>
-          {[...LAUNCH_TABLES, ...TRAINING_ONLY_TASKS].map((t) => (
-            <Card key={t.code} title={`${t.code} · ${t.name}`} tag={t.source} family={groupOfTable(t.id) ?? undefined}>
+      <Section id="board" title="What each model is asked" lead="One question per model, on public records kept by others and credited to them." wide>
+        <ul className="sims" role="list">
+          {[...MINED_TABLES, ...TRAINING_ONLY_TASKS].map((t) => (
+            <li key={t.code}>
+              <div>
+                <h3 className="v-h3">{t.name}</h3>
+                <p className="v-small v-faint">
+                  {t.code}
+                  {TRAINING_ONLY_TASKS.some((x) => x.code === t.code) ? ", never mined" : ""}
+                </p>
+              </div>
               <p>Learns {t.learns}.</p>
-              <p className="text-14">{t.credit}</p>
-            </Card>
+              <p className="v-small v-faint">{t.credit}</p>
+            </li>
           ))}
-        </Cards>
+        </ul>
+        <p>
+          The model of extreme rainfall (ATM-03) is paused: its simulation left the draw, so it gets no lesson now.
+        </p>
       </Section>
 
-      <Section id="grading" eyebrow="The exam" title={`Graded every ${W} blocks, on records the model never saw`}>
-        <div className="split">
-          <div className="pg-body">
-            <p>
-              Each model has a file of real records, fixed when the network starts and pinned by its hash in the genesis. The file is split once: the training part is used by the
-              training steps, and the held-out part is never drawn by any step.
-            </p>
-            <p>
-              During a window, the chain scores the model on held-out records and, side by side, scores a constant guess: always the same answer, the base rate of the training part. When the {W} blocks
-              are over, the window closes and both errors are published. The <strong>skill</strong> is one minus the model&rsquo;s error over the guess&rsquo;s error: above zero, the model beat the guess.
-            </p>
-            <p>
-              Scoring starts at block {W}, so before the first window closes there is no score to show. That is not a failure: it is how the chain is built.
-            </p>
-          </div>
-          <AiWindows />
+      <Section id="grading" title="How the exam works" wide>
+        <AiWindows />
+        <div className="exam">
+          <p>
+            Each model has a file of real records, fixed when the network starts and pinned by its hash in the genesis. The file is split once: the training part is used by the
+            training steps, and the held-out part is never drawn by any step.
+          </p>
+          <p>
+            During a window, the chain scores the model on held-out records and, side by side, scores a constant guess: always the same answer, the base rate of the training part. When the {W} blocks
+            are over, the window closes and both errors are published. The <strong>skill</strong> is one minus the model&rsquo;s error over the guess&rsquo;s error: above zero, the model beat the guess.
+          </p>
+          <p>
+            Scoring starts at block {W}. A window that is still open gives a reading that can still change; the result is the one of the closed window.
+          </p>
         </div>
       </Section>
 
-      <Section id="recompute" eyebrow="Nothing to take on trust" title="Every node recomputes it">
-        <Cards>
-          <Card title="Whole numbers">
-            <p>The training step uses integer arithmetic only, so every processor gets the same result, bit for bit. Two nodes that disagree would split the chain, so this is checked against golden vectors on Windows and Linux.</p>
-          </Card>
-          <Card title="Nothing travels but the block">
-            <p>No gradient and no model is sent between nodes. Each node picks the examples from the chain itself, takes the step, and compares the result with what the block commits to.</p>
-          </Card>
-          <Card title="The data is pinned">
-            <p>The hash of each data file is written into the chain&rsquo;s state at the genesis. A node holding another file refuses to run, so nobody can quietly swap the lessons.</p>
-          </Card>
-        </Cards>
+      <Section id="recompute" title="Nothing to take on trust">
+        <h3>Whole numbers</h3>
+        <p>The training step uses integer arithmetic only, so every processor gets the same result, bit for bit. Two nodes that disagree would split the chain, so this is checked against golden vectors on Windows and Linux.</p>
+        <h3>Nothing travels but the block</h3>
+        <p>No gradient and no model is sent between nodes. Each node picks the examples from the chain itself, takes the step, and compares the result with what the block commits to.</p>
+        <h3>The data is pinned</h3>
+        <p>The hash of each data file is written into the chain&rsquo;s state at the genesis. A node holding another file refuses to run, so nobody can quietly swap the lessons.</p>
       </Section>
 
-      <Section id="reserves" eyebrow="Honest limits" title="What each task does and does not say">
+      <Section id="reserves" title="What each task does and does not say">
         <ul>
           <li>
             Small models on real public data learn <strong>modest</strong> patterns. A score is a measurement of that pattern on held-out records, never a forecast and never a discovery.
@@ -152,18 +168,18 @@ export default async function AiPage() {
         </Callout>
       </Section>
 
-      <Section id="credits" eyebrow="Credits" title="The data the models learn from">
+      <Section id="credits" title="The data the models learn from">
         <ul>
           {DATA_CREDITS.map((c) => (
             <li key={c}>{c}</li>
           ))}
         </ul>
         <p className="text-14">
-          The tables themselves, and what each simulates, are on the <Link href="/domains">domains page</Link>. How a block is made is in <Link href="/how-it-works">how it works</Link>.
+          The tables themselves, and what each simulates, are on the <Link href="/domains">simulations page</Link>. How a block is made is in <Link href="/how-it-works">how it works</Link>.
         </p>
       </Section>
 
-      <Section id="questions" eyebrow="Questions" title="About the AI">
+      <Section id="questions" title="About the AI">
         <Faq items={FAQ} />
       </Section>
     </Page>

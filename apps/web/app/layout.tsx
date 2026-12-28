@@ -1,6 +1,5 @@
-// Website shell (§17.2): skip link, notice bar, sticky header with its navigation and one call to action,
-// the page, and a footer with every link group. Both themes come from the design tokens; the shell sets
-// layers and hairlines only, so pages keep their own content. The site is closed to search engines until the
+// Website shell (§17.2): skip link, the canvas of the 3D scenes, the bar with its navigation and one call to action, the page, and a
+// footer with every link group. A scene is always dark; the reading sections follow the reader's theme. The site is closed to search engines until the
 // founder switches indexing on (SWANOMALY_ALLOW_INDEX=1).
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
@@ -13,16 +12,19 @@ import { EmbossDefs, Logo } from "@swanomaly/ui/react";
 
 import interLatin from "../../../packages/ui/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2";
 import groteskLatin from "../../../packages/ui/node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2";
+import { Frame } from "@/components/Frame";
 import { MainShell } from "@/components/MainShell";
 import { SiteNav, type Item } from "@/components/SiteNav";
 import { ThemeSwitch } from "@/components/ThemeSwitch";
 import { contact } from "@/lib/contact";
 import { mainnetState } from "@/lib/mainnet";
-import { FOOTER, MAINNET_LIVE, NAV_MAIN, NAV_MORE, indexingAllowed, linkTarget, siteOrigin, type NavLink } from "@/lib/site";
+import { FOOTER, NAV_MAIN, NAV_MORE, companion, indexingAllowed, linkTarget, siteOrigin, type NavLink } from "@/lib/site";
 
 import "./globals.css";
 import "./site.css";
 import "./pages.css";
+import "./wow.css";
+import "./look.css";
 
 const DESCRIPTION =
   "Swanomaly is a proof-of-work chain whose mining work is rare-scenario exploration in scientific simulations, and whose every block also trains a small AI on real public data. Every node replays the winning attempt and recomputes the training.";
@@ -53,7 +55,7 @@ export const viewport: Viewport = {
 };
 
 function toItem(l: NavLink): Item {
-  return l.external ? { href: l.href, label: l.label, to: linkTarget(l.external) } : { href: l.href, label: l.label };
+  return l.external ? { href: l.href, label: l.label, to: linkTarget(l.external, l.path) } : { href: l.href, label: l.label };
 }
 
 const fontUrl = (f: string | { src: string }) => (typeof f === "string" ? f : f.src);
@@ -62,8 +64,6 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const social = contact();
   const mainnet = await mainnetState();
-  const main = NAV_MAIN.map(toItem);
-  const more = NAV_MORE.map(toItem);
   return (
     <html lang="en" data-theme="ink" suppressHydrationWarning>
       <head>
@@ -77,75 +77,66 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <a href="#main" className="skip-link">
           Skip to content
         </a>
-        <MainnetBanner initial={mainnet} action={<Link href="/testnet#link">How to link</Link>} />
-        {MAINNET_LIVE && mainnet.live ? (
-          <div className="announce" role="region" aria-label="Network notice">
-            <p className="announce-inner">
-              <span className="live-dot" aria-hidden="true" />
-              <strong>Mainnet.</strong>
-              <Link href="/status">Network status</Link>
-            </p>
-          </div>
-        ) : null}
-        <header className="site-header">
-          <div className="hdr">
-            <Link href="/" className="brand" aria-label="Swanomaly, home">
-              <Logo size="md" />
-            </Link>
-            <SiteNav main={main} more={more} cta={{ href: "/mine", label: "Start mining" }}>
-              <ThemeSwitch />
-            </SiteNav>
-          </div>
-        </header>
-        <MainShell>
-          {children}
-        </MainShell>
-        <footer className="site-footer">
-          <div className="footer-grid">
-            <div className="footer-brand">
-              <Link href="/" className="brand" aria-label="Swanomaly, home">
-                <Logo size="md" />
+        <MainnetBanner initial={mainnet} />
+        <Frame explorer={companion("explorer")}>
+          <SiteNav
+            brand={
+              <Link href="/" className="v-bar__brand" aria-label="Swanomaly, home">
+                <Logo size="sm" />
               </Link>
-              <p>Mining that explores rare scenarios. Every attempt is a run of a scientific model, and anyone can run it again to check it.</p>
-              {social.discord || social.x ? (
-                <p className="footer-social">
-                  {social.discord ? (
-                    <a href={social.discord} rel="noopener noreferrer">
-                      Discord
-                    </a>
-                  ) : null}
-                  {social.x ? (
-                    <a href={social.x} rel="noopener noreferrer">
-                      X
-                    </a>
-                  ) : null}
-                </p>
-              ) : null}
+            }
+            main={NAV_MAIN.map(toItem)}
+            more={NAV_MORE.map(toItem)}
+            cta={{ href: "/mine", label: "Start mining" }}
+          >
+            <ThemeSwitch />
+          </SiteNav>
+          <MainShell>{children}</MainShell>
+          <footer className="v-foot">
+            <div className="v-foot__grid">
+              <div>
+                <Logo size="md" />
+                <p className="v-dim v-small v-gap-s">Mining that runs scientific simulations. Every attempt can be run again, by anyone, to check it.</p>
+                {social.discord || social.x ? (
+                  <p className="v-small v-gap-s w-social">
+                    {social.discord ? (
+                      <a className="v-link" href={social.discord} rel="noopener noreferrer">
+                        Discord
+                      </a>
+                    ) : null}
+                    {social.x ? (
+                      <a className="v-link" href={social.x} rel="noopener noreferrer">
+                        X
+                      </a>
+                    ) : null}
+                  </p>
+                ) : null}
+              </div>
+              {FOOTER.map((col) => (
+                <nav key={col.title} aria-labelledby={`f-${col.title.replaceAll(" ", "-")}`}>
+                  <h2 id={`f-${col.title.replaceAll(" ", "-")}`}>{col.title}</h2>
+                  <ul role="list">
+                    {col.links.map((l) => (
+                      <li key={`${l.href}-${l.label}`}>
+                        {l.external ? (
+                          <a href={linkTarget(l.external, l.path)}>
+                            {l.label} <span aria-hidden="true">↗</span>
+                          </a>
+                        ) : (
+                          <Link href={l.href}>{l.label}</Link>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </nav>
+              ))}
             </div>
-            {FOOTER.map((col) => (
-              <nav key={col.title} aria-labelledby={`f-${col.title}`} className="footer-col">
-                <h2 id={`f-${col.title}`}>{col.title}</h2>
-                <ul role="list">
-                  {col.links.map((l) => (
-                    <li key={`${l.href}-${l.label}`}>
-                      {l.external ? (
-                        <a href={linkTarget(l.external)}>
-                          {l.label} <span aria-hidden="true">↗</span>
-                        </a>
-                      ) : (
-                        <Link href={l.href}>{l.label}</Link>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </nav>
-            ))}
-          </div>
-          <div className="footer-base">
-            <p>Simulation-based insight. Not a real-world forecast. Nothing here is investment advice.</p>
-            <p>Swanomaly. Miners get their rewards and no right over any result; only the founder confirms a discovery.</p>
-          </div>
-        </footer>
+            <div className="v-foot__base">
+              <p>Simulation-based insight. Not a real-world forecast. Nothing here is investment advice.</p>
+              <p>Miners get their rewards and no right over any result; only the founder confirms a discovery.</p>
+            </div>
+          </footer>
+        </Frame>
       </body>
     </html>
   );

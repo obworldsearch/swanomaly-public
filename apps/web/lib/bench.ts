@@ -1,4 +1,4 @@
-// Measured mining speeds of the seven mainnet launch tables, for the mining guide. One machine only: stated with its limits on the page.
+// Measured mining speeds of the seven tables of the genesis, for the mining guide. One machine only: stated with its limits on the page.
 
 /**
  * Attempts per second, CPU engine then CUDA engine: the median of three passes of tools/benchmark-engines.sh (8 s per engine, nothing else running) on one

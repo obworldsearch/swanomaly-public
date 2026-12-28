@@ -8,6 +8,7 @@ import { CAVEAT, CRITERIA, SIGN_TAG, type DiscoveryEntry } from "@swanomaly/ui/d
 import type { VerifiedLedger } from "@swanomaly/ui/discovery/verify";
 import { Seal } from "@swanomaly/ui/react";
 
+import { Draw } from "@/components/Draw";
 import { Crumbs } from "@/components/Crumbs";
 import { famClass } from "@/lib/activity";
 import { figure } from "@/lib/format";
@@ -61,14 +62,20 @@ export function IntervalPlot({ e }: { e: DiscoveryEntry["estimator"] }) {
   const b = hi + pad;
   const x = (v: number) => 20 + ((v - a) / (b - a)) * 760;
   return (
-    <svg className="dd-plot" viewBox="0 0 800 96" role="img" aria-label={`${e.quantity}: estimate ${num(e.estimate)} ${e.unit}, ${e.level} interval ${num(e.low)} to ${num(e.high)}, against ${e.baseline_name} at ${num(e.baseline)}.`}>
-      <line className="dd-plot__axis" x1="20" x2="780" y1="70" y2="70" />
-      <line className="dd-plot__base" x1={x(e.baseline)} x2={x(e.baseline)} y1="10" y2="70" />
-      <line className="dd-plot__whisker" x1={x(e.low)} x2={x(e.high)} y1="40" y2="40" />
-      <line className="dd-plot__cap" x1={x(e.low)} x2={x(e.low)} y1="30" y2="50" />
-      <line className="dd-plot__cap" x1={x(e.high)} x2={x(e.high)} y1="30" y2="50" />
-      <circle className="dd-plot__est" cx={x(e.estimate)} cy="40" r="9" />
-    </svg>
+    <Draw
+      className="dd-plot"
+      box="0 0 800 96"
+      stretch={false}
+      label={`${e.quantity}: estimate ${num(e.estimate)} ${e.unit}, ${e.level} interval ${num(e.low)} to ${num(e.high)}, against ${e.baseline_name} at ${num(e.baseline)}.`}
+      shapes={[
+        ["line", { className: "dd-plot__axis", x1: 20, x2: 780, y1: 70, y2: 70 }],
+        ["line", { className: "dd-plot__base", x1: x(e.baseline), x2: x(e.baseline), y1: 10, y2: 70 }],
+        ["line", { className: "dd-plot__whisker", x1: x(e.low), x2: x(e.high), y1: 40, y2: 40 }],
+        ["line", { className: "dd-plot__cap", x1: x(e.low), x2: x(e.low), y1: 30, y2: 50 }],
+        ["line", { className: "dd-plot__cap", x1: x(e.high), x2: x(e.high), y1: 30, y2: 50 }],
+        ["circle", { className: "dd-plot__est", cx: x(e.estimate), cy: 40, r: 9 }],
+      ]}
+    />
   );
 }
 

@@ -1,46 +1,38 @@
-// Testnet program page: the public testnet is closed. What happened, how to link a testnet address to a mainnet address before the
-// deadline, what the program counts and pays, and what is not proven yet. Every figure comes from the repository: the program's
+// Testnet program page: the public testnet is closed. What happened, what the program counts and pays, and what is not proven yet. Every figure comes from the repository: the program's
 // parameters (crates/swanomaly-primitives, ADR 0147), the frozen ledger and the link tool (an internal working paper).
 // The deadline and the frozen ledger live in lib/site.ts.
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { ButtonLink, Callout, Code, Page, PageHero, Section, Steps } from "@/components/blocks";
-import { contact } from "@/lib/contact";
-import { LINK_DEADLINE, MAINNET_LIVE, TESTNET_FINAL, linkingOpen } from "@/lib/site";
+import { ButtonLink, Callout, Code, Page, PageHero, Section } from "@/components/blocks";
+import { LINK_DEADLINE, TESTNET_FINAL } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Testnet program",
-  description: "The Swanomaly public testnet is closed. How testnet work is counted and how to link your address to the mainnet.",
+  description: "The Swanomaly public testnet is closed. How testnet work is counted and what the program pays on the mainnet.",
 };
 export const dynamic = "force-dynamic";
 
 const n = (x: number) => x.toLocaleString("en-US");
 
 export default function Testnet() {
-  const discord = contact().discord;
-  const linking = linkingOpen();
   return (
     <Page>
       <PageHero
-        eyebrow="Testnet program"
         title="The testnet is closed"
         lead="The public testnet was the first public network of Swanomaly. It ran an earlier design with its own twelve tables and coins that had no value. It is closed."
-        seed={3}
       >
-        <ButtonLink href={linking ? "#link" : "#program"} arrow>
-          {linking ? "Link your address" : "What is counted"}
-        </ButtonLink>
-        <ButtonLink href="/status" variant="secondary">
-          Network status
+        <ButtonLink href="#program">What is counted</ButtonLink>
+        <ButtonLink href="/testnet/ledger" variant="secondary">
+          Check your line
         </ButtonLink>
       </PageHero>
 
-      <Section id="read-first" eyebrow="Read this first" title="What this page is, and is not">
+      <Section id="read-first" title="What this page is, and is not">
         <Callout tone="info" title="The mainnet is a new network">
           <p>
             Swanomaly is built as <strong>public replay</strong>: every node replays the winning attempt and every paid share, and no committee takes part. The
-            mainnet starts from a new genesis. Nothing is carried over from the testnet except what the testnet program counts, under the rules below.
+            mainnet started from a new genesis. Nothing was carried over from the testnet except what the testnet program counts, under the rules below.
           </p>
         </Callout>
         <Callout tone="risk" title="tSWNM had no value and was never traded.">
@@ -52,7 +44,7 @@ export default function Testnet() {
         </Callout>
       </Section>
 
-      <Section id="closed" eyebrow="What happened" title="The testnet is closed and its ledger is frozen">
+      <Section id="closed" title="The testnet is closed and its ledger is frozen">
         <p>
           The final ledger of testnet work stops at <strong>block {n(TESTNET_FINAL.block)}</strong>: {TESTNET_FINAL.addresses} addresses. Nothing mined after
           that block counts. The ledger was built from the public testnet chain. The testnet servers are now stopped, and the block data is not published.
@@ -72,86 +64,22 @@ export default function Testnet() {
         </Code>
       </Section>
 
-      <Section id="link" eyebrow="How to link" title="Link your testnet address to a mainnet address">
-        {!linking ? (
-          <Callout tone="note" title="The link window is closed">
-            <p>
-              {MAINNET_LIVE
-                ? "The mainnet has started, and the genesis holds only the links that arrived before it was built. A link posted now cannot be added."
-                : `The deadline was ${LINK_DEADLINE}. A claim posted now cannot be included in the genesis.`}
-            </p>
-          </Callout>
-        ) : (
-          <>
-            <Callout tone="risk" title={`Deadline: ${LINK_DEADLINE}`}>
-              <p>
-                To be paid, link each testnet address to a mainnet address before the deadline. A claim that arrives later cannot be included in the genesis.
-                An address that is not linked is never paid: its points are not created on the mainnet.
-              </p>
-            </Callout>
-            <p>
-              The signed <code>swanomaly-link</code> tool runs on your own computer. It needs no network and no running testnet. Get it, for Linux or Windows, from the
-              pinned message of the link channel{" "}
-              {discord ? (
-                <>
-                  of the project&apos;s{" "}
-                  <a href={discord} rel="noopener noreferrer">
-                    Discord
-                  </a>
-                </>
-              ) : (
-                "of the project's Discord"
-              )}{" "}
-              (<code>#link-your-address</code>), and check its signature before you run it.
-            </p>
-            <Steps
-              items={[
-                [
-                  "Sign your claim",
-                  <>
-                    <p>
-                      The tool asks for the 24 words of your testnet wallet, on your own computer. They are never sent anywhere. If you mined with a second account, add{" "}
-                      <code>--index N</code>.
-                    </p>
-                    <Code label="Shell" copyLabel="the link command">{"swanomaly-link sign --same-words --out claim.json"}</Code>
-                  </>,
-                ],
-                [
-                  "Check the address",
-                  <p key="s2">
-                    The tool prints the testnet address of the claim. Check that it is the one you mined with: the start and the end of it are enough. If it is not,
-                    you used the wrong account number.
-                  </p>,
-                ],
-                [
-                  "Post only claim.json",
-                  <p key="s3">
-                    Post the file <code>claim.json</code> in the link channel. It holds a public address and a signature, and nothing secret. You can check any claim
-                    with <code>swanomaly-link verify claim.json</code>.
-                  </p>,
-                ],
-              ]}
-            />
-            <ul>
-              <li>
-                <code>--same-words</code> pays the mainnet address of the same 24 words. The mainnet wallets open when the mainnet starts: open the mainnet wallet
-                with the same words and the payout is there. The testnet and mainnet keys are different keys made from the same words. If you prefer another mainnet
-                address, the tool takes <code>--mainnet-address &lt;address&gt;</code> instead.
-              </li>
-              <li>
-                <strong>A wrong mainnet address loses the payout for good.</strong> Nothing in the genesis can recover it. If you link the same testnet address to two
-                different mainnet addresses, you are asked which one is right and nothing is guessed. Several testnet addresses may link to the same mainnet address;
-                their points are added.
-              </li>
-            </ul>
-            <Callout tone="risk" title="Never post your 24 words">
-              <p>Nobody from the team will ever ask for them. Anyone who knows your 24 words can take your coins, on the testnet and on the mainnet.</p>
-            </Callout>
-          </>
-        )}
+      <Section id="link" title="Linking is closed">
+        <p>
+          Links between a testnet address and a mainnet address were accepted until {LINK_DEADLINE}. The genesis of the mainnet holds the links that arrived before it was built: one posted now cannot
+          be added, and an address that was not linked is not paid.
+        </p>
+        <ul>
+          <li>If you linked with the same 24 words, open the mainnet wallet with those words: the payout is at the address it shows. The testnet and mainnet keys are different keys made from the same words.</li>
+          <li>If you gave another mainnet address, the payout is at that address. Several testnet addresses may be linked to one mainnet address; their points were added.</li>
+          <li>You can still check a claim file on your own computer with <code>swanomaly-link verify claim.json</code>.</li>
+        </ul>
+        <Callout tone="risk" title="Never post your 24 words">
+          <p>Nobody from the team will ever ask for them. Anyone who knows your 24 words can take your coins.</p>
+        </Callout>
       </Section>
 
-      <Section id="program" eyebrow="Rewards" title="Testnet program: what is counted and what is paid">
+      <Section id="program" title="Testnet program: what is counted and what is paid">
         <p>
           Swanomaly counts what each address earned on the public testnet and sets aside a share of the mainnet supply for the people who helped test it. It is not an
           offer to buy or sell anything, and it promises no value and no market.
@@ -159,8 +87,8 @@ export default function Testnet() {
         <ul>
           <li>
             <strong>What counts.</strong> Every block reward and every share payout credited to your testnet address, up to block {n(TESTNET_FINAL.block)}. Fees do
-            not count. The rewards ledger was built from testnet blockchain data. Mining rewards were recorded automatically. However, miners must link their
-            testnet address to their mainnet address before the official deadline to receive their eligible allocation. (see <a href="#link">How to link</a>)
+            not count. The rewards ledger was built from testnet blockchain data. Mining rewards were recorded automatically. However, an address had to be linked to a
+            mainnet address before the deadline to receive its allocation.
           </li>
           <li>
             <strong>What you can receive.</strong> 20 tSWNM earned = 1 SWNM, that is 5 % of what you earned, created in the mainnet genesis at the mainnet address you linked. 10 % of
@@ -181,18 +109,17 @@ export default function Testnet() {
         </ul>
         <Callout tone="risk" title="Honest limits">
           <p>
-            tSWNM itself had no value and cannot be sold or exchanged: the program pays in mainnet SWNM, once, under these rules. The mainnet is a target, not a promise,
-            and if it does not launch nothing is paid. Splitting your mining across many addresses gains little, and the final list is reviewed for it; addresses that abuse
-            the rules may be excluded. The list is frozen and published before the mainnet genesis, with a Merkle root, so you can check your own line.
+            tSWNM itself had no value and cannot be sold or exchanged: the program pays in mainnet SWNM, once, under these rules. Splitting mining across many addresses
+            gained little, and the final list was reviewed for it. The list is frozen and published with a Merkle root, so you can check your own line.
           </p>
         </Callout>
       </Section>
 
-      <Section id="limits" eyebrow="Honesty" title="What is not proven yet">
+      <Section id="limits" title="What is not proven yet">
         <ul>
           <li>The replay rules are new and have not had an external review yet.</li>
           <li>
-            Every node must obtain the same result as the miner for every seed, on every processor and operating system. All seven launch tables pass their golden
+            Every node must obtain the same result as the miner for every seed, on every processor and operating system. All the launch tables pass their golden
             vectors on one Linux machine and one Windows laptop (processor and NVIDIA engines). No other hardware or operating system has been checked, and the replay cost
             per block is an estimate still to be measured.
           </li>
@@ -201,7 +128,7 @@ export default function Testnet() {
         </ul>
       </Section>
 
-      <Section id="who" eyebrow="Rules" title="Rules of the program">
+      <Section id="who" title="Rules of the program">
         <ul>
           <li>Adults only. The <Link href="/legal/testnet">testnet rules</Link> still govern the program (counting, linking and abuse review), together with the <Link href="/legal/terms">terms of use</Link>.</li>
           <li>

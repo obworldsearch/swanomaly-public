@@ -102,6 +102,7 @@ export function SettingsScreen({ state, onState }: Props) {
           ]}
           onChange={(t) => void save({ ...state.config, theme: t as Config["theme"] })}
         />
+        <Switch label="Move the 3D scenes" description="They slow down while you mine and stop when another window is in use, to leave the graphics card to the miner. Turn this off to hold them still." checked={L.prefs.scenes} onChange={(e) => L.setPrefs({ ...L.prefs, scenes: e.target.checked })} />
       </Card>
       <Card title="When a block is found" description="A short light sweep and the block's details. Off automatically when your system asks for reduced motion.">
         <div className="dk-stack">

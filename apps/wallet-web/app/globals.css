@@ -9,6 +9,7 @@
 @import "@swanomaly/ui/cinema.css";
 @import "@swanomaly/ui/components.css";
 @import "@swanomaly/ui/wallet.css";
+@import "@swanomaly/ui/stage.css";
 @import "./wallet.css";
 @source "../../../packages/ui/src";
 

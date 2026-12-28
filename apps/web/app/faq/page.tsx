@@ -15,7 +15,7 @@ import {
 } from "@swanomaly/ui";
 
 import { Faq, Page, PageHero, Section } from "@/components/blocks";
-import { linkingOpen } from "@/lib/site";
+import { LINK_DEADLINE, MINED, SOURCE_URL } from "@/lib/site";
 
 export const metadata: Metadata = { title: "FAQ", description: "Answers to the questions people ask about Swanomaly, its mining, SWNM and the testnet." };
 
@@ -33,7 +33,7 @@ const BASICS = [
     a: (
       <p>
         A proof-of-work blockchain whose mining runs deterministic scientific simulations and explores rare scenarios in them. Each block, the protocol draws
-        one simulation table at random; the attempt that finds an event rarer than the difficulty, and passes a hash condition, wins the block.{" "}
+        one simulation at random. Every attempt is a full run of it, and a hash test on the result decides which run wins the block.{" "}
         <Link href="/how-it-works" className="underline">
           How it works
         </Link>
@@ -88,14 +88,13 @@ const BASICS = [
       <>
         <p>
           Yes. The block header carries the nonce of the winning attempt and its trace digest, in the clear. Run the table’s engine, the same signed package a
-          node uses, on the seed derived from the header’s template and that nonce. The block is valid if the event is rare enough for the block’s rarity
-          level, the hash condition holds and the trace digest matches the header. A full node does this for every block, and for every paid share, before it
+          node uses, on the seed derived from the header’s template and that nonce. The block is valid if the run is a valid one, its hash passes the difficulty of the block
+          and the trace digest matches the header. A full node does this for every block, and for every paid share, before it
           accepts the block.
         </p>
         <p>
-          A replay costs one simulator run. The specification estimates about 10 ms of one processor core on the slowest tables, a figure still to be
-          measured. The <Link href="/mine#cpu-gpu" className="underline">mining guide</Link> reports 643 and 1,081 attempts per second on a 24-thread processor for the two slowest launch tables, which is
-          tens of milliseconds per attempt per thread. A block with {MAX_PAID_SHARES} paid shares is about {MAX_PAID_SHARES + 1} runs.
+          A replay costs one simulator run. The <Link href="/mine#cpu-gpu" className="underline">mining guide</Link> reports 1,081 attempts per second on a 24-thread processor for the slowest simulation in the draw, which is
+          about 22 milliseconds per attempt per thread; the others take less. A block with {MAX_PAID_SHARES} paid shares is about {MAX_PAID_SHARES + 1} runs.
         </p>
       </>
     ),
@@ -209,7 +208,7 @@ const COIN = [
     a: (
       <p>
         No founder premine and no ICO. Coins are created by mining, block by block. Up to 1 % of the supply (200,000 SWNM at most) is reserved for testnet
-        participants who link their address before the deadline (see the <Link href="/testnet#link" className="underline">testnet page</Link>); anything not earned or not linked is never created.
+        participants who linked their address before the deadline (see the <Link href="/testnet" className="underline">testnet page</Link>); anything not earned or not linked is never created.
       </p>
     ),
   },
@@ -270,14 +269,34 @@ const COIN = [
     q: "Are mining rewards locked?",
     a: (
       <p>
-        No. Every block reward and share payout matures after 720 blocks, about 24 hours at the 120-second target, for safety against reorganisations.
+        No. Every block reward and share payout matures after 720 blocks, about 24 hours at the 120-second target, for safety against reorganizations.
         Nothing else is locked.
       </p>
     ),
   },
   {
     q: "What will SWNM be worth?",
-    a: <p>We make no statement about prices or trading, and we promise nothing about value. SWNM may lose its value in part or in full.</p>,
+    a: <p>We make no statement about prices, and we promise nothing about value. SWNM may lose its value in part or in full.</p>,
+  },
+  {
+    q: "Can I trade SWNM on an exchange?",
+    a: (
+      <p>
+        No exchange lists it today. A first listing is a priority of the <Link href="/roadmap" className="underline">roadmap</Link>, and it depends on the exchanges as well as on us, so we name none and give no
+        day. When one is confirmed, it will be announced on this site and on our own channels. What an exchange needs is on the{" "}
+        <Link href="/exchanges" className="underline">page for exchanges</Link>.
+      </p>
+    ),
+  },
+  {
+    q: "Can a company sponsor a simulation?",
+    a: (
+      <p>
+        That is where we are heading. The protocol already has a transaction that lets anyone pay in SWNM to have one simulation drawn more often: half is burned, half goes to the miners of the sponsored blocks.
+        No campaign has run yet. Our target is a first pilot by the end of June 2027, subject to technical validation and to partners taking part. See{" "}
+        <Link href="/roadmap#sponsored" className="underline">sponsored science</Link>.
+      </p>
+    ),
   },
   {
     q: "Is mining an investment?",
@@ -300,7 +319,7 @@ const MINING = [
     a: (
       <>
         <p>
-          We cannot tell you, and we promise nothing. What you earn depends on your share of the network’s attempts, which changes constantly. In era 0, for
+          Nobody can promise an amount. What you earn depends on your share of the network’s attempts, which changes constantly: the <Link href="/mine#estimate" className="underline">mining guide</Link> gives the average for a machine at the present difficulty. In era 0, for
           each {INITIAL_SUBSIDY_SWNM} SWNM block, the protocol pays {WINNER.toFixed(2)} SWNM to the block winner and {SHARES.toFixed(2)} SWNM into the share pool, which pays the
           shares that blocks list, half to the miner of the share and half to the builder of the block. Electricity and hardware wear are yours.
         </p>
@@ -325,7 +344,7 @@ const MINING = [
         <p>
           To join one, start the miner with <code>--pool &lt;pool address&gt;</code> and your own payout address. The miner then refuses any template that
           does not pay exactly the pool’s address, so you can check that the work you do pays the pool and nobody else. The reference pool caps its fee at 10 %; another pool may charge
-          what it wants. Its operator guide is not published yet.
+          what it wants. To run one, read the <a href={`${SOURCE_URL}/blob/main/docs/POOL-OPERATORS.md`} className="underline" rel="noopener noreferrer">pool operator guide</a>.
         </p>
         <p>
           Trusting a pool is a risk. The check above protects the work, not the payouts: once the pool is paid, whether and how much it pays you is up to its
@@ -338,7 +357,7 @@ const MINING = [
     q: "Which hardware works?",
     a: (
       <p>
-        Processors on every table. NVIDIA graphics cards too: all seven mainnet launch tables have a CUDA engine, the mainnet launch packages are built with it, and on the laptop measured a card is faster on each of them, so mining favours machines with a card. If a package has no engine for your host, the miner warns and uses the processor. Miners run on Windows (a native program, in test) and Linux. Graphics-card engines need an NVIDIA Turing card or newer: GTX 10xx and older cards have none. A HiveOS archive is not available yet and is not yet tested on a real rig. Run <code>swanomaly-miner benchmark --table 1003</code> to measure your machine. See the{" "}
+        Processors on every simulation. NVIDIA graphics cards too: every simulation has a CUDA engine, and on the laptop measured a card is faster on each of them, so mining favours machines with a card. If a package has no engine for your host, the miner warns and uses the processor. Miners run on Windows and Linux. Graphics-card engines need an NVIDIA Turing card or newer: GTX 10xx and older cards have none. A HiveOS archive is published too, but it is not yet tested on a real rig. Run <code>swanomaly-miner benchmark --table 1004</code> to measure your machine. See the{" "}
         <Link href="/mine" className="underline">
           mining guide
         </Link>
@@ -347,25 +366,18 @@ const MINING = [
     ),
   },
   {
-    q: "Does mining train an AI?",
+    q: "Who computes the AI training step?",
     a: (
       <p>
-        It is part of the protocol, but mining does not do it (a miner that also runs a full node computes the step as that node). For each block of a table that has a model, every full node runs the same training step, in integer
-        arithmetic, on examples derived from the parent block, and the block’s state root commits to the result. The mainnet has seven mined tables and eight training tasks: the eighth is never mined, and takes a step with every block. The examples are records of a real
+        Every full node. It is part of the protocol, but mining does not do it (a miner that also runs a full node computes the step as that node). For each block of a table that has a model, every full node runs the same training step, in integer
+        arithmetic, on examples derived from the parent block, and the block’s state root commits to the result. Each of the {MINED} simulations in the draw has its model, and one more model, SPA-10, is never mined and takes a step with every block. The model of a simulation that has left the draw is paused. The examples are records of a real
         public data file fixed when the network starts (on the closed public testnet, simulator runs). The model’s accuracy is scored on held-out records against a stated baseline and published in
-        windows of 720 blocks: scoring starts at block 720, so no score exists yet. Small open models learn modest, verified patterns on real public data, scored on held-out data.
+        windows of 720 blocks: scoring starts at block 720, and the first window ends with block 1,439. Small open models learn modest, verified patterns on real public data, scored on held-out data.
         We promise no result from it, and a model score is never a discovery.
       </p>
     ),
   },
 ];
-
-// Read at each request: the sentence changes once the linking deadline has passed.
-function LinkRule() {
-  return linkingOpen()
-    ? "Link your testnet address before 25 December 2026, 23:59 UTC, with the signed link tool: a link that arrives later cannot be in the genesis."
-    : "Links were accepted until 25 December 2026, 23:59 UTC: a link that arrived later cannot be in the genesis.";
-}
 
 const TESTNET = [
   {
@@ -382,16 +394,17 @@ const TESTNET = [
     a: (
       <p>
         Under the published rules of the <Link href="/testnet#program" className="underline">testnet program</Link>: what an address earned on the testnet is
-        counted from the first block, and 20 tSWNM earned convert to 1 SWNM (5 %) when the mainnet starts, with a loyalty bonus, up to a fixed ceiling. Only
-        addresses linked to a mainnet address are paid. <LinkRule /> See the <Link href="/testnet#link" className="underline">testnet page</Link>. It is not a promise of value or of a market, and if the mainnet does not launch nothing is paid.
+        counted from the first block, and 20 tSWNM earned convert to 1 SWNM (5 %) in the mainnet genesis, with a loyalty bonus, up to a fixed ceiling. Only
+        addresses linked to a mainnet address are paid. Links were accepted until {LINK_DEADLINE}: a link that arrived later is not in the genesis. See the <Link href="/testnet" className="underline">testnet page</Link>. It is not a promise of value or of a market.
       </p>
     ),
   },
   {
-    q: "When is the mainnet?",
+    q: "Is the mainnet running?",
     a: (
       <p>
-        There is no date on this site. The start is announced by the founder on the official channels, and this site switches to the mainnet when the genesis is published. <Link href="/roadmap" className="underline">Roadmap</Link>.
+        Yes, since 27 December 2026. The <Link href="/status" className="underline">status page</Link> reads it live, and the explorer shows every block. What comes next is on the{" "}
+        <Link href="/roadmap" className="underline">roadmap</Link>.
       </p>
     ),
   },
@@ -421,11 +434,11 @@ const LIMITS = [
         <li>The replay rules are new and have not had an external review yet.</li>
         <li>
           Every node must obtain the same result as the miner for every seed, on every processor and operating system. Two engines that disagree on one
-          seed would split the chain. All seven launch tables pass their golden vectors on one Linux machine and one Windows laptop (processor and NVIDIA engines). No other hardware or operating system has been checked.
+          seed would split the chain. All the launch tables pass their golden vectors on one Linux machine and one Windows laptop (processor and NVIDIA engines). No other hardware or operating system has been checked.
         </li>
-        <li>The cost of replaying an attempt is an estimate from the specification and has not been measured on every table yet.</li>
+        <li>The cost of a replay is known from one computer only, about 22 milliseconds per thread on the slowest simulation. It has not been measured on small or old machines.</li>
         <li>Where a table’s model was compared with real data, some tails are deeper than the historical record: those tables are stress ranges for rare scenarios, not forecasts.</li>
-        <li>The on-chain model is built into the protocol, but its accuracy is not measured on this network yet: scoring starts at block 720. Earlier tests of the training on simulator runs measured a very small benefit. The real-data tasks of the seven mainnet launch tables are modest patterns, scored on held-out records: the Kepler task says what the archive decided for stars held out at random and is not a prospective test, and no task finds a planet. A model decides and confirms nothing.</li>
+        <li>The on-chain model is built into the protocol, but it has sat few exams: scoring starts at block 720, one exam every 720 blocks. Earlier tests of the training on simulator runs measured a very small benefit. The real-data tasks are modest patterns, scored on held-out records: the Kepler task says what the archive decided for stars held out at random and is not a prospective test, and no task finds a planet. A model decides and confirms nothing.</li>
         <li>Creating an account is cheap: the fee floor is 10 cygnets per byte (at least 1,780 cygnets for a classical transfer of 178 bytes, 54,390 for a hybrid one of 5,439 bytes) and there is no minimum balance, so state growth is limited only by that fee.</li>
         <li>The usefulness of the network is not demonstrated. It is an exploration of rare scenarios, not a discovery claim.</li>
       </ul>
@@ -444,28 +457,26 @@ const SECTIONS: ReadonlyArray<readonly [string, string]> = [
 export default function FaqPage() {
   return (
     <Page>
-      <PageHero eyebrow="FAQ" title="Questions, answered plainly" lead="Short answers, no promises. If something is not proven yet, we say so." seed={9}>
-        <nav className="jump" aria-label="Sections of this page">
-          {SECTIONS.map(([id, label]) => (
-            <a key={id} href={`#${id}`}>
-              {label}
-            </a>
-          ))}
-        </nav>
+      <PageHero title="Questions, answered plainly" lead="Short answers, no promises. If something is not proven yet, we say so.">
+        {SECTIONS.map(([id, label]) => (
+          <a key={id} className="v-btn" href={`#${id}`}>
+            {label}
+          </a>
+        ))}
       </PageHero>
-      <Section id="basics" eyebrow="The project" title="Basics">
+      <Section id="basics" title="Basics">
         <Faq items={BASICS} />
       </Section>
-      <Section id="coin" eyebrow="The coin" title="SWNM">
+      <Section id="coin" title="SWNM">
         <Faq items={COIN} />
       </Section>
-      <Section id="mining" eyebrow="Mining" title="Earning and hardware">
+      <Section id="mining" title="Earning and hardware">
         <Faq items={MINING} />
       </Section>
-      <Section id="testnet" eyebrow="The testnet" title="Testnet and mainnet">
+      <Section id="testnet" title="Testnet and mainnet">
         <Faq items={TESTNET} />
       </Section>
-      <Section id="limits" eyebrow="Honesty" title="Limits">
+      <Section id="limits" title="Limits">
         <Faq items={LIMITS} />
       </Section>
     </Page>

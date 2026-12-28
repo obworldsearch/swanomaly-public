@@ -7,11 +7,10 @@ import { Text, View } from "react-native";
 import { CHAIN_ID, type Network, accountKey, isRecoveryPhrase, newRecoveryPhrase, primaryAddress, walletAccounts, wipeKeys } from "@swanomaly/wallet";
 
 import { HybridNote } from "./bits.tsx";
-import { Rise, Stamp } from "./motion.tsx";
+import { Rise } from "./motion.tsx";
 import { canDeviceLock, isWeb, kv, savePhrase } from "./platform.ts";
 import { usePalette } from "./theme.ts";
 import { AddressChunks, Banner, Body, Button, Card, Check, Field, H1, HiddenH1, Icon, type IconName, Stepper, Toggle, Words } from "./ui.tsx";
-import { SealImage } from "./wow.tsx";
 import { addressPrefix, networkLine, deviceLockHelp } from "./words.ts";
 
 type Step =
@@ -29,7 +28,7 @@ export function Onboarding({ network, onDone }: { network: Network; onDone: (phr
   const [step, setStep] = useState<Step>({ kind: "start" });
   if (step.kind === "start") return <Start network={network} onCreate={() => setStep({ kind: "write", phrase: newRecoveryPhrase() })} onImport={() => setStep({ kind: "import" })} />;
   return (
-    <View style={{ gap: 16 }}>
+    <View style={{ gap: 24 }}>
       <HiddenH1>Set up your wallet</HiddenH1>
       {step.kind === "write" ? <Write phrase={step.phrase} onBack={() => setStep({ kind: "start" })} onNext={() => setStep({ kind: "check", phrase: step.phrase })} /> : null}
       {step.kind === "check" ? <CheckPhrase phrase={step.phrase} onBack={() => setStep({ kind: "write", phrase: step.phrase })} onNext={() => setStep({ kind: "lock", phrase: step.phrase, origin: "create" })} /> : null}
@@ -44,8 +43,8 @@ function Point({ icon, title, children }: { icon: IconName; title: string; child
   const p = usePalette();
   return (
     <View style={{ flexDirection: "row", gap: 14, alignItems: "flex-start" }}>
-      <View style={{ width: 40, height: 40, borderRadius: 8, borderWidth: 1, borderColor: p.hairline, backgroundColor: p.bg, alignItems: "center", justifyContent: "center" }}>
-        <Icon name={icon} size={20} />
+      <View style={{ width: 28, paddingTop: 1, alignItems: "center" }}>
+        <Icon name={icon} size={22} />
       </View>
       <View style={{ flex: 1, gap: 2 }}>
         <Text style={{ color: p.text, fontWeight: "600", fontSize: 16, lineHeight: 22 }}>{title}</Text>
@@ -55,23 +54,15 @@ function Point({ icon, title, children }: { icon: IconName; title: string; child
   );
 }
 
-/** Brand art for the welcome screen: a wax seal drawn by the same code as the seals of blocks, from a fixed value. */
-const ART_HASH = "5eed0f3a9c71b2d84e6a1c05f7d93b28a4e61c0d5b7f9283a6c4d1e0f5b7a392";
-
 function Start({ network, onCreate, onImport }: { network: Network; onCreate: () => void; onImport: () => void }) {
   const p = usePalette();
   const device = isWeb ? "device" : "phone";
   const prefix = addressPrefix(network);
   return (
     <Rise>
-      <View style={{ alignItems: "center", gap: 6, paddingTop: 8 }}>
-        <Stamp id={ART_HASH} size={156}>
-          <SealImage hash={ART_HASH} height={1} table={1003} size={156} label="Swanomaly seal" />
-        </Stamp>
-      </View>
-      <H1 lead={isWeb ? "Keys and signing stay on this device. The recovery phrase is encrypted before it is stored." : "Keys and signing stay on this phone. The recovery phrase goes to the phone's secure storage."}>{`Your keys, sealed on this ${device}`}</H1>
+      <H1 scene="seal" lead={isWeb ? "Keys and signing stay on this device. The recovery phrase is encrypted before it is stored." : "Keys and signing stay on this phone. The recovery phrase goes to the phone's secure storage."}>{`Your keys, sealed on this ${device}`}</H1>
       <Card title="Set up your wallet">
-        <View style={{ gap: 16 }}>
+        <View style={{ gap: 22 }}>
           <Point icon="lock" title={`Your keys stay on this ${device}`}>Nobody, Swanomaly included, can see them or recover them for you.</Point>
           <Point icon="shield" title="A hybrid address, two keys">{`Your main address starts with ${prefix}. It is protected by an Ed25519 key and an ML-DSA-65 key, one of them quantum-resistant.`}</Point>
           <Point icon="refresh" title="Two accounts from one phrase">The same 24 words open your hybrid account (primary) and a classical account. Both stay visible, so nothing sent to either is ever out of sight.</Point>
@@ -107,7 +98,7 @@ function Write({ phrase, onBack, onNext }: { phrase: string; onBack: () => void;
         {shown ? (
           <Words phrase={phrase} />
         ) : (
-          <View style={{ borderWidth: 1, borderStyle: "dashed", borderColor: p["control-border"], borderRadius: 8, padding: 16, gap: 12, alignItems: "center" }}>
+          <View style={{ borderWidth: 1, borderStyle: "dashed", borderColor: p["control-border"], borderRadius: 24, padding: 28, gap: 12, alignItems: "center" }}>
             <Body muted>Make sure nobody can see your screen, then show the words.</Body>
             <Button kind="secondary" icon="eye" label="Show the 24 words" onPress={() => setShown(true)} testID="show-words" />
           </View>

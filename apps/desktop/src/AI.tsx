@@ -5,11 +5,13 @@ import { useState } from "react";
 
 import { Badge, Button, EmptyState, ErrorState, Hash, Icon } from "@swanomaly/ui/components";
 
+import { simOf } from "@swanomaly/ui/stage";
+
 import { BrierBars, ModelLattice, SkillGauge, SkillTrend, StepsFigure, WindowBar, WindowRing } from "./ai-parts.tsx";
 import { type AiData, type AiModel, type Contribution, contributionByTable, contributionText, formatScore, gaugePosition, modelOf, scoreValue, phaseOf, phaseSentence, scoredCount, skillSeries, skillVerdict, windowProgress } from "./ai-view.ts";
 import { Glyph } from "./glyphs.tsx";
 import { usePulse } from "./hooks.ts";
-import { MINED_COUNT, TASK_LABEL, countWord, launchTable, trainingTask } from "./launch-tables.ts";
+import { LAUNCH_TABLES, MINED_COUNT, TASK_LABEL, countWord, launchTable, trainingTask } from "./launch-tables.ts";
 import { useLive } from "./live.tsx";
 import { type Screen } from "./status.ts";
 import { type TableEntry, modelSet, tableSet } from "./table-set.ts";
@@ -59,7 +61,7 @@ function ModelCard({ entry, model, data, mined, contribution, loadedRewards, sel
         </span>
         <SkillLine model={model} />
         <MiniGauge skill={model?.last_frozen?.skill ?? null} />
-        <span className="dk-mc__yours">{entry.trainingOnly ? "training only, never mined" : !loadedRewards ? "\u00a0" : contribution && contribution.blocks > 0 ? `${contribution.blocks.toLocaleString("en-US")}${contribution.atLeast ? "+" : ""} from you` : "none from you yet"}</span>
+        <span className="dk-mc__yours">{entry.retired ? "paused, left the draw" : entry.trainingOnly ? "training only, never mined" : !loadedRewards ? "\u00a0" : contribution && contribution.blocks > 0 ? `${contribution.blocks.toLocaleString("en-US")}${contribution.atLeast ? "+" : ""} from you` : "none from you yet"}</span>
         <span className="swn-sr">{data && phaseOf(data, model) === "waiting-first-window" ? ", waiting for the first window" : ""}</span>
       </button>
     </li>
@@ -88,7 +90,7 @@ function ModelHero({ net, entry, model, data, mined, contribution, loadedRewards
             {model ? ` · task set ${model.task_version}` : ""}
           </p>
         </div>
-        {entry.trainingOnly ? <Badge>Training only</Badge> : mined ? <Badge tone="live" dot>You are mining this table</Badge> : <Badge>Another table</Badge>}
+        {entry.retired ? <Badge>Paused</Badge> : entry.trainingOnly ? <Badge>Training only</Badge> : mined ? <Badge tone="live" dot>You are mining this table</Badge> : <Badge>Another table</Badge>}
       </div>
       <div className="dk-model__grid">
         <div className="dk-model__train">
@@ -97,7 +99,7 @@ function ModelHero({ net, entry, model, data, mined, contribution, loadedRewards
             <ModelLattice pulse={pulse} group={entry.group} />
           </div>
           {model ? <StepsFigure steps={model.version} /> : <p className="dk-steps-fig"><span className="dk-steps-fig__unit">No model reported for this table yet.</span></p>}
-          <p className="dk-model__lead">{entry.trainingOnly ? "One step for every block of the chain. No block is mined on this task." : "One step for every block won on this table."} Every node recomputes each step, so the model is the same everywhere.</p>
+          <p className="dk-model__lead">{entry.retired ? "Its simulation left the draw, so the model gets no lesson now." : entry.trainingOnly ? "One step for every block of the chain. No block is mined on this task." : "One step for every block won on this table."} Every node recomputes each step, so the model is the same everywhere.</p>
           {entry.trainingOnly ? null : (
             <p className="dk-model__yours" data-testid="ai-yours">
               <Glyph name="ai" size={16} /> <span>{contributionText(contribution, loadedRewards)}</span>
@@ -227,13 +229,14 @@ export function AIScreen() {
     );
   }
   const scored = scoredCount(data, tables.map((t) => t.id));
+  const sim = simOf(entry.id);
   return (
-    <Page title={title} subtitle={only.length ? "Every block advances the model of its table and of each training-only task by one step, computed by every full node, not by your miner. Each model shows how well it predicts records it never trained on." : sub}>
+    <Page title={title} subtitle={only.length ? "Every block advances the model of its table and of each training-only task by one step, computed by every full node, not by your miner. Each model shows how well it predicts records it never trained on." : sub} scene={sim.kind === null ? { kind: "haze" } : { kind: "sim", sim: sim.kind, group: sim.group }} sceneKey={`${entry.id}`}>
       <ModelHero net={net} entry={entry} model={modelOf(data, entry.id)} data={data} mined={minedId === entry.id} contribution={contributions?.get(entry.id)} loadedRewards={loadedRewards} />
       <section aria-labelledby="dk-models-title" className="dk-models">
         <div className="dk-section-head">
           <h2 className="dk-section-title" id="dk-models-title">
-            {net !== "mainnet" ? `The ${tables.length} models of this ${net}` : only.length ? `The ${countWord(tables.length)} models of the mainnet` : `The ${MINED_COUNT} launch tables`}
+            {net !== "mainnet" ? `The ${tables.length} models of this ${net}` : tables.length > LAUNCH_TABLES.length ? `The ${countWord(tables.length)} models of the mainnet` : `The ${MINED_COUNT} launch tables`}
           </h2>
           <span className="dk-muted" data-testid="ai-scored">
             {scored === 0 ? "No window has closed yet" : `${scored} of ${tables.length} scored`}

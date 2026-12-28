@@ -6,6 +6,7 @@ import { hashrate, short, swnm } from "@swanomaly/ui";
 import { Badge, Button, Checkbox, Hash, Icon, Input, Segmented } from "@swanomaly/ui/components";
 import { Glyph } from "./glyphs.tsx";
 import { Logo } from "@swanomaly/ui/react";
+import { type SceneSpec, Stage } from "@swanomaly/ui/stage";
 
 import { type PaymentCost, type Power, type State, commands, message } from "./commands.ts";
 import { ErrorNote, Facts, Note, Steps, Vault } from "./ui.tsx";
@@ -41,6 +42,12 @@ export function Onboarding({ state, onState }: { state: State; onState: (s: Stat
 
   return (
     <div className="dk-onb">
+      <aside className="dk-onb__art" aria-label="About this step">
+      <Stage scene={ONBOARDING_SCENES[step].scene} sceneKey={step} size="full" className="dk-onb__scene" hint={ONBOARDING_SCENES[step].hint}>
+        {null}
+      </Stage>
+      </aside>
+      <div className="dk-onb__side">
       <a className="dk-skip" href="#main">
         Skip to content
       </a>
@@ -108,9 +115,19 @@ export function Onboarding({ state, onState }: { state: State; onState: (s: Stat
           ) : null}
         </main>
       </div>
+      </div>
     </div>
   );
 }
+
+/** What stands beside each step. The simulations are illustrations. */
+const ONBOARDING_SCENES: Record<OnboardingStep, { scene: SceneSpec; hint: string }> = {
+  welcome: { scene: { kind: "bell" }, hint: "Most attempts look alike. The rare one far from the rest is the anomaly." },
+  benchmark: { scene: { kind: "sim", sim: 0, group: "earth" }, hint: "A tropical cyclone, one of the simulations miners run. Illustration." },
+  wallet: { scene: { kind: "seal" }, hint: "A new address joins two signatures: a classical one and a quantum-resistant one." },
+  mode: { scene: { kind: "haze" }, hint: "Mine on your own, or share the work and the rewards with others." },
+  summary: { scene: { kind: "sim", sim: 0, group: "earth" }, hint: "Every block draws one simulation, and every miner runs that one." },
+};
 
 // Every step moves focus to its heading, so keyboard and screen-reader users land on the new content; not the very first one.
 let opened = false;

@@ -1,6 +1,12 @@
 # Protocol upgrades
 
-The founder decided on 24 December 2026 that consensus rules may change after genesis by an announced, coordinated upgrade that keeps the genesis, the history and the balances. No upgrade is scheduled, and no upgrade machinery beyond ordinary releases exists in the code yet.
+The founder decided on 24 December 2026 that consensus rules may change after genesis by an announced, coordinated upgrade that keeps the genesis, the history and the balances. An upgrade is a release whose new rule applies from a stated block height. No upgrade is scheduled at the moment.
+
+## Upgrades made
+
+| Height | Release | What changed |
+| --- | --- | --- |
+| 300 | 0.1.0-mainnet.6 | The ticket alone decides the winner: every attempt whose score is above zero has the same chance. Treated as urgent, in the first day of the chain, with a shorter notice than those below |
 
 ## What never changes (commitment)
 

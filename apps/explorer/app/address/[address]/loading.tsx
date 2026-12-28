@@ -1,5 +1,5 @@
-import { AddressSkeleton } from "@/components/Skeletons";
+import { PageSkeleton } from "@/components/Skeletons";
 
 export default function Loading() {
-  return <AddressSkeleton />;
+  return <PageSkeleton label="Loading the address" size="short" />;
 }

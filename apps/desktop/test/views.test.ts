@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { EarningsData } from "../src/commands.ts";
-import { CARD_EVERY_MS, DEFAULT_PREFS, detectBlock, effects, fullCard, parsePrefs } from "../src/celebration.ts";
+import { CARD_EVERY_MS, DEFAULT_PREFS, detectBlock, effects, fullCard, parsePrefs, scenePace } from "../src/celebration.ts";
 import type { EngineView } from "../src/engine-view.ts";
 import { GPU_MISSING, HEAT_MARGIN_C, cpuHealth, gpuHealth, threadsText } from "../src/devices-view.ts";
 import { paidSince, startOfDay, summarise } from "../src/earnings-view.ts";
@@ -106,7 +106,7 @@ test("a new block is celebrated once; the first reading only sets the baseline",
 test("preferences default to a quiet celebration, survive garbage, and reduced motion removes the sweep", () => {
   assert.deepEqual(parsePrefs(null), DEFAULT_PREFS);
   assert.deepEqual(parsePrefs("not json"), DEFAULT_PREFS);
-  assert.deepEqual(parsePrefs('{"celebrate":false,"chime":"yes"}'), { celebrate: false, chime: false });
+  assert.deepEqual(parsePrefs('{"celebrate":false,"chime":"yes"}'), { celebrate: false, chime: false, scenes: true });
   assert.equal(DEFAULT_PREFS.chime, false, "no sound by default");
   assert.deepEqual(effects(DEFAULT_PREFS, false), { sweep: true, chime: false });
   assert.deepEqual(effects(DEFAULT_PREFS, true), { sweep: false, chime: false });
@@ -140,4 +140,10 @@ test("the four mining modes go to the two switches and back", async () => {
   assert.equal(deviceRate([{ device: "gpu0", attempts_per_second: 5 }], "gpu0"), 5);
   assert.equal(deviceRate([], "cpu"), null);
   assert.deepEqual(nvidiaIndexes([{ vendor: "NVIDIA" }, { vendor: "AMD" }, { vendor: "NVIDIA" }]), [0, null, 1]);
+});
+
+test("the 3D scenes leave the graphics card to the miner", () => {
+  assert.ok(scenePace({ scenes: true }, true, true) < scenePace({ scenes: true }, false, true), "fewer pictures while mining");
+  assert.equal(scenePace({ scenes: true }, true, false), 0, "none when another window is in use");
+  assert.equal(scenePace({ scenes: false }, false, true), 0, "none when turned off");
 });

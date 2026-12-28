@@ -16,10 +16,17 @@ const ENDPOINTS: ReadonlyArray<readonly [string, string, string]> = [
   ["POST", "/v1/tx", "Broadcast a signed transaction."],
   ["GET", "/v1/address/{address}", "An account: balance, spendable amount, nonce, and its multisig policy if it has one."],
   ["GET", "/v1/address/{address}/txs", "Transactions of an address."],
-  ["GET", "/v1/address/{address}/rewards", "Blocks won and shares paid to an address."],
+  ["GET", "/v1/address/{address}/rewards", "Blocks won and shares paid to an address, with the amounts."],
+  ["GET", "/v1/addresses", "Every address the chain has shown, with its balance. Parameters: offset, limit."],
   ["GET", "/v1/network", "Network statistics over the latest blocks: block time, difficulty, peers."],
+  ["GET", "/v1/network/history", "Addresses seen over the life of the chain, and the newest ones."],
   ["GET", "/v1/tables", "The table registry: code, name, family, status, weight."],
+  ["GET", "/v1/sponsorships", "Table sponsorships that are running."],
+  ["GET", "/v1/ai", "The AI models: version, latest exam, and the constant guess to beat."],
+  ["GET", "/v1/ai/history", "Every closed exam of every model."],
+  ["GET", "/v1/ai/{table_id}/weights", "The weights of one model, as the chain stores them."],
   ["GET", "/v1/supply", "Supply figures: cap, created, burned, circulating."],
+  ["GET", "/v1/supply/{figure}", "One figure alone, in SWNM, as plain text: circulating, total or max."],
   ["GET", "/v1/proofs", "Data to replay blocks: header, paid share leaves and the reward breakdown."],
   ["GET", "/v1/contribution", "Counts of the shares and candidates contributed to the project, when published."],
   ["POST", "/v1/graphql", "Read-only GraphQL over the same data."],
@@ -32,13 +39,11 @@ export default function ApiPage() {
   return (
     <Page>
       <PageHero
-        eyebrow="Public API"
         title="Read the chain from your own code"
         lead="REST, read-only GraphQL and a live stream of new blocks. No key, no account. It serves the public chain data the explorer shows, and nothing else."
-        seed={23}
       />
 
-      <Section id="start" eyebrow="Start" title="Two calls">
+      <Section id="start" title="Two calls">
         <Code label="Chain height and tip">{`curl ${base}/v1/status`}</Code>
         <Code label="The five latest blocks">{`curl "${base}/v1/blocks?limit=5"`}</Code>
         <p className="text-14">
@@ -46,7 +51,7 @@ export default function ApiPage() {
           TypeScript client.
         </p>
       </Section>
-      <Section id="endpoints" eyebrow="Reference" title="Endpoints">
+      <Section id="endpoints" title="Endpoints">
         <div className="table-scroll" tabIndex={0} role="region" aria-label="API endpoints">
           <table className="ledger text-14">
             <caption className="sr-only">Public API endpoints</caption>
@@ -70,7 +75,7 @@ export default function ApiPage() {
         </div>
       </Section>
 
-      <Section id="units" eyebrow="Conventions" title="Units and limits">
+      <Section id="units" title="Units and limits">
         <ul className="list-disc pl-24">
           <li>
             <strong>Amounts</strong> are in cygnets: 1 SWNM is 100,000,000 cygnets.
@@ -92,7 +97,7 @@ export default function ApiPage() {
         </ul>
       </Section>
 
-      <Section id="private" eyebrow="By design" title="What the API does not do">
+      <Section id="private" title="What the API does not do">
         <p>
           Winning attempts are public: a block header carries the nonce and the trace digest, so anyone can replay an attempt and check it. The API serves
           chain data, not conclusions. It never announces a discovery: the AI proposes, and only the founder confirms.

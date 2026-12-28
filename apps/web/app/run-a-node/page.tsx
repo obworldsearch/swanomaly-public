@@ -5,6 +5,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { Callout, Code, Page, PageHero, Section } from "@/components/blocks";
+import { readBlocks, readTables, sceneBlocks } from "@/lib/chain";
 import { loadRelease } from "@/lib/release";
 
 export const metadata: Metadata = { title: "Run your own node", description: "What a Swanomaly full node needs, which files to download and how to start it." };
@@ -24,18 +25,26 @@ const STATUS = `curl -s -H 'content-type: application/json' \\
   -d '{"jsonrpc":"2.0","id":1,"method":"get_network_info","params":{}}' http://127.0.0.1:18545/`;
 
 export default async function RunANode() {
+  const [drawn, tables] = await Promise.all([readBlocks(), readTables()]);
   const release = await loadRelease();
   const published = NEEDED.every((kind) => release?.files.some((f) => f.kind === kind));
   return (
     <Page>
       <PageHero
-        eyebrow="Operators"
         title="Run your own node"
-        lead="A full node checks every block itself: it replays the winning attempt and every paid share, and computes the training step of the models. Mining does none of this; the miner can also start a node like this one beside itself (the --local-node option)."
-        seed={11}
+        lead="A full node believes nobody. It runs the winning attempt and every paid share of each block again, and computes the lesson of the models."
+        scene={drawn?.length ? { kind: "chain", blocks: sceneBlocks(drawn, tables) } : { kind: "bell" }}
+        sceneKey={`chain-${drawn?.[0]?.height ?? 0}`}
+        hint={drawn?.length ? `The latest ${drawn.length} blocks of the mainnet. Point at one to read it.` : undefined}
       />
 
-      <Section id="status" eyebrow="Before you start" title="Are the files published?">
+      <Section id="why" title="Node or miner?">
+        <p>
+          Mining does none of these checks. The miner can also start a node like this one beside itself, with the <code>--local-node</code> option, so that you check the chain you mine on.
+        </p>
+      </Section>
+
+      <Section id="status" title="Are the files published?">
         {published ? (
           <Callout tone="info">
             <p>
@@ -52,7 +61,7 @@ export default async function RunANode() {
         )}
       </Section>
 
-      <Section id="computer" eyebrow="Requirements" title="What the computer needs">
+      <Section id="computer" title="What the computer needs">
         <ul>
           <li>Linux on a 64-bit x86 processor, with glibc 2.38 or later and libstdc++. Ubuntu 24.04 and Debian 13 are recent enough; Ubuntu 22.04 and Debian 12 are not.</li>
           <li>A correct clock (NTP) and an internet connection.</li>
@@ -63,7 +72,7 @@ export default async function RunANode() {
         </ul>
       </Section>
 
-      <Section id="files" eyebrow="Download" title="Four files and their checksums">
+      <Section id="files" title="Four files and their checksums">
         <ul>
           <li>
             <code>swanomaly-node-&lt;version&gt;-linux-x86_64.tar.gz</code>: the node.
@@ -83,7 +92,7 @@ export default async function RunANode() {
         </p>
       </Section>
 
-      <Section id="start" eyebrow="Start" title="Check, initialise, run">
+      <Section id="start" title="Check, initialise, run">
         <Code label="Shell" copyLabel="the node commands">
           {START}
         </Code>
@@ -94,7 +103,7 @@ export default async function RunANode() {
         </p>
       </Section>
 
-      <Section id="sync" eyebrow="Check" title="Is it in step?">
+      <Section id="sync" title="Is it in step?">
         <Code label="Shell" copyLabel="the status command">
           {STATUS}
         </Code>

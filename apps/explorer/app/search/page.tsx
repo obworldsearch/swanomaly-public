@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 
 import { EmptyState, Input } from "@swanomaly/ui/components";
 
-import { Crumbs } from "@/components/Crumbs";
+import { PageHead } from "@/components/PageHead";
 import { api } from "@/lib/api";
 import { classify } from "@/lib/format";
 
@@ -29,16 +29,9 @@ export default async function Search({ searchParams }: { searchParams: Promise<{
     }
     default:
       return (
-        <div className="ex-main ex-stack">
-          <div>
-            <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Search" }]} />
-            <header className="ex-pagehead">
-              <div>
-                <h1 className="t-headline">Search</h1>
-                <p className="t-lead">Type a block height, a block or transaction hash, an address or a table code.</p>
-              </div>
-            </header>
-          </div>
+        <>
+          <PageHead crumbs={[{ label: "Overview", href: "/" }, { label: "Search" }]} title="Search" lede="Type a block height, a block or transaction hash, an address or a table code." />
+          <div className="v-sec is-tight v-in">
           <form action="/search" role="search" className="ex-searchform">
             <Input name="q" label="Search the chain" defaultValue={q} placeholder="Height, hash, address or table code" startIcon="search" size="lg" autoComplete="off" spellCheck={false} className="ex-searchform__input" />
             <button type="submit" className="swn-btn" data-variant="primary" data-size="lg">
@@ -47,12 +40,13 @@ export default async function Search({ searchParams }: { searchParams: Promise<{
           </form>
           {q ? (
             <EmptyState title="Nothing matches that search" icon="search" headingLevel={2}>
-              A height is a whole number, a hash has 64 hexadecimal characters, an address starts with its network prefix, and a table code looks like ATM-03.
+              A height is a whole number, a hash has 64 hexadecimal characters, an address starts with its network prefix, and a table code looks like ATM-04.
             </EmptyState>
           ) : (
             <p className="card-note">Shortcut: press Ctrl or Cmd + K on any page to search without leaving it.</p>
           )}
-        </div>
+          </div>
+        </>
       );
   }
 }

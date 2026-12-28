@@ -1,7 +1,6 @@
 "use client";
-// The header's navigation. Wide screens: the main links, a "More" menu, the theme switch and one primary
-// call to action. Narrow screens: one button opens a full-width panel with every link and the call to
-// action. Keyboard: the panel takes focus when it opens, Escape closes it and returns focus to its button,
+// The bar at the top of every page: clear over a scene, solid once the page scrolls. Wide screens: the main links, a "More" menu, the
+// theme switch and one call to action. Narrow screens: one button opens a full-screen panel with every link and the call to action. Keyboard: the panel takes focus when it opens, Escape closes it and returns focus to its button,
 // and so does leaving it with Tab or clicking outside; a route change closes it too. The panel locks the
 // page behind it while open. Without script the same links are in the footer.
 import Link from "next/link";
@@ -19,14 +18,12 @@ function isCurrent(path: string, href: string): boolean {
   return href === "/" ? path === "/" : path === href || path.startsWith(`${href}/`);
 }
 
-function Entry({ item, path, className }: { item: Item; path: string; className?: string }) {
-  const current = !item.to && isCurrent(path, item.href);
-  const cls = `${className ?? ""}${current ? " is-current" : ""}`;
+function Entry({ item, path }: { item: Item; path: string }) {
   if (item.to) {
     return (
-      <a href={item.to} className={cls}>
+      <a href={item.to}>
         {item.label}
-        <svg className="ext" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg className="ext" viewBox="0 0 24 24" width="11" height="11" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M14 4h6v6m0-6-9 9" />
         </svg>
         <span className="sr-only"> (another Swanomaly app)</span>
@@ -34,16 +31,17 @@ function Entry({ item, path, className }: { item: Item; path: string; className?
     );
   }
   return (
-    <Link href={item.href} className={cls} aria-current={current ? "page" : undefined}>
+    <Link href={item.href} aria-current={isCurrent(path, item.href) ? "page" : undefined}>
       {item.label}
     </Link>
   );
 }
 
-export function SiteNav({ main, more, cta, children }: { main: Item[]; more: Item[]; cta: { href: string; label: string }; children?: ReactNode }) {
+export function SiteNav({ brand, main, more, cta, children }: { brand: ReactNode; main: Item[]; more: Item[]; cta: { href: string; label: string }; children?: ReactNode }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [solid, setSolid] = useState(false);
   const panelId = useId();
   const moreId = useId();
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -55,6 +53,13 @@ export function SiteNav({ main, more, cta, children }: { main: Item[]; more: Ite
     setOpen(false);
     setMoreOpen(false);
   }, [path]);
+
+  useEffect(() => {
+    const look = () => setSolid(scrollY > 40);
+    look();
+    addEventListener("scroll", look, { passive: true });
+    return () => removeEventListener("scroll", look);
+  }, []);
 
   // The panel takes focus when it opens and holds the page still behind it.
   useEffect(() => {
@@ -92,81 +97,69 @@ export function SiteNav({ main, more, cta, children }: { main: Item[]; more: Ite
   const moreCurrent = more.some((m) => isCurrent(path, m.href));
 
   return (
-    <div ref={root} className="site-nav">
-      <nav aria-label="Main" className="nav-desktop">
-        {main.map((item) => (
-          <Entry key={item.href} item={item} path={path} className="nav-link" />
-        ))}
-        <div className="nav-more">
-          <button
-            ref={moreButton}
-            type="button"
-            className={`nav-link${moreCurrent ? " is-current" : ""}`}
-            aria-expanded={moreOpen}
-            aria-controls={moreOpen ? moreId : undefined}
-            onClick={() => setMoreOpen((v) => !v)}
-          >
-            More
-            <svg className="chev" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
-          {moreOpen ? (
-            <ul id={moreId} className="nav-pop" role="list">
-              {more.map((item) => (
-                <li key={item.href}>
-                  <Entry item={item} path={path} className="nav-pop-link" />
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      </nav>
+    <header className="v-top" data-theme="ink">
+      <div ref={root} className={`v-bar${solid || open ? " is-solid" : ""}`}>
+        {brand}
+        <nav aria-label="Main" className="v-bar__nav">
+          {main.map((item) => (
+            <Entry key={item.href} item={item} path={path} />
+          ))}
+          <div className="w-more">
+            <button ref={moreButton} type="button" aria-expanded={moreOpen} aria-controls={moreOpen ? moreId : undefined} data-current={moreCurrent ? "" : undefined} onClick={() => setMoreOpen((v) => !v)}>
+              More
+              <svg className="chev" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            {moreOpen ? (
+              <ul id={moreId} className="w-pop" role="list">
+                {more.map((item) => (
+                  <li key={item.href}>
+                    <Entry item={item} path={path} />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </nav>
 
-      <div className="nav-actions">
-        {children}
-        <Link href={cta.href} className="swn-btn nav-cta" data-variant="primary" data-size="md">
-          {cta.label}
-        </Link>
-        <button
-          ref={menuButton}
-          type="button"
-          className="menu-button"
-          aria-expanded={open}
-          aria-controls={open ? panelId : undefined}
-          onClick={() => setOpen((v) => !v)}
-        >
-          <span className="sr-only">{open ? "Close menu" : "Open menu"}</span>
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-            {open ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M4 8h16M4 16h16" />}
-          </svg>
-        </button>
-      </div>
-
-      {open ? (
-        <div ref={panel} id={panelId} className="menu-panel">
-          <nav aria-label="Menu">
-            <ul role="list" className="menu-list">
-              {main.map((item) => (
-                <li key={item.href}>
-                  <Entry item={item} path={path} className="menu-link" />
-                </li>
-              ))}
-            </ul>
-            <p className="menu-title">More</p>
-            <ul role="list" className="menu-list menu-more">
-              {more.map((item) => (
-                <li key={item.href}>
-                  <Entry item={item} path={path} className="menu-link is-minor" />
-                </li>
-              ))}
-            </ul>
-          </nav>
-          <Link href={cta.href} className="swn-btn" data-variant="primary" data-size="lg" data-full="">
+        <div className="v-bar__side">
+          {children}
+          <Link href={cta.href} className="v-btn is-primary w-cta">
             {cta.label}
           </Link>
+          <button ref={menuButton} type="button" className="w-menu" aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={() => setOpen((v) => !v)}>
+            <span className="sr-only">{open ? "Close menu" : "Open menu"}</span>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+              {open ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M4 8h16M4 16h16" />}
+            </svg>
+          </button>
         </div>
-      ) : null}
-    </div>
+
+        {open ? (
+          <div ref={panel} id={panelId} className="w-panel">
+            <nav aria-label="Menu">
+              <ul role="list" className="w-panel__main">
+                {main.map((item) => (
+                  <li key={item.href}>
+                    <Entry item={item} path={path} />
+                  </li>
+                ))}
+              </ul>
+              <ul role="list" className="w-panel__more">
+                {more.map((item) => (
+                  <li key={item.href}>
+                    <Entry item={item} path={path} />
+                  </li>
+                ))}
+              </ul>
+            </nav>
+            <Link href={cta.href} className="v-btn is-primary">
+              {cta.label}
+            </Link>
+          </div>
+        ) : null}
+      </div>
+    </header>
   );
 }

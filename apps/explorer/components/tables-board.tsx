@@ -94,7 +94,7 @@ export function TablesBoard({ registry }: { registry: readonly Table[] }) {
           <h2 id="ai-draw-h" className="t-h3">
             Share of the draw
           </h2>
-          <svg className="ai-draw__bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={`Share of the draw of each active table: ${segs.map((s) => `${s.t.code} ${s.w.toFixed(1)} %`).join(", ")}`}>
+          <svg className="ai-draw__bar" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label={`Share of the draw of each active table: ${segs.filter((s) => s.w > 0).map((s) => `${s.t.code} ${s.w.toFixed(1)} %`).join(", ")}`}>
             {segs.map((s) => (
               <g key={s.t.table_id} className={famClass(s.t.table_id)}>
                 <rect className="ai-draw__seg" x={s.x} y="0" width={s.w} height="6" />
@@ -103,7 +103,7 @@ export function TablesBoard({ registry }: { registry: readonly Table[] }) {
             ))}
           </svg>
           <ul className="ai-draw__legend" role="list">
-            {segs.map((s) => (
+            {segs.filter((s) => s.w > 0).map((s) => (
               <li key={s.t.table_id} className={famClass(s.t.table_id)}>
                 <span className="fchip">
                   <code>{s.t.code}</code>

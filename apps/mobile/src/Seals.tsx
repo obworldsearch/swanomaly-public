@@ -1,6 +1,6 @@
 // Seals (§17.4): the same collection as the desktop app, rebuilt from public chain data (the blocks
 // this wallet won), so it survives a reinstall.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
 
@@ -10,7 +10,7 @@ import { swnm, utc } from "@swanomaly/ui";
 
 import { type MinedBlock, api } from "./api.ts";
 import type { Ctx } from "./ctx.ts";
-import { SERIF, usePalette } from "./theme.ts";
+import { DISPLAY, usePalette } from "./theme.ts";
 import { Rise } from "./motion.tsx";
 import { Alert, Body, Button, Card, H1 } from "./ui.tsx";
 
@@ -25,7 +25,7 @@ function SealImage({ b, size }: { b: MinedBlock; size: number }) {
   return xml ? <SvgXml xml={xml} width={size} height={size} accessibilityLabel={`Seal of block ${b.height}`} /> : null;
 }
 
-export function Seals({ ctx }: { ctx: Ctx }) {
+export function Seals({ ctx, parts }: { ctx: Ctx; parts?: ReactNode }) {
   const a = useMemo(() => api(ctx.apiBase), [ctx.apiBase]);
   const palette = usePalette();
   const [blocks, setBlocks] = useState<MinedBlock[] | null>(null);
@@ -48,12 +48,13 @@ export function Seals({ ctx }: { ctx: Ctx }) {
   if (open) {
     return (
       <Rise>
-        <H1>{t("mobile.seals.title")}</H1>
+        <H1 scene="seal">{t("mobile.seals.title")}</H1>
+        {parts}
         <Card>
           <View style={{ alignItems: "center", gap: 12 }}>
             <SealImage b={open} size={300} />
-            <Text style={{ color: palette.text, fontFamily: SERIF, fontSize: 24 }}>{t("mobile.seals.item", { height: open.height.toLocaleString("en-US"), date: utc(open.timestamp).slice(0, 10) })}</Text>
-            <Body muted>{t("mobile.seals.reward", { amount: swnm(open.reward) })}</Body>
+            <Text style={{ color: palette.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: 26, letterSpacing: -0.6, textAlign: "center" }}>{t("mobile.seals.item", { height: open.height.toLocaleString("en-US"), date: utc(open.timestamp).slice(0, 10) })}</Text>
+            <Body muted>{t("mobile.seals.reward", { amount: swnm(open.reward + (open.listing_reward ?? 0)) })}</Body>
           </View>
           <Button kind="secondary" label={t("common.close")} onPress={() => setOpen(null)} testID="seal-close" />
         </Card>
@@ -62,8 +63,8 @@ export function Seals({ ctx }: { ctx: Ctx }) {
   }
   return (
     <Rise>
-      <H1>{t("mobile.seals.title")}</H1>
-      <Body muted>{t("mobile.seals.intro")}</Body>
+      <H1 scene="seal" lead={t("mobile.seals.intro")}>{t("mobile.seals.title")}</H1>
+      {parts}
       {error ? <Alert>{error}</Alert> : null}
       {blocks === null && !error ? <Body muted>{t("common.loading")}…</Body> : null}
       {blocks && blocks.length === 0 ? <Body muted>{t("mobile.seals.empty")}</Body> : null}
@@ -74,12 +75,12 @@ export function Seals({ ctx }: { ctx: Ctx }) {
             key={b.height}
             onPress={() => setOpen(b)}
             accessibilityRole="button"
-            style={{ width: 140, alignItems: "center", gap: 4, padding: 8, borderRadius: 12, borderWidth: 1, borderColor: palette.hairline, backgroundColor: palette.surface }}
+            style={({ pressed }) => ({ width: "47%", maxWidth: 220, alignItems: "center", gap: 4, paddingVertical: 8, opacity: pressed ? 0.7 : 1 })}
             testID={`seal-${b.height}`}
           >
-            <SealImage b={b} size={112} />
-            <Text style={{ color: palette.text, fontFamily: SERIF, fontSize: 16 }}>{b.height.toLocaleString("en-US")}</Text>
-            <Text style={{ color: palette["text-secondary"], fontSize: 12 }}>{utc(b.timestamp).slice(0, 10)}</Text>
+            <SealImage b={b} size={136} />
+            <Text style={{ color: palette.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: 20, letterSpacing: -0.4 }}>{b.height.toLocaleString("en-US")}</Text>
+            <Text style={{ color: palette["text-secondary"], fontSize: 13 }}>{utc(b.timestamp).slice(0, 10)}</Text>
           </Pressable>
         ))}
       </View>

@@ -201,6 +201,7 @@ function useAutoLock(active: boolean, minutes: number, lock: () => void) {
 function Shell({ session, settings, onSettings, onLock, onForget }: { session: Session; settings: Settings; onSettings: (s: Settings) => void; onLock: () => void; onForget: () => Promise<void> }) {
   const { route, go } = useRoute();
   const chain = useChain();
+  const navSlot = useSlot("w-nav");
   const slot = useSlot("w-actions");
   const acctSlot = useSlot("w-account");
   const narrow = useNarrow();
@@ -216,21 +217,26 @@ function Shell({ session, settings, onSettings, onLock, onForget }: { session: S
             slot,
           )
         : null}
-      <nav className="w-nav" aria-label="Wallet">
-        <ul>
-          {NAV.map((n) => {
-            const current = route.view === n.view;
-            return (
-              <li key={n.view}>
-                <a href={hrefOf(n.view)} className="w-nav__link" aria-current={current ? "page" : undefined} data-testid={`nav-${n.view}`}>
-                  <Icon name={n.icon} size={20} />
-                  <span>{n.label}</span>
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
+      {navSlot
+        ? createPortal(
+            <nav className="w-nav" aria-label="Wallet">
+              <ul>
+                {NAV.map((n) => {
+                  const current = route.view === n.view;
+                  return (
+                    <li key={n.view}>
+                      <a href={hrefOf(n.view)} className="w-nav__link" aria-current={current ? "page" : undefined} data-testid={`nav-${n.view}`}>
+                        <Icon name={n.icon} size={20} />
+                        <span>{n.label}</span>
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>,
+            navSlot,
+          )
+        : null}
       <div className="w-main" data-view={route.view}>
         {narrow ? (
           <div className="w-switch-row">

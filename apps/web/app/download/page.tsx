@@ -1,7 +1,7 @@
 // Download (master brief §5, ADR 0070): every file with its SHA-256 and minisign signature, the signing key, how to
 // check a file, and the first-launch warnings of unsigned installers. The visitor's system is read from the User-Agent
 // on the server, so the page needs no script. When no release is published the page says so and shows no file. The key shown is the
-// mainnet site signing key (lib/release.ts); the link tool of the testnet program is shared in the link channel, not listed here.
+// mainnet site signing key (lib/release.ts).
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
@@ -9,23 +9,12 @@ import Link from "next/link";
 import { Hash } from "@swanomaly/ui/components";
 import { t } from "@swanomaly/i18n";
 
-import { ButtonLink, Callout, Code, Page, Section, StatusChip } from "@/components/blocks";
-import { DeviceArt, DownloadArt } from "@/components/LaunchArt";
+import { ButtonLink, Callout, Code, Page, PageHero, Section, StatusChip } from "@/components/blocks";
 import { RELEASE_KEY_ID, RELEASE_PUBLIC_KEY, loadRelease, megabytes, platformOf, type Platform, type ReleaseFile } from "@/lib/release";
 import { companion } from "@/lib/site";
 
-import "../wow.css";
-
 export const metadata: Metadata = { title: "Download", description: "Swanomaly downloads with their SHA-256 checksums and signatures, and how to check a file before you open it." };
 export const dynamic = "force-dynamic";
-
-const PLATFORM_NAME: Record<Platform, string> = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android" };
-
-const WAITING = [
-  { kind: "laptop", tag: "Windows, Linux", title: "Desktop app and miner", text: "The wallet and the miner for your computer, as installers and archives, signed with our own key.", state: "Waiting for the first signed release" },
-  { kind: "phone", tag: "Android", title: "Android app", text: "Your wallet on your phone. Planned as a signed APK from this site, not from a store.", state: "Not available yet" },
-  { kind: "browser", tag: "Any browser", title: "Web wallet", text: "Needs no download: it opens in your browser, and works on iPhone too.", state: "Opens in your browser" },
-] as const;
 
 function FileRow({ f }: { f: ReleaseFile }) {
   return (
@@ -36,7 +25,7 @@ function FileRow({ f }: { f: ReleaseFile }) {
         </a>
         <div className="sub">{f.name}</div>
       </td>
-      <td className="num">{t("web.download.mb", { size: megabytes(f.size) })}</td>
+      <td className="num">{f.size < 100_000 ? `${Math.max(1, Math.round(f.size / 1024))} KB` : t("web.download.mb", { size: megabytes(f.size) })}</td>
       <td>
         <Hash value={f.sha256} kind="hash" head={10} tail={8} />
       </td>
@@ -53,7 +42,10 @@ export default async function Download() {
   const [release, ua] = await Promise.all([loadRelease(), headers().then((h) => h.get("user-agent"))]);
   const platform = platformOf(ua);
   // The node's side files (genesis, data, network) stay in the table below and are never offered as the visitor's download.
-  const mine = release?.files.filter((f) => f.platform === platform && !["app-update", "genesis", "node-data", "network"].includes(f.kind)) ?? [];
+  const forNode = (f: ReleaseFile) => ["app-update", "genesis", "node-data", "network"].includes(f.kind);
+  const mine = release?.files.filter((f) => f.platform === platform && !forNode(f)) ?? [];
+  // The programs first, system by system, then the files a node needs.
+  const files = [...(release?.files ?? [])].sort((a, b) => Number(forNode(a)) - Number(forNode(b)) || b.platform.localeCompare(a.platform));
   const wallet = companion("wallet");
   // Instructions for a system appear only when the release holds a file for it; what it does not hold is said to be unavailable.
   const holds = (system: Platform) => release?.files.some((f) => f.platform === system) ?? false;
@@ -65,41 +57,22 @@ export default async function Download() {
   ].filter(Boolean);
   return (
     <Page>
-      <header className="lp-hero grain vignette">
-        <div className="lp-hero-inner">
-          <div className="lp-copy">
-            <p className="t-eyebrow enter">Download</p>
-            <h1 className="t-page enter enter-1">{t("web.download.title")}</h1>
-            <p className="t-lead enter enter-2">{t("web.download.intro")}</p>
-            <ul className="lp-badges enter enter-2" role="list">
-              <li>SHA-256 for every file</li>
-              <li>Signed with one published key</li>
-              <li>The same checks on every system</li>
-            </ul>
-            <div className="actions enter enter-3">
-              {mine.length ? (
-                mine.map((f) => (
-                  <a key={f.name} href={f.url} download className="swn-btn" data-variant="primary" data-size="lg">
-                    <span className="swn-btn__label">{t("web.download.downloadFile", { label: f.label })}</span>
-                  </a>
-                ))
-              ) : (
-                <ButtonLink href="#files" variant="primary" arrow>
-                  See what is available
-                </ButtonLink>
-              )}
-              <ButtonLink href="#check" variant="secondary">
-                Check a file
-              </ButtonLink>
-            </div>
-          </div>
-          <div className="lp-art enter enter-2">
-            <DownloadArt />
-          </div>
-        </div>
-      </header>
+      <PageHero title={t("web.download.title")} lead={t("web.download.intro")} scene={{ kind: "sim", sim: 0, group: "earth" }} hint="An animated illustration of one simulation, tropical cyclone intensity.">
+        {mine.length ? (
+          mine.map((f, i) => (
+            <a key={f.name} href={f.url} download className={i ? "v-btn" : "v-btn is-primary"}>
+              {t("web.download.downloadFile", { label: f.label })}
+            </a>
+          ))
+        ) : (
+          <ButtonLink href="#files">See the files</ButtonLink>
+        )}
+        <ButtonLink href="#check" variant="secondary">
+          Check a file
+        </ButtonLink>
+      </PageHero>
 
-      <Section id="files" eyebrow="Files" title={release ? t("web.download.allFiles") : "Signed builds are on their way"}>
+      <Section id="files" title={release ? t("web.download.allFiles") : "The list of files does not load right now"} wide>
         {release ? (
           <>
             <p className="mine-state">
@@ -108,22 +81,7 @@ export default async function Download() {
             </p>
             {missing.length ? <p>Not available yet: {missing.join(", ")}.</p> : null}
             {hiveos ? <p>The HiveOS archive is not yet tested on a real rig. Graphics cards need the NVIDIA Turing generation or newer: GTX 10xx and older cards have no engine.</p> : null}
-            {mine.length ? (
-              <div className="reco">
-                <p className="t-eyebrow">
-                  {t("web.download.recommended")}
-                  {platform ? ` · ${PLATFORM_NAME[platform]}` : ""}
-                </p>
-                <div className="actions">
-                  {mine.map((f) => (
-                    <a key={f.name} href={f.url} download className="swn-btn" data-variant="primary" data-size="lg">
-                      <span className="swn-btn__label">{t("web.download.downloadFile", { label: f.label })}</span>
-                    </a>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-            <div className="table-scroll" tabIndex={0} role="region" aria-label="All files">
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Table of all files">
               <table className="ledger">
                 <caption className="sr-only">Files of the published release</caption>
                 <thead>
@@ -151,47 +109,28 @@ export default async function Download() {
           </>
         ) : (
           <>
-            <ul className="devices" role="list">
-              {WAITING.map((d) => (
-                <li key={d.title} className="device">
-                  <div className="device-art">
-                    <DeviceArt kind={d.kind} />
-                  </div>
-                  <p className="t-eyebrow">{d.tag}</p>
-                  <h3>{d.title}</h3>
-                  <p>{d.text}</p>
-                  <p className="device-state">{d.state}</p>
-                </li>
-              ))}
-            </ul>
             <p>
-              Nothing is offered here until it is signed. {t("web.download.none")} The mining guide shows what each system needs, and the checks below work the same for every file once it appears.{" "}
+              No file is shown until its signed list can be read. {t("web.download.none")} The checks below work the same for every file.{" "}
               <Link href="/mine">Open the mining guide</Link>.
             </p>
           </>
         )}
-        <Callout tone="note" title="The testnet program’s link tool is not on this page">
-          <p>
-            The signed <code>swanomaly-link</code> tool, which links a testnet address to a mainnet address, is shared in the link channel, not here, and it is not signed with the
-            key below. How to get it, check it and use it is on the <Link href="/testnet#link">testnet program page</Link>.
-          </p>
-        </Callout>
       </Section>
 
-      <Section id="node" eyebrow="Operators" title="Run your own node">
+      <Section id="node" title="Run your own node">
         <p>
           A full node checks every block on your own computer. Which files it needs and how to start it: <Link href="/run-a-node">run your own node</Link>.
         </p>
       </Section>
 
-      <Section id="key" eyebrow="Trust" title={t("web.download.keyTitle")}>
+      <Section id="key" title={t("web.download.keyTitle")}>
         <p>{t("web.download.keyBody", { keyId: RELEASE_KEY_ID })}</p>
         <Code label={`Minisign public key · ${RELEASE_KEY_ID}`} copyLabel="the signing key" wrap>
           {RELEASE_PUBLIC_KEY}
         </Code>
       </Section>
 
-      <Section id="check" eyebrow="Verify" title={t("web.download.verifyTitle")} lead={t("web.download.verifyIntro")}>
+      <Section id="check" title={t("web.download.verifyTitle")} lead={t("web.download.verifyIntro")}>
         <h3>{t("web.download.verifyWindows")}</h3>
         <Code label="PowerShell" copyLabel="the Windows check commands">{`Get-FileHash .\\<file> -Algorithm SHA256\nminisign -Vm <file> -P ${RELEASE_PUBLIC_KEY}`}</Code>
         {holds("macos") ? (
@@ -207,7 +146,7 @@ export default async function Download() {
         </Callout>
       </Section>
 
-      <Section id="warnings" eyebrow="First launch" title={t("web.download.warningsTitle")} lead={t("web.download.warningsIntro")}>
+      <Section id="warnings" title={t("web.download.warningsTitle")} lead={t("web.download.warningsIntro")}>
         <ul>
           <li>{t("web.download.warnWindows")}</li>
           {holds("macos") ? <li>{t("web.download.warnMac")}</li> : null}

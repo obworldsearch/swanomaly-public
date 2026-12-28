@@ -15,7 +15,7 @@ const fresh = () => ({
   config: { network: "mainnet", node: "http://localhost:28546", api: "http://localhost:38550", wallet_address: HYBRID, pool: null, classical_address: CLASSICAL, payout_address: null, local_node: false, mine_at_sign_in: false, help_network: false, help_manual: false, help_port: 18600, help_max_peers: 16, help_upload_mb: 200, power: "balanced", theme: "ink", onboarded: true, benchmark: 48200 },
   wallet: { exists: true, unlocked: false, address: HYBRID, classical_address: CLASSICAL, payout_only: null },
   running: true, started: now(), attempts: 412_000, shares: 9, verified: 8, blocks: 0, last: null,
-  height: 3_000, table: [1003, 1], bits: 1_441_792, ai: "scored", engine: "mixed",
+  height: 3_000, table: [1004, 1], bits: 1_441_792, ai: "scored", engine: "mixed",
   gpus: true, nodeDown: false, pausedHeat: false, error: null, noEarnings: false, noLogs: false, classicalFunds: true,
   devSettings: { cpu_enabled: true, cpu_temp_limit_c: 85, gpu_enabled: true, gpu_power_limit_w: 180, gpu_temp_limit_c: 83 },
 });
@@ -121,7 +121,7 @@ const ago = (s) => new Date(Date.now() - s * 1000).toISOString().replace(/\.\d+Z
 const LOGS = [
   [1200, "INFO miner started on mainnet with 4 threads"],
   [1198, "INFO connected to http://localhost:28546, height 2998"],
-  [1180, "INFO table 1003 v1 drawn for block 2999"],
+  [1180, "INFO table 1004 v1 drawn for block 2999"],
   [1040, "INFO share sent, accepted by the node"],
   [780, "WARN node answered slowly (2.4 s); retrying"],
   [540, "INFO share sent, accepted by the node"],

@@ -7,6 +7,8 @@ import { Path, Svg } from "react-native-svg";
 
 import { chunkAddress } from "@swanomaly/wallet";
 
+import type { SceneKind } from "./dots.ts";
+import { Stage } from "./Stage.tsx";
 import { DISPLAY, MONO, RADIUS, SPACE, usePalette } from "./theme.ts";
 import { useReducedMotion } from "./motion.tsx";
 
@@ -50,14 +52,24 @@ export function Icon({ name, size = 20, color }: { name: IconName; size?: number
 
 /* ---------- text ---------- */
 
-export function H1({ children, lead }: { children: ReactNode; lead?: string }) {
+/** The title of a screen. With a `scene` it stands on the dark stage at the top, with the way back over the scene. */
+export function H1({ children, lead, scene, back }: { children: ReactNode; lead?: string; scene?: SceneKind; back?: { label: string; onPress: () => void } }) {
+  if (!scene) return <Title lead={lead}>{children}</Title>;
+  return (
+    <Stage kind={scene} top={176} above={back ? <Button kind="ghost" icon="left" label={back.label} onPress={back.onPress} /> : null}>
+      <Title lead={lead}>{children}</Title>
+    </Stage>
+  );
+}
+
+function Title({ children, lead }: { children: ReactNode; lead?: string | undefined }) {
   const p = usePalette();
   return (
-    <View style={{ gap: SPACE[8], marginBottom: SPACE[4] }}>
-      <Text style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: 30, lineHeight: 36, letterSpacing: -0.6 }} accessibilityRole="header" aria-level={1}>
+    <View style={{ gap: SPACE[12] }}>
+      <Text style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: 42, lineHeight: 45, letterSpacing: -1.5 }} accessibilityRole="header" aria-level={1}>
         {children}
       </Text>
-      {lead ? <Text style={{ color: p["text-secondary"], fontSize: 16, lineHeight: 24 }}>{lead}</Text> : null}
+      {lead ? <Text style={{ color: p["text-secondary"], fontSize: 17, lineHeight: 25 }}>{lead}</Text> : null}
     </View>
   );
 }
@@ -80,20 +92,22 @@ export function Body({ children, muted, mono, testID, small, strong }: { childre
   );
 }
 
-/** A small capital label above a value. */
+/** A small label above a value. */
 export function Eyebrow({ children }: { children: ReactNode }) {
   const p = usePalette();
-  return <Text style={{ color: p["text-secondary"], fontSize: 12, letterSpacing: 1.2, textTransform: "uppercase", fontWeight: "600" }}>{children}</Text>;
+  return <Text style={{ color: p["text-secondary"], fontSize: 14, lineHeight: 20 }}>{children}</Text>;
 }
 
 /* ---------- surfaces ---------- */
 
+/** One part of a screen: a thin line, a title, and room. Only a warning gets a frame. */
 export function Card({ title, children, tone }: { title?: string; children: ReactNode; tone?: "danger" | "warning" }) {
   const p = usePalette();
+  const frame = tone ? { borderWidth: 1, borderColor: tone === "danger" ? p.danger : p.warning, borderRadius: RADIUS.lg, padding: SPACE[20] } : { borderTopWidth: 1, borderTopColor: p.hairline, paddingTop: SPACE[24], paddingBottom: SPACE[8] };
   return (
-    <View style={{ backgroundColor: p.surface, borderColor: tone ? (tone === "danger" ? p.danger : p.warning) : p.hairline, borderWidth: 1, borderRadius: RADIUS.lg, padding: SPACE[16], gap: SPACE[12] }}>
+    <View style={{ ...frame, gap: SPACE[16] }}>
       {title ? (
-        <Text style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: 20, lineHeight: 26, letterSpacing: -0.2 }} accessibilityRole="header" aria-level={2}>
+        <Text style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: 26, lineHeight: 31, letterSpacing: -0.6 }} accessibilityRole="header" aria-level={2}>
           {title}
         </Text>
       ) : null}
@@ -119,7 +133,7 @@ export function Banner({ tone = "info", title, children, action }: { tone?: Tone
   const color = { danger: p.danger, warning: p.warning, success: p.success, info: p["text-secondary"] }[tone];
   const urgent = tone === "danger";
   return (
-    <View accessibilityRole={urgent ? "alert" : undefined} accessibilityLiveRegion={urgent ? "assertive" : "polite"} style={{ flexDirection: "row", gap: SPACE[12], padding: SPACE[12], borderRadius: RADIUS.md, borderWidth: 1, borderColor: color, backgroundColor: p.bg }}>
+    <View accessibilityRole={urgent ? "alert" : undefined} accessibilityLiveRegion={urgent ? "assertive" : "polite"} style={{ flexDirection: "row", gap: SPACE[12], padding: SPACE[16], borderRadius: RADIUS.md, borderWidth: 1, borderColor: color, backgroundColor: p.bg }}>
       <View style={{ paddingTop: 2 }}>
         <Icon name={tone === "success" ? "check" : tone === "info" ? "shield" : "alert"} size={20} color={color} />
       </View>
@@ -192,9 +206,9 @@ export function Button({
       style={({ pressed }) => ({
         backgroundColor: bg,
         opacity: disabled ? 0.45 : pressed ? 0.82 : 1,
-        borderRadius: RADIUS.md,
-        minHeight: 48,
-        paddingHorizontal: SPACE[16],
+        borderRadius: 999,
+        minHeight: kind === "ghost" ? 44 : 54,
+        paddingHorizontal: kind === "ghost" ? 0 : grow ? SPACE[12] : SPACE[20],
         flexDirection: "row",
         gap: SPACE[8],
         alignItems: "center",
@@ -210,7 +224,7 @@ export function Button({
       })}
     >
       {icon ? <Icon name={icon} size={18} color={fg} /> : null}
-      <Text style={{ color: fg, fontWeight: "600", fontSize: 16 }}>{label}</Text>
+      <Text style={{ color: fg, fontWeight: "600", fontSize: 16, flexShrink: 1, textAlign: "center" }}>{label}</Text>
       {iconEnd ? <Icon name={iconEnd} size={18} color={fg} /> : null}
     </Pressable>
   );
@@ -231,7 +245,7 @@ export function Field({
   return (
     <View style={{ gap: SPACE[8] }}>
       <Text style={{ color: p.text, fontWeight: "600", fontSize: 15 }}>{label}</Text>
-      <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: p.bg, borderRadius: RADIUS.md, borderWidth: focus || error ? 2 : 1, borderColor: error ? p.danger : focus ? p.focus : p["control-border"], paddingHorizontal: focus || error ? 11 : 12 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", backgroundColor: p.bg, borderRadius: RADIUS.md, borderWidth: focus || error ? 2 : 1, borderColor: error ? p.danger : focus ? p.focus : p["control-border"], paddingHorizontal: focus || error ? 15 : 16 }}>
         <TextInput
           accessibilityLabel={label}
           autoCapitalize="none"
@@ -246,7 +260,7 @@ export function Field({
             setFocus(false);
             input.onBlur?.(e);
           }}
-          style={[{ flex: 1, color: p.text, minHeight: 48, fontSize: 16, fontFamily: mono ? MONO : undefined, outlineWidth: 0, ...({ outlineStyle: "none" } as object), paddingVertical: 10 }, input.multiline ? { minHeight: rows ? rows * 24 + 20 : 120, textAlignVertical: "top" } : null]}
+          style={[{ flex: 1, color: p.text, minHeight: 52, fontSize: 17, fontFamily: mono ? MONO : undefined, outlineWidth: 0, ...({ outlineStyle: "none" } as object), paddingVertical: 10 }, input.multiline ? { minHeight: rows ? rows * 24 + 20 : 120, textAlignVertical: "top" } : null]}
         />
         {suffix ? <Text style={{ color: p["text-secondary"], fontSize: 14, fontWeight: "600", paddingLeft: SPACE[8] }}>{suffix}</Text> : null}
         {right}
@@ -268,12 +282,12 @@ export function Field({
 export function Segmented<T extends string>({ label, options, value, onChange }: { label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void }) {
   const p = usePalette();
   return (
-    <View accessibilityRole="radiogroup" accessibilityLabel={label} style={{ flexDirection: "row", borderWidth: 1, borderColor: p["control-border"], borderRadius: RADIUS.md, padding: 2, gap: 2 }}>
+    <View accessibilityRole="radiogroup" accessibilityLabel={label} style={{ flexDirection: "row", borderWidth: 1, borderColor: p["control-border"], borderRadius: 27, padding: 3, gap: 2 }}>
       {options.map((o) => {
         const on = o.value === value;
         return (
-          <Pressable key={o.value} accessibilityRole="radio" accessibilityLabel={o.label} accessibilityState={{ checked: on }} aria-checked={on} onPress={() => onChange(o.value)} style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: RADIUS.sm, backgroundColor: on ? p.selected : "transparent" }}>
-            <Text style={{ color: p.text, fontWeight: on ? "600" : "400", fontSize: 15 }}>{o.label}</Text>
+          <Pressable key={o.value} accessibilityRole="radio" accessibilityLabel={o.label} accessibilityState={{ checked: on }} aria-checked={on} onPress={() => onChange(o.value)} style={{ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: 12, paddingVertical: 6, borderRadius: 23, backgroundColor: on ? p.text : "transparent" }}>
+            <Text style={{ textAlign: "center", color: on ? p.bg : p.text, fontWeight: on ? "600" : "400", fontSize: 15 }}>{o.label}</Text>
           </Pressable>
         );
       })}
@@ -345,11 +359,11 @@ export function Words({ phrase }: { phrase: string }) {
   const rows: string[][] = [];
   for (let i = 0; i < words.length; i += 2) rows.push(words.slice(i, i + 2));
   return (
-    <View accessibilityLabel="Recovery phrase" style={{ gap: SPACE[8] }}>
+    <View accessibilityLabel="Recovery phrase">
       {rows.map((row, r) => (
-        <View key={r} style={{ flexDirection: "row", gap: SPACE[8] }}>
+        <View key={r} style={{ flexDirection: "row", gap: SPACE[24] }}>
           {row.map((w, c) => (
-            <View key={c} style={{ flex: 1, flexDirection: "row", gap: SPACE[8], alignItems: "baseline", backgroundColor: p.bg, borderColor: p.hairline, borderWidth: 1, borderRadius: RADIUS.md, paddingHorizontal: 10, paddingVertical: 10 }}>
+            <View key={c} style={{ flex: 1, flexDirection: "row", gap: SPACE[8], alignItems: "baseline", borderBottomColor: p.hairline, borderBottomWidth: 1, paddingVertical: 11 }}>
               <Text style={{ color: p["text-secondary"], fontFamily: MONO, fontSize: 12, width: 20 }}>{r * 2 + c + 1}</Text>
               <Text style={{ color: p.text, fontFamily: MONO, fontSize: 15 }}>{w}</Text>
             </View>
@@ -374,7 +388,7 @@ export function AddressChunks({ address, check, testID }: { address: string; che
           {row.map((g, c) => {
             const edge = check && r * 5 + c === 0 ? true : check && r * 5 + c === groups.length - 1;
             return (
-              <View key={c} style={{ flex: 1, alignItems: "center", paddingVertical: 8, borderRadius: RADIUS.sm, borderWidth: edge ? 2 : 1, borderColor: edge ? p.text : p.hairline, backgroundColor: p.bg }}>
+              <View key={c} style={{ flex: 1, alignItems: "center", paddingVertical: 8, borderRadius: RADIUS.sm, borderWidth: 2, borderColor: edge ? p.text : "transparent", backgroundColor: p.selected }}>
                 <Text style={{ color: p.text, fontFamily: MONO, fontSize: 14, fontWeight: edge ? "700" : "400" }}>{g}</Text>
               </View>
             );

@@ -1,5 +1,5 @@
-import { BlockSkeleton } from "@/components/Skeletons";
+import { PageSkeleton } from "@/components/Skeletons";
 
 export default function Loading() {
-  return <BlockSkeleton />;
+  return <PageSkeleton label="Loading the block" />;
 }

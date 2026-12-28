@@ -9,7 +9,7 @@ Read the [CPU guide](cpu-miner.md) first: the files, the checks and the options 
 
 ## What to expect
 
-All seven launch tables have a CUDA engine. The speed gain differs a lot between tables (from about 4 times to more than 50 times in attempts per second on the one laptop measured; see the table on the mining page of the website). Your figures will differ. These are speeds of one machine, not earnings.
+Every table in the draw has a CUDA engine. The speed gain differs a lot between tables (from about 4 times to more than 50 times in attempts per second on the one laptop measured; see the table on the mining page of the website). Your figures will differ. These are speeds of one machine, not earnings.
 
 Check temperature and power limits yourself; the miner does not overclock or control fans. Electricity and hardware wear are your cost.
 

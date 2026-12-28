@@ -4,38 +4,10 @@
 
 /* ---- Hero ------------------------------------------------------------------------------------------ */
 .t-page { margin: 0; font-family: var(--font-display); font-size: clamp(2.25rem, 1.4rem + 3.5vw, 4.25rem); font-weight: 600; line-height: 1.04; letter-spacing: var(--tracking-display); text-wrap: balance; }
-.phero {
-  position: relative;
-  overflow: hidden;
-  padding-block: clamp(56px, 8vw, 112px) clamp(48px, 6vw, 88px);
-  border-bottom: 1px solid var(--theme-hairline);
-  background:
-    radial-gradient(52% 80% at 82% 20%, color-mix(in srgb, var(--theme-family-water) 9%, transparent), transparent 72%),
-    radial-gradient(40% 70% at 96% 92%, color-mix(in srgb, var(--theme-family-space) 8%, transparent), transparent 74%),
-    radial-gradient(40% 60% at 4% 110%, color-mix(in srgb, var(--color-signal-500) 5%, transparent), transparent 72%),
-    var(--theme-bg);
-}
-[data-theme="paper"] .phero {
-  background:
-    radial-gradient(56% 78% at 80% 14%, rgb(255 255 255 / 0.85), transparent 72%),
-    radial-gradient(40% 70% at 4% 110%, color-mix(in srgb, var(--theme-accent) 5%, transparent), transparent 72%),
-    linear-gradient(180deg, color-mix(in srgb, var(--theme-surface) 62%, var(--theme-bg)), var(--theme-bg));
-  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.6);
-}
-.phero.vignette::before { z-index: 0; }
-.phero-inner { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 22px; }
-.phero-inner > * { max-width: 780px; }
-.phero .t-lead { max-width: 62ch; }
 .pa { position: absolute; inset: 0 0 0 auto; z-index: 1; width: min(66%, 780px); pointer-events: none; -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 42%); mask-image: linear-gradient(90deg, transparent 0, #000 42%); }
-.pa-svg { position: absolute; right: -2%; top: 50%; width: 100%; height: auto; max-height: 120%; transform: translateY(-50%); color: var(--theme-text-secondary); }
-.pa-anomaly circle:first-child { stroke: var(--color-signal-500); }
-.pa-anomaly circle:last-child { fill: var(--color-signal-500); }
-[data-theme="paper"] .pa-anomaly circle:first-child { stroke: var(--theme-accent); }
-[data-theme="paper"] .pa-anomaly circle:last-child { fill: var(--theme-accent); }
 @media (max-width: 719.98px) { .pa { width: 100%; opacity: 0.4; -webkit-mask-image: linear-gradient(180deg, #000 0, transparent 88%); mask-image: linear-gradient(180deg, #000 0, transparent 88%); } }
 @media (prefers-reduced-motion: no-preference) {
-  .pa-anomaly circle:first-child { transform-box: fill-box; transform-origin: center; animation: pa-ring 3.6s ease-out infinite; }
-  @keyframes pa-ring { 0% { transform: scale(0.7); opacity: 0.9; } 100% { transform: scale(1.7); opacity: 0; } }
+  
 }
 
 /* ---- Section body ----------------------------------------------------------------------------------- */
@@ -185,24 +157,8 @@ code:not(pre code) { font-family: var(--font-mono); font-size: 0.88em; backgroun
 .detect svg { color: var(--theme-text); }
 
 /* ---- Error, loading and not found --------------------------------------------------------------------- */
-.state-page { display: grid; min-height: min(70svh, 640px); align-items: center; }
-.state-page .wrap { width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 20px; padding-block: 64px; }
-.state-page .t-lead { max-width: 52ch; }
-.state-code { font: 500 13px/1 var(--font-mono); letter-spacing: 0.08em; color: var(--theme-text-secondary); }
-.state-links { display: grid; width: 100%; max-width: 720px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 8px 0 0; padding: 0; list-style: none; }
-.state-links a { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border: 1px solid var(--card-edge); border-radius: 8px; background: var(--card); color: var(--theme-text); font-weight: 500; text-decoration: none; transition: border-color var(--motion-duration-180) var(--motion-easing-enter), background-color var(--motion-duration-180) var(--motion-easing-enter), transform var(--motion-duration-180) var(--motion-easing-enter); }
-.state-links a:hover { transform: translateY(-2px); border-color: var(--card-edge-hover); background: var(--card-hover); }
-.state-links a:active { transform: none; background: var(--card-press); }
-.lost-sky { position: relative; width: min(100%, 520px); }
-.skeleton-pg { display: flex; flex-direction: column; gap: 16px; }
-.skeleton-pg .skeleton { border-radius: 8px; }
 
 /* ---- Loading skeleton ---------------------------------------------------------------------------------- */
-.sk-eyebrow { height: 14px; width: 140px; }
-.sk-title { height: clamp(44px, 6vw, 68px); width: min(100%, 560px); }
-.sk-lead { height: 52px; width: min(100%, 620px); }
-.sk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; padding-block: 64px; }
-.sk-card { height: 168px; }
 
 /* ---- Mining guide and download ---------------------------------------------------------------------------- */
 .mine-status { display: flex; flex-direction: column; gap: 10px; }
@@ -215,9 +171,6 @@ code:not(pre code) { font-family: var(--font-mono); font-size: 0.88em; backgroun
 .legend i { display: inline-block; width: 12px; height: 8px; margin-left: 6px; border-radius: 2px; }
 .legend i.bar-cpu { background: var(--theme-data-1); }
 .legend i.bar-gpu { background: var(--theme-data-4); }
-.dg-frame { overflow: hidden; border: 1px solid var(--card-edge); border-radius: 8px; background: var(--code-bg); box-shadow: inset 0 1px 0 var(--card-light); padding: 12px; }
-.dg-frame .diagram svg { max-height: 320px; margin-inline: auto; }
-.reco { display: flex; flex-direction: column; gap: 12px; }
 .sub { margin-top: 2px; font: 500 12px/1.4 var(--font-mono); color: var(--theme-text-secondary); }
 .jump { display: flex; flex-wrap: wrap; gap: 8px; }
 .jump a { display: inline-flex; min-height: 36px; align-items: center; padding: 0 14px; border: 1px solid var(--theme-control-border); border-radius: 999px; color: var(--theme-text); font-size: 14px; font-weight: 500; text-decoration: none; transition: background-color var(--motion-duration-120) var(--motion-easing-enter), border-color var(--motion-duration-120) var(--motion-easing-enter); }
@@ -259,16 +212,11 @@ code:not(pre code) { font-family: var(--font-mono); font-size: 0.88em; backgroun
 /* The title band is the first thing painted, so its entrance never starts from nothing: text is painted in the very first frame (at
    a reduced strength) and settles, instead of waiting for a delayed fade from zero. That keeps the largest paint (the lead) in the
    first frame, which is what the loading metrics count. */
-.phero .enter { animation: phero-in 520ms var(--ease-enter) both; }
-.phero .enter-1, .phero .enter-2, .phero .enter-3 { animation-delay: 0ms; }
-@keyframes phero-in { from { opacity: 0.55; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .phero .enter { animation: none; } }
+
 /* The first band sits in the first screen of a phone: its head is painted at once, with no scroll-linked reveal (a reveal that starts
    late there delays the largest paint). Everything further down keeps its reveal. */
-.phero + .pg-s .section-head.reveal { animation: none; }
 /* The film grain is a large image painted over the title band; the loading metrics count it as the page's largest image and wait for
    its (filter-heavy) rasterisation. At 5 % strength it is not worth that on inner pages: the band keeps its gradients and its sky. */
-.phero.grain::after { background-image: none; }
 
 /* Reserves the room of the registry-dependent bands while they stream in, so nothing below jumps. */
 .domains-wait { min-height: 1600px; }

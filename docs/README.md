@@ -1,6 +1,6 @@
 # Documentation
 
-Swanomaly is a proof-of-work chain whose mining work is running simulations of rare events. The mainnet opens on 27 December 2026.
+Swanomaly is a proof-of-work chain whose mining work is running simulations of rare events. The mainnet has been running since 27 December 2026.
 
 | Subject | Document |
 | --- | --- |
@@ -18,7 +18,7 @@ Swanomaly is a proof-of-work chain whose mining work is running simulations of r
 | API and SDK | [`guides/api-sdk.md`](guides/api-sdk.md) |
 | Science | [`guides/science.md`](guides/science.md) |
 | The AI models | [`guides/models.md`](guides/models.md) |
-| The seven domains | [`guides/domains.md`](guides/domains.md) |
+| The simulations and their domains | [`guides/domains.md`](guides/domains.md) |
 | Discovery Engine | [`guides/discovery-engine.md`](guides/discovery-engine.md) |
 | Reproducing results | [`guides/reproduce.md`](guides/reproduce.md) |
 | Protocol upgrades | [`guides/upgrades.md`](guides/upgrades.md) |

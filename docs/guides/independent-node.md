@@ -8,9 +8,9 @@ A node checks every block itself by replaying it. It earns nothing by itself and
 - A correct clock (NTP) and an internet connection. No graphics card.
 - No sizing figure for a long chain has been measured yet: watch your disk, memory and processor.
 
-## Files (published with the launch release)
+## Files
 
-Node program, genesis file, data files of the models (`<table id>.rds`), genesis hash and first peers. Check each against `SHA256SUMS` and its signature.
+From https://swanomaly.org/download: node program, genesis file, data files of the models (`<table id>.rds`), genesis hash and first peers. Check each against `SHA256SUMS` and its signature.
 
 ## Start
 

@@ -165,7 +165,7 @@ export function ScienceScreen() {
 
   if (!view) {
     return (
-      <Page title="Science" subtitle={SCIENCE_NOTICE}>
+      <Page title="Science" subtitle={SCIENCE_NOTICE} scene={{ kind: "haze" }}>
         {error ? <ErrorNote error={error} /> : <Loading />}
       </Page>
     );
@@ -177,7 +177,7 @@ export function ScienceScreen() {
   const number = (text: string) => (text === "" ? 0 : Math.trunc(Number(text)));
 
   return (
-    <Page title="Science" subtitle={SCIENCE_NOTICE}>
+    <Page title="Science" subtitle={SCIENCE_NOTICE} scene={{ kind: "haze" }}>
       {error ? <ErrorNote error={error} /> : null}
       <Status view={view} />
       {/* The app has no way to open a browser: the address is shown and copied. */}

@@ -405,6 +405,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/addresses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every address the chain has shown, in the order they appeared, with its balance at the node's tip. An address is a payout or account string a block or transaction named: one person can use several. While the first scan of a long chain is not finished, complete is false and the list is exact through height only; 503 means the scan has not read its first block yet. */
+        get: {
+            parameters: {
+                query?: {
+                    offset?: number;
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description A page of addresses */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AddressPage"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/supply": {
         parameters: {
             query?: never;
@@ -431,6 +470,45 @@ export interface paths {
                         "application/json": components["schemas"]["Supply"];
                     };
                 };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/supply/{figure}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One supply figure alone, in SWNM with eight decimals, as plain text */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    figure: "circulating" | "total" | "max";
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The figure */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/plain": string;
+                    };
+                };
+                404: components["responses"]["NotFound"];
             };
         };
         put?: never;
@@ -916,6 +994,8 @@ export interface components {
                 table_id: number;
                 reward: number;
                 fees: number;
+                /** @description Paid to the builder of the block for the shares it lists, on top of reward */
+                listing_reward: number;
             }[];
             shares: {
                 height: number;
@@ -986,6 +1066,19 @@ export interface components {
                 timestamp: number;
                 /** @enum {string} */
                 role: "miner" | "share_holder" | "sender" | "recipient";
+            }[];
+        };
+        AddressPage: {
+            height: number;
+            complete: boolean;
+            total: number;
+            offset: number;
+            addresses: {
+                address: string;
+                balance: number | null;
+                spendable: number | null;
+                first_height: number;
+                roles: ("miner" | "share_holder" | "sender" | "recipient")[];
             }[];
         };
         Supply: {

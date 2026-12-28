@@ -1,5 +1,6 @@
 // The public record of a block: what was paid for and where its reward goes (ADR 0140: miners 90%, Development Fund 10%).
 // Only public chain data. The split is drawn as one bar and always listed in words and figures next to it.
+import { Draw, type Shape } from "@/components/Draw";
 import Link from "next/link";
 
 import { Amount } from "@swanomaly/ui/components";
@@ -72,14 +73,17 @@ export function BlockRecord({ block, sharesPaid, listingReward, tables, proof }:
         ) : (
           <>
             {total > 0 ? (
-              <svg className="ex-split-bar" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label="Split of what the block creates: winner, share pool, Development Fund, burned fees">
-                {parts.map((p) => {
+              <Draw
+                className="ex-split-bar"
+                box="0 0 100 8"
+                label="Split of what the block creates: winner, share pool, Development Fund, burned fees"
+                shapes={parts.flatMap((p): Shape[] => {
                   const w = (p.value / total) * 100;
                   const x = at;
                   at += w;
-                  return w > 0 ? <rect key={p.seg} className={`ex-seg-${p.seg}`} x={x} y="0" width={Math.max(0.6, w - 0.4)} height="8" rx="1.5" /> : null;
+                  return w > 0 ? [["rect", { className: `ex-seg-${p.seg}`, x, y: 0, width: Math.max(0.6, w - 0.4), height: 8, rx: 1.5 }]] : [];
                 })}
-              </svg>
+              />
             ) : null}
             <dl className="ex-rewards">
               {rewards.map((x) => (

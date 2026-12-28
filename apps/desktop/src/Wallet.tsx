@@ -81,6 +81,7 @@ export function WalletScreen({ state, onState }: Props) {
   return (
     <Page
       title="Wallet"
+      scene={{ kind: "seal" }}
       subtitle="Balance, receive and send. Payments are always reviewed before they leave."
       actions={
         <Badge icon="lock" tone="neutral">

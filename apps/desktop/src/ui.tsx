@@ -3,27 +3,39 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Banner, Button, Icon, type IconName } from "@swanomaly/ui/components";
 
+import { type SceneSpec, Stage } from "@swanomaly/ui/stage";
+
 import { explainError } from "./advice.ts";
 
-/** A screen: title, one sentence about it, actions on the right, then the content. */
-export function Page({ title, subtitle, actions, children, wide }: { title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; wide?: boolean }) {
+/** A screen: title, one sentence about it, actions, then the content. With a `scene`, the title stands in front of it. */
+export function Page({ title, subtitle, actions, children, scene, sceneKey }: { title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; scene?: SceneSpec; sceneKey?: string }) {
+  const head = (
+    <header className="dk-head">
+      <div className="dk-head__text">
+        <h1 className="dk-h1" tabIndex={-1} data-page-title="">
+          {title}
+        </h1>
+        {subtitle ? <p className="dk-sub">{subtitle}</p> : null}
+      </div>
+      {actions ? <div className="dk-head__actions">{actions}</div> : null}
+    </header>
+  );
   return (
-    <div className="dk-page" data-wide={wide || undefined}>
-      <header className="dk-head">
-        <div className="dk-head__text">
-          <h1 className="dk-h1" tabIndex={-1} data-page-title="">
-            {title}
-          </h1>
-          {subtitle ? <p className="dk-sub">{subtitle}</p> : null}
-        </div>
-        {actions ? <div className="dk-head__actions">{actions}</div> : null}
-      </header>
-      {children}
+    <div className="dk-page">
+      {scene ? (
+        <Stage scene={scene} sceneKey={sceneKey} size="band" className="dk-band">
+          {head}
+        </Stage>
+      ) : null}
+      <div className="dk-body">
+        {scene ? null : head}
+        {children}
+      </div>
     </div>
   );
 }
 
-/** A panel with a hairline border. `title` is a level-2 heading. */
+/** A part of a screen, opened by a hairline. `title` is a level-2 heading. */
 export function Card({ title, description, actions, children, className = "", as: As = "section", testId, tone }: { title?: string; description?: ReactNode; actions?: ReactNode; children?: ReactNode; className?: string; as?: "section" | "div" | "article"; testId?: string; tone?: "warning" | "danger" | "info" }) {
   return (
     <As className={`dk-card ${className}`} data-testid={testId} data-tone={tone}>

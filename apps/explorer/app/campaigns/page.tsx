@@ -6,7 +6,7 @@ import Link from "next/link";
 
 import { Amount, EmptyState } from "@swanomaly/ui/components";
 
-import { Crumbs } from "@/components/Crumbs";
+import { PageHead } from "@/components/PageHead";
 import { DataTable, type Col } from "@/components/DataTable";
 import { serverFetch } from "@/lib/api";
 import { figure } from "@/lib/format";
@@ -46,15 +46,16 @@ async function running(): Promise<Campaign[] | null> {
 export default async function Campaigns() {
   const campaigns = await running();
   return (
-    <div className="ex-main">
-      <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Campaigns" }]} />
-      <header>
-        <h1 className="t-headline">Campaigns{campaigns ? ` (${figure(campaigns.length)})` : ""}</h1>
-        <p className="t-lead">
-          A sponsorship adds draw weight to one table for a number of blocks, so more blocks are won on it. Half of what the sponsor sends is burned, the other half is
-          released to the miners of the blocks won on that table; what is left at the end goes to the share pool of the last block. Only running campaigns are listed: the chain removes the record when a campaign ends.
+    <>
+      <PageHead
+        crumbs={[{ label: "Overview", href: "/" }, { label: "Blocks", href: "/blocks" }, { label: "Campaigns" }]}
+        title="Campaigns"
+        lede={`${campaigns ? `${campaigns.length === 0 ? "None" : figure(campaigns.length)} running now. ` : ""}A sponsorship adds draw weight to one simulation for a number of blocks, so more blocks are won on it.`}
+      />
+      <div className="v-sec is-tight v-in">
+        <p className="v-lede">
+          Half of what the sponsor sends is burned, the other half is released to the miners of the blocks won on that table; what is left at the end goes to the share pool of the last block. Only running campaigns are listed: the chain removes the record when a campaign ends.
         </p>
-      </header>
       {campaigns === null ? (
         <LoadError title="The campaigns did not load" headingLevel={2}>
           The explorer could not reach the public API. Reload the page to try again.
@@ -66,6 +67,7 @@ export default async function Campaigns() {
       ) : (
         <DataTable caption="Running campaigns" columns={COLUMNS} rows={campaigns} getKey={(c) => c.id} density="compact" />
       )}
-    </div>
+      </div>
+    </>
   );
 }

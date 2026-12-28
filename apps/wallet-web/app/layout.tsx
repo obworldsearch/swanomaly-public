@@ -10,6 +10,7 @@ import { Logo } from "@swanomaly/ui/react";
 
 import interLatin from "../../../packages/ui/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2";
 import groteskLatin from "../../../packages/ui/node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2";
+import { Frame } from "../components/Frame.tsx";
 import { ThemeButton } from "../components/ThemeButton.tsx";
 import { mainnetState } from "../lib/mainnet.ts";
 import { networkLabel } from "../lib/network.ts";
@@ -57,29 +58,36 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <a href="#main" className="w-skip">
           Skip to content
         </a>
-        <MainnetBanner initial={mainnet} />
-        <header className="w-header">
-          <div className="w-header__inner">
-            <Logo label="Wallet" size="md" />
-            <span className="w-net" data-network={network}>{networkLabel(network as "mainnet" | "testnet" | "devnet")}</span>
-            <div className="w-header__end">
-              <div id="w-account" />
-              <div id="w-actions" />
-              <ThemeButton />
+        <Frame>
+          <MainnetBanner initial={mainnet} />
+          <header className="w-header" data-theme="ink">
+            <div className="w-header__inner">
+              <Logo label="Wallet" size="md" />
+              {network === "mainnet" ? null : (
+                <span className="w-net" data-network={network}>
+                  {networkLabel(network as "testnet" | "devnet")}
+                </span>
+              )}
+              <div id="w-nav" />
+              <div className="w-header__end">
+                <div id="w-account" />
+                <div id="w-actions" />
+                <ThemeButton />
+              </div>
             </div>
-          </div>
-        </header>
-        <main id="main" className="w-page">
-          {children}
-        </main>
-        <footer className="w-footer">
-          <p>Non-custodial: keys never leave this browser. For everyday amounts; keep savings in the desktop or mobile wallet.</p>
-          <p>
-            <a className="w-link" href={process.env.SWANOMALY_DISCOVERY_URL ?? SCIENCE_EXPLORER_URL}>
-              Science explorer: the public scientific results
-            </a>
-          </p>
-        </footer>
+          </header>
+          <main id="main" className="w-page">
+            {children}
+          </main>
+          <footer className="w-footer">
+            <p>Your keys never leave this browser. Use this wallet for everyday amounts, and keep savings in the desktop app.</p>
+            <p>
+              <a className="w-link" href={process.env.SWANOMALY_DISCOVERY_URL ?? SCIENCE_EXPLORER_URL}>
+                See the public scientific results
+              </a>
+            </p>
+          </footer>
+        </Frame>
       </body>
     </html>
   );

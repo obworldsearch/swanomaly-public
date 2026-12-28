@@ -1,6 +1,6 @@
 # The AI models
 
-The launch build carries seven models that learn with the mined tables, and an eighth, training-only model (SPA-10), approved on 26 December 2026; the genesis file of the network is what decides.
+The genesis wrote eight models: seven that learn with a mined table, and a training-only one (SPA-10). The model of ATM-03 has been paused since that table left the draw at block 302, so seven learn today.
 
 ## How they are trained
 
@@ -9,13 +9,13 @@ The launch build carries seven models that learn with the mined tables, and an e
 - A step is a small integer computation: 32 records drawn from the training file by a seed taken from the parent block.
 - Each model is a logistic regression or a network with one hidden layer, at most about a hundred parameters.
 - The data file is fixed at genesis and its hash is in the chain state. A node without the right file stops.
-- Every block also scores the model on a few held-out records. Scores are summed over windows of 720 blocks and compared with the constant answer "the average rate of the training data". There is no score before the first window closes.
+- Every block also scores the model on a few held-out records. Scores are summed over windows of 720 blocks and compared with the constant answer "the average rate of the training data". The first window closes at block 1,439; from then on the explorer shows every closed one.
 
 ## The models
 
 | Table | Question | Data | Training / held-out records | Inputs | Parameters |
 | --- | --- | --- | --- | --- | --- |
-| ATM-03 | 25.4 mm of rain or more the next day at a station? | NOAA GHCN-Daily (US) | 60,970 / 15,349 | 7 | 73 |
+| ATM-03 (paused) | 25.4 mm of rain or more the next day at a station? | NOAA GHCN-Daily (US) | 60,970 / 15,349 | 7 | 73 |
 | ATM-04 | A cyclone gains 30 kt or more in 24 h? | NOAA HURDAT2 | 15,269 / 9,861 | 5 | 57 |
 | SWX-01 | Kp reaches 5 within 24 h? | NASA OMNI2; GFZ Kp (CC BY 4.0) | 76,245 / 28,915 | 5 | 6 |
 | SWX-04 | Was a Kepler candidate confirmed or rejected? | Lissauer et al. 2024 (CC BY 4.0) | 5,504 / 1,297 | 10 | 97 |

@@ -1,31 +1,5 @@
-// Recorded blocks, shown only when the live chain cannot be reached, and always labelled as a replay.
-// They are real blocks of a recorded devnet run (the acceptance recording, tools/acceptance/fixtures.json),
-// not figures made up for the page: height, table, seconds since the first block of the recording, rarity in bits.
-// The page never presents them as the live chain and never turns them into a "current height".
-
-const clampMs = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
-
-export const REPLAY_LABEL = "Replay of recorded blocks";
-export const REPLAY_NOTE = "The live chain cannot be reached from here, so this is a replay of blocks recorded on a development network. It is not live.";
-
-/** [height, table id, seconds after the first recorded block, rarity in bits]. Oldest first. */
-export const RECORDED_BLOCKS: ReadonlyArray<readonly [height: number, tableId: number, at: number, rarityBits: number]> = [
-  [33, 1011, 0, 9.43],
-  [34, 8002, 7, 9.62],
-  [35, 10001, 24, 9.5],
-  [36, 1003, 24, 9.18],
-  [37, 1003, 27, 9.37],
-  [38, 14001, 28, 9.18],
-  [39, 1003, 29, 9.56],
-  [40, 6008, 54, 9.43],
-  [41, 23012, 56, 9.81],
-  [42, 1003, 56, 9.81],
-  [43, 1004, 65, 9.37],
-  [44, 4001, 74, 9.25],
-  [45, 23012, 86, 10],
-  [46, 4001, 86, 9.37],
-  [47, 1003, 92, 10],
-];
+// Blocks recorded on a development network (tools/acceptance/fixtures.json), for "Watch a proof replayed". Real recorded values, never
+// presented as the live chain; the page says so.
 
 /** The last recorded block in full, for the proof panel of the replay state. */
 export const RECORDED_TIP = {
@@ -37,31 +11,6 @@ export const RECORDED_TIP = {
   rarityBits: "10.00",
   difficultyBits: "12.02",
 } as const;
-
-export interface ReplayStep {
-  /** Milliseconds after the replay starts. */
-  at: number;
-  height: number;
-  tableId: number;
-  rarityBits: number;
-}
-
-/** The recorded blocks as a timeline, with each gap kept between `minGap` and `maxGap` ms so the replay neither stalls nor floods. */
-export function replayTimeline(
-  recorded: ReadonlyArray<readonly [number, number, number, number]>,
-  minGap = 2600,
-  maxGap = 7000,
-): ReplayStep[] {
-  const out: ReplayStep[] = [];
-  let at = 0;
-  let prev: number | null = null;
-  for (const [height, tableId, seconds, rarityBits] of recorded) {
-    if (prev !== null) at += clampMs((seconds - prev) * 1000, minGap, maxGap);
-    out.push({ at, height, tableId, rarityBits });
-    prev = seconds;
-  }
-  return out;
-}
 
 /** A recorded block in full, for the "Watch a proof replayed" piece. */
 export interface RecordedProof {

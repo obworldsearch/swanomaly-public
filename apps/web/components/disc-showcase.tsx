@@ -15,7 +15,6 @@ export function DiscShowcase({ showcase: s, signOff }: { showcase: Showcase; sig
     <Band
       id="showcase"
       tone="sunk"
-      eyebrow="Shown on purpose"
       title={s.title}
       lead={s.summary}
     >

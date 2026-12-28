@@ -39,6 +39,23 @@ export function useReducedMotion(): boolean {
   return reduced;
 }
 
+/** Whether this window is the one in use, live. */
+export function useFocused(): boolean {
+  const [focused, setFocused] = useState(() => typeof document === "undefined" || document.hasFocus());
+  useEffect(() => {
+    const read = () => setFocused(document.hasFocus() && !document.hidden);
+    window.addEventListener("focus", read);
+    window.addEventListener("blur", read);
+    document.addEventListener("visibilitychange", read);
+    return () => {
+      window.removeEventListener("focus", read);
+      window.removeEventListener("blur", read);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, []);
+  return focused;
+}
+
 /** `navigator.onLine`, live. */
 export function useOnline(): boolean {
   const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));

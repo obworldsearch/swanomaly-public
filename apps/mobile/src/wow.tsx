@@ -1,9 +1,8 @@
-// The look of the mobile wallet beyond the plain building blocks of ui.tsx: the aurora behind a live balance, the hero card, the
-// block pulse, the account switcher, the sparkline and the seal of the block that holds a payment. Colours, radii and spacing come
+// The look of the mobile wallet beyond the plain building blocks of ui.tsx (the scenes are in Stage.tsx): the block pulse, the account switcher, the sparkline and the seal of the block that holds a payment. Colours, radii and spacing come
 // from the token themes; every moving part has a still version for reduced motion that carries the same information.
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
-import { Circle, Defs, LinearGradient, Path, RadialGradient, Stop, Svg, SvgXml } from "react-native-svg";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Animated, Easing, Pressable, Text, View } from "react-native";
+import { Circle, Defs, LinearGradient, Path, Stop, Svg, SvgXml } from "react-native-svg";
 
 import { renderSvg, sealParams } from "@swanomaly/seal";
 import { sparkPath } from "@swanomaly/ui";
@@ -15,60 +14,7 @@ import type { Ctx } from "./ctx.ts";
 import { moneyShort } from "./money.ts";
 import { Stamp, useReducedMotion } from "./motion.tsx";
 import { DISPLAY, MONO, PALETTES, RADIUS, SPACE, usePalette } from "./theme.ts";
-import { Icon, type IconName } from "./ui.tsx";
-
-/* ---------- light ---------- */
-
-/** The aurora behind a screen: one soft pool of the live colour at the top. Decorative, still, never behind text that needs contrast on its own. */
-export function Backdrop({ strength = 1 }: { strength?: number }) {
-  const p = usePalette();
-  const dark = p === PALETTES.ink;
-  const live = dark ? 0.16 : 0.22;
-  return (
-    <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, { overflow: "hidden" }]}>
-      <Svg width="100%" height={420} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
-        <Defs>
-          <RadialGradient id="aur" cx="30" cy="-6" rx="78" ry="62" gradientUnits="userSpaceOnUse">
-            <Stop offset="0" stopColor={p.live} stopOpacity={live * strength} />
-            <Stop offset="1" stopColor={p.live} stopOpacity={0} />
-          </RadialGradient>
-          <RadialGradient id="aur2" cx="104" cy="14" rx="52" ry="40" gradientUnits="userSpaceOnUse">
-            <Stop offset="0" stopColor={p.accent} stopOpacity={(dark ? 0.1 : 0.07) * strength} />
-            <Stop offset="1" stopColor={p.accent} stopOpacity={0} />
-          </RadialGradient>
-        </Defs>
-        <Path d="M0 0H100V100H0Z" fill="url(#aur)" />
-        <Path d="M0 0H100V100H0Z" fill="url(#aur2)" />
-      </Svg>
-    </View>
-  );
-}
-
-/** A card that holds the one figure a screen is about: a pool of light inside it, a hairline around it. */
-export function Hero({ children, live }: { children: ReactNode; live?: boolean }) {
-  const p = usePalette();
-  return (
-    <View style={{ backgroundColor: p.surface, borderColor: p.hairline, borderWidth: 1, borderRadius: RADIUS.lg, padding: SPACE[20], gap: SPACE[16], overflow: "hidden" }}>
-      <View pointerEvents="none" style={[StyleSheet.absoluteFill]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
-          <Defs>
-            <RadialGradient id="heroGlow" cx="86" cy="-4" rx="70" ry="60" gradientUnits="userSpaceOnUse">
-              <Stop offset="0" stopColor={live ? p.live : p["text-secondary"]} stopOpacity={live ? 0.2 : 0.08} />
-              <Stop offset="1" stopColor={live ? p.live : p["text-secondary"]} stopOpacity={0} />
-            </RadialGradient>
-            <LinearGradient id="heroEdge" x1="0" y1="0" x2="0" y2="1">
-              <Stop offset="0" stopColor={p.text} stopOpacity={0.05} />
-              <Stop offset="0.35" stopColor={p.text} stopOpacity={0} />
-            </LinearGradient>
-          </Defs>
-          <Path d="M0 0H100V100H0Z" fill="url(#heroGlow)" />
-          <Path d="M0 0H100V100H0Z" fill="url(#heroEdge)" />
-        </Svg>
-      </View>
-      {children}
-    </View>
-  );
-}
+import { Icon } from "./ui.tsx";
 
 /* ---------- live ---------- */
 
@@ -137,7 +83,7 @@ const CAPTION: Record<AccountKind, string> = {
 export function AccountSwitcher({ value, onChange, addresses, balances }: { value: AccountKind; onChange: (k: AccountKind) => void; addresses: Record<AccountKind, string>; balances: Record<AccountKind, number | null> }) {
   const p = usePalette();
   return (
-    <View style={{ gap: SPACE[8] }}>
+    <View style={{ gap: SPACE[12] }}>
     <View accessibilityRole="radiogroup" accessibilityLabel="Account" style={{ flexDirection: "row", gap: SPACE[8] }}>
       {(["hybrid", "classical"] as const).map((k) => {
         const on = k === value;
@@ -152,12 +98,12 @@ export function AccountSwitcher({ value, onChange, addresses, balances }: { valu
             accessibilityState={{ checked: on }}
             aria-checked={on}
             onPress={() => onChange(k)}
-            style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 64, borderRadius: RADIUS.md, borderWidth: on ? 2 : 1, borderColor: on ? p.text : p["control-border"], backgroundColor: on ? p.selected : "transparent", paddingHorizontal: on ? 11 : 12, paddingVertical: on ? 7 : 8, gap: 2, opacity: pressed ? 0.8 : 1 })}
+            style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 64, borderRadius: RADIUS.md, borderWidth: on ? 2 : 1, borderColor: on ? p.text : p["control-border"], backgroundColor: on ? p.selected : "transparent", paddingHorizontal: on ? 13 : 14, paddingVertical: on ? 11 : 12, gap: 4, opacity: pressed ? 0.8 : 1 })}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Icon name={k === "hybrid" ? "shield" : "lock"} size={14} color={k === "hybrid" ? p["proof-verified"] : p["text-secondary"]} />
-              <Text style={{ color: p.text, fontWeight: "600", fontSize: 14 }}>{KIND_LABEL[k]}</Text>
-                          </View>
+              <Text style={{ color: p.text, fontWeight: "600", fontSize: 15 }}>{KIND_LABEL[k]}</Text>
+            </View>
             <Text numberOfLines={1} style={{ color: p["text-secondary"], fontFamily: MONO, fontSize: 12 }}>{a.length <= 16 ? a : `${a.slice(0, 9)}…${a.slice(-4)}`}</Text>
             <Text numberOfLines={1} style={{ color: p.text, fontSize: 13, fontVariant: ["tabular-nums"] }}>{b === null ? "Balance not read" : moneyShort(b)}</Text>
           </Pressable>
@@ -210,25 +156,13 @@ export function BlockSeal({ ctx, height, size = 168, caption }: { ctx: Ctx; heig
 
 /* ---------- small pieces ---------- */
 
-/** A section title with its icon, above a card. */
-export function SectionTitle({ icon, children, aside }: { icon: IconName; children: string; aside?: ReactNode }) {
-  const p = usePalette();
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: SPACE[8], minHeight: 28 }}>
-      <Icon name={icon} size={18} color={p["text-secondary"]} />
-      <Text accessibilityRole="header" aria-level={2} style={{ flex: 1, color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: 18, letterSpacing: -0.2 }}>{children}</Text>
-      {aside}
-    </View>
-  );
-}
-
 /** A figure with a caption: the building block of the pulse card. */
 export function Stat({ label, value, note, testID }: { label: string; value: string; note?: string | null; testID?: string }) {
   const p = usePalette();
   return (
     <View style={{ flex: 1, minWidth: 120, gap: 2 }}>
-      <Text style={{ color: p["text-secondary"], fontSize: 12, letterSpacing: 1, textTransform: "uppercase", fontWeight: "600" }}>{label}</Text>
-      <Text testID={testID} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: 26, lineHeight: 32, fontVariant: ["tabular-nums"], letterSpacing: -0.4 }} numberOfLines={1} adjustsFontSizeToFit>
+      <Text style={{ color: p["text-secondary"], fontSize: 14, lineHeight: 20 }}>{label}</Text>
+      <Text testID={testID} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: 38, lineHeight: 44, fontVariant: ["tabular-nums"], letterSpacing: -1.2 }} numberOfLines={1} adjustsFontSizeToFit>
         {value}
       </Text>
       {note ? <Text style={{ color: p["text-secondary"], fontSize: 13, lineHeight: 18 }}>{note}</Text> : null}
@@ -236,18 +170,13 @@ export function Stat({ label, value, note, testID }: { label: string; value: str
   );
 }
 
-/** A mark for the header: a ring and a seal-like rosette, drawn in the text colour. */
-export function Mark({ size = 28 }: { size?: number }) {
+/** The symbol of Swanomaly (packages/ui/src/Logo.tsx): the bell curve and its anomaly. */
+export function Mark({ size = 22 }: { size?: number }) {
   const p = usePalette();
-  const petals = Array.from({ length: 8 }, (_, i) => {
-    const a = (i / 8) * Math.PI * 2;
-    return `${i === 0 ? "M" : "L"}${(12 + Math.cos(a) * 6.2).toFixed(2)} ${(12 + Math.sin(a) * 6.2).toFixed(2)}`;
-  }).join(" ");
   return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      <Circle cx={12} cy={12} r={10.4} stroke={p.text} strokeWidth={1.4} fill="none" />
-      <Path d={`${petals} Z`} stroke={p["text-secondary"]} strokeWidth={1} fill="none" />
-      <Circle cx={12} cy={12} r={2.6} fill={p.accent} />
+    <Svg width={Math.round(size * 1.6)} height={size} viewBox="0 0 160 100" aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <Path d="M12.5 85.25C15.83 85.15 19.17 85 22.5 84.38C28.5 83.28 34.5 80.68 40.5 70.83C43.17 66.46 45.83 60.62 48.5 53.84C53.83 40.28 59.17 22.87 64.5 16.99C65.83 15.52 67.17 14.75 68.5 14.75C69.83 14.75 71.17 15.52 72.5 16.99C77.83 22.87 83.17 40.28 88.5 53.84C91.17 60.62 93.83 66.46 96.5 70.83C102.5 80.68 108.5 83.28 114.5 84.38C117.83 85 121.17 85.15 124.5 85.25" fill="none" stroke={p.text} strokeWidth={11} strokeLinecap="round" strokeLinejoin="round" />
+      <Circle cx={141.5} cy={22.25} r={11} fill={p.accent} />
     </Svg>
   );
 }

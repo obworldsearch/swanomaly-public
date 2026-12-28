@@ -59,7 +59,7 @@ export function Settings({ ctx, theme, onTheme, apiBase, onApi, explorer, onExpl
 
   return (
     <Rise>
-      <H1 lead="Your accounts, security, appearance, the network and the classical address.">Settings</H1>
+      <H1 scene="cube" lead="Your accounts, security, appearance, the network and the classical address.">Settings</H1>
       <Card title="Your accounts">
         <Badge tone="success" icon="shield">Hybrid address · primary</Badge>
         <AddressChunks address={ctx.accounts.hybrid.address} testID="settings-hybrid-address" />

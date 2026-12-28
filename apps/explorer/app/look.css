@@ -1,0 +1,142 @@
+/* The older building blocks of the explorer (cards, figures, tables, panels) in the look of the stage: hairlines instead of boxes, large
+   type, the whole width of the page. Loaded last. The new pages use the classes of @swanomaly/ui/stage.css directly. */
+
+.ex-body { background: none; }
+.ex-body > main, .ex-body main { flex: 1 0 auto; }
+main#main { position: relative; z-index: 1; min-height: 72vh; }
+/* A page with no scene is opaque from the top, and its bar is dark on it. */
+main#main:not(:has(.stage, .story, .v-clear)) { background: var(--theme-bg); }
+.ex-body:not(:has(#main :is(.stage, .story))) .v-bar { border-color: var(--v-line); background: rgb(11 11 15 / 0.9); }
+
+/* ---- The bar ---- */
+.v-bar__brand [role="img"] > :nth-child(3) { color: var(--v-faint); }
+.v-bar .ex-tip { height: 38px; border-color: var(--v-line2); background: rgb(11 11 15 / 0.45); }
+.v-bar .ex-search { width: 38px; height: 38px; border-color: var(--v-line2); border-radius: 99px; background: rgb(11 11 15 / 0.45); }
+.v-bar .ex-search-text, .v-bar .ex-search kbd { display: none; }
+.v-bar .theme-switch { width: 38px; height: 38px; border-color: var(--v-line2); background: rgb(11 11 15 / 0.45); }
+@media (min-width: 1240px) {
+  .v-bar .ex-search { width: auto; padding: 0 8px 0 13px; }
+  .v-bar .ex-search kbd { display: inline-block; }
+}
+@media (max-width: 1080px) { .v-bar .ex-tip { display: none; } }
+@media (max-width: 760px) { .v-bar .ex-tip { display: inline-flex; } .v-bar .ex-search, .v-bar .theme-switch { width: 44px; height: 44px; } .v-bar .ex-tip { height: 44px; } }
+@media (max-width: 480px) { .ex-tip-w { display: none; } .ex-tip-n { min-width: 0; } .v-bar__side { gap: 7px; } .v-bar .ex-tip { padding: 0 10px; } }
+/* The smallest phones: the symbol stands for the name, so the height, the search and the theme fit. */
+@media (max-width: 350px) { .v-bar__brand [role="img"] > :nth-child(2) { display: none; } }
+.v-more-list li { overflow-wrap: anywhere; }
+
+/* The older sheets are loaded page by page, after this one: the scope makes these rules win whatever the order. */
+.ex-body {
+  /* ---- Pages ---- */
+  .ex-main { max-width: none; margin: 0; padding: clamp(104px, 15vh, 150px) var(--v-pad) clamp(56px, 9vh, 110px); background: var(--theme-bg); }
+  .ex-main.is-flush { padding: var(--v-bar) 0 0; }
+  .ex-stack { gap: clamp(36px, 6vh, 64px); }
+  .v-in { display: flex; flex-direction: column; gap: clamp(36px, 6vh, 64px); }
+  .ex-crumbs { margin-bottom: 18px; }
+  .ex-crumbs ol { font-size: 14px; }
+  .ex-pagehead { margin-bottom: 6px; }
+  .t-headline { font-size: clamp(2.3rem, 5vw, 5rem); font-weight: 500; letter-spacing: -0.03em; line-height: 1.02; }
+  .t-title { font-weight: 500; letter-spacing: -0.03em; }
+  .t-lead { max-width: 38em; font-size: clamp(1.05rem, 1.45vw, 1.3rem); line-height: 1.5; }
+  .t-h2 { font-size: clamp(1.45rem, 2.3vw, 2.1rem); font-weight: 500; letter-spacing: -0.025em; line-height: 1.12; }
+  .t-h3 { font: 500 1.05rem/1.3 var(--font-display); letter-spacing: -0.01em; text-transform: none; color: var(--theme-text); }
+  .t-eyebrow { font-size: 14px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+
+  /* ---- Boxes become lines ---- */
+  .card, .ai-fig, .ai-how__step, .ai-beat, .ai-panel, .ai-draw, .net-roles-card {
+    padding: 22px 0 0; border: 0; border-top: 1px solid var(--v-line2); border-radius: 0; background: none; box-shadow: none;
+  }
+  .card-head { margin-bottom: 18px; }
+  .card-note { font-size: 14px; }
+  .facts > div, .facts > div:first-child, .facts > div:last-child { padding: 10px 0; border-top: 1px solid var(--v-line); }
+  .facts dt { color: var(--v-faint); font-size: 15px; }
+  .facts dd { font-size: 15px; }
+
+  /* Figures in a row, cut by hairlines. */
+  .ex-figures { display: grid; gap: 0; border-top: 1px solid var(--v-line); border-bottom: 1px solid var(--v-line); grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+  .ex-figures > * { min-width: 0; padding: 20px 18px 20px 0 !important; border: 0 !important; border-radius: 0 !important; background: none !important; box-shadow: none !important; }
+  .swn-stat__label { font: 400 14px/1.4 var(--font-ui) !important; letter-spacing: 0 !important; text-transform: none !important; color: var(--v-dim); }
+  .swn-stat__value { font-weight: 500 !important; letter-spacing: -0.03em; }
+
+  /* Tables. */
+  .swn-table { border: 0; border-radius: 0; background: none; box-shadow: none; }
+  .swn-table__scroll { border: 0; border-radius: 0; }
+  .swn-table th { padding-inline: 0 16px !important; background: none !important; border-bottom: 1px solid var(--v-line2) !important; color: var(--v-faint) !important; font: 500 13.5px/1.4 var(--font-ui) !important; letter-spacing: 0 !important; text-transform: none !important; }
+  .swn-table td { padding-inline: 0 16px !important; border-bottom: 1px solid var(--v-line); font-size: 15px; }
+  .swn-table :is(th, td):last-child { padding-right: 0 !important; }
+  .swn-table tbody tr:hover { background: var(--v-row); }
+  .swn-table caption { padding: 0 0 8px; }
+
+  /* Buttons and badges. */
+  .swn-btn { border-radius: 99px !important; }
+  .swn-badge { border-radius: 99px; }
+
+  /* Charts. */
+  .ex-chart { margin: 0; }
+  .ex-chart__axis, .ex-chart__values { color: var(--v-faint); }
+  .ex-chart__line { stroke-width: 1.8; }
+
+  /* AI. */
+  .ai-main { max-width: none; }
+  .ai-hero, .ai-real, .net-hero, .ai-formula, .ai-feed, .ai-cmp, .ai-borrowed__card {
+    border: 0; border-radius: 0; background: none; box-shadow: none;
+  }
+  .ai-hero, .ai-real, .net-hero { padding: 0; }
+  .ai-hero::before { display: none; }
+  .ai-formula { padding: 22px 0; border-block: 1px solid var(--v-line); }
+  .ai-feed, .ai-cmp { border-top: 1px solid var(--v-line2); }
+  .ai-borrowed__card { padding: 22px 0 0; border-top: 2px solid var(--fam, var(--v-line2)); }
+  .ai-beat { padding-left: 46px; }
+  .ai-beat__n { left: 0; }
+  .ai-card, .ai-tile { border-radius: 0; background: none; box-shadow: none; }
+  .ai-others li { border: 0; border-top: 1px solid var(--v-line); border-radius: 0; padding-inline: 0; }
+  .net-count { font-weight: 500; letter-spacing: -0.045em; }
+  .net-delta { border-left-width: 1px; border-left-color: var(--v-line2); }
+  .net-delta__label, .net-supply__fig dt { font: 400 14px/1.4 var(--font-ui); letter-spacing: 0; text-transform: none; }
+  .net-role__fill, .net-bar__fill { fill: var(--theme-text); }
+  .net-legend__dot { box-shadow: none; }
+
+  /* Proof. */
+  .ex-proof__attempt, .ex-proof, .ex-verify { border-radius: 0; box-shadow: none; }
+
+  /* Labels of the older panels: sentence case, one size. */
+  :is(.ai-fig__label, .ai-card__label, .ai-tile__stats dt, .ex-proof dt, .net-hero .t-h3, .swn-table th, .ai-eyebrow) { font: 400 14px/1.4 var(--font-ui); letter-spacing: 0; text-transform: none; }
+  .fchip { letter-spacing: 0; text-transform: none; }
+  :is(.ai-fig__n, .ai-card__count, .ai-panel__count, .ai-tile__stats dd, .ai-card__name) { font-weight: 500; }
+  .ai-section__lede { max-width: 38em; font-size: clamp(1rem, 1.3vw, 1.15rem); }
+  .ai-tables, .ai-cards { gap: clamp(28px, 4vw, 56px); }
+  .ai-card, .ai-tile { padding: 20px 0 0; border: 0; border-top: 1px solid var(--v-line2); }
+  .ai-card:hover, .ai-tile:hover { border-color: var(--theme-text); background: none; }
+}
+
+/* The palette keeps its panel: it floats over the page. */
+.ex-palette__panel { border-radius: 18px; }
+
+/* The wall of weights of one model. */
+.v-cells { display: block; width: 100%; max-width: 540px; height: auto; }
+.v-cells .p { fill: var(--theme-text); }
+.v-cells .n { fill: var(--theme-data-1); }
+
+/* The blocks of one address along the chain. */
+.v-code { display: block; width: 100%; height: 74px; }
+.v-code .a { stroke: var(--v-line); stroke-width: 22; }
+.v-code .b { stroke: var(--theme-text); stroke-width: 0.8; }
+
+/* The part of each address in the total. */
+.v-parts { display: block; width: 100%; height: 52px; margin: 6px 0 14px; fill: var(--theme-text); }
+
+
+.v-more-list { margin: 0; padding: 0; list-style: none; }
+.v-more-list li { padding: 9px 0; border-top: 1px solid var(--v-line); color: var(--v-dim); font-size: 14.5px; line-height: 1.5; }
+.v-more-list small { display: block; color: var(--v-faint); font-size: 13px; }
+
+/* Charts of the studies. */
+.v-plot { min-width: 0; margin: 0; }
+.v-plot > canvas { display: block; width: 100%; height: 250px; margin-top: 12px; font-family: var(--font-ui); touch-action: pan-y; }
+.v-plot__say { min-height: 1.5em; margin: 4px 0 0; color: var(--v-dim); font-variant-numeric: tabular-nums; }
+.v-plot summary { width: fit-content; padding: 6px 0; color: var(--v-dim); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--v-line2); cursor: pointer; }
+.v-plot__values { max-height: 320px; overflow: auto; margin-top: 8px; }
+.v-key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; padding: 0; color: var(--v-dim); font-size: 13.5px; list-style: none; }
+.v-key svg { width: 9px; height: 9px; margin-right: 7px; }
+.v-key .k1 { fill: var(--theme-data-1); } .v-key .k2 { fill: var(--theme-data-2); } .v-key .k3 { fill: var(--theme-data-3); }
+.v-key .k4 { fill: var(--theme-data-4); } .v-key .k5 { fill: var(--theme-data-5); } .v-key .k6 { fill: var(--theme-data-6); }

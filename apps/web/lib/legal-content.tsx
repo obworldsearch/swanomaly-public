@@ -295,7 +295,7 @@ const RISK = (): ReactNode => (
     <h2>Value</h2>
     <ul>
       <li><strong>SWNM may lose its value in part or in full.</strong> We make no promise of price, liquidity, listing, or that a market will ever exist.</li>
-      <li>The public testnet is closed. Its coin, tSWNM, had no value and was not traded anywhere. Nothing promises that a mainnet will launch, or when.</li>
+      <li>The public testnet is closed. Its coin, tSWNM, had no value and was not traded anywhere.</li>
       <li>SWNM gives no right to profits, revenue, assets, votes or results of the project. Nothing here is investment, financial, legal or tax advice.</li>
     </ul>
     <h2>Mining</h2>
@@ -446,8 +446,8 @@ const TESTNET_RULES = (): ReactNode => (
     <h2>2. No promise of value</h2>
     <ul>
       <li><strong>Testnet coins (tSWNM) have no value</strong>, and cannot be sold or exchanged for SWNM.</li>
-      <li>We do not promise that a mainnet will launch, when, or with what features, or that SWNM will have any value, liquidity or market. Taking part is not an investment.</li>
-      <li>The testnet program that rewards testnet participants has its own published rules (the testnet page). They promise no value and no market, and nothing is paid if the mainnet does not launch.</li>
+      <li>We do not promise that SWNM will have any value, liquidity or market. Taking part is not an investment.</li>
+      <li>The testnet program that rewards testnet participants has its own published rules (the testnet page). They promise no value and no market.</li>
     </ul>
 
     <h2>3. Who may take part</h2>

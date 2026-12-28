@@ -1,4 +1,5 @@
 // Seal Collection (§17.3): the seals of the blocks this wallet mined, rebuilt from public chain data, with PNG, SVG and A3 poster exports.
+import { type SceneSpec, simOf } from "@swanomaly/ui/stage";
 import { useEffect, useMemo, useState } from "react";
 
 import { t } from "@swanomaly/i18n";
@@ -59,8 +60,21 @@ export function SealsScreen() {
     const family = new Map(data.tables.map((x) => [x.table_id, FAMILY_NAMES[x.family] ?? x.family]));
     return data.rewards.blocks.map((b) => ({ ...b, family: family.get(b.table_id) ?? String(b.table_id) }));
   }, [data]);
+  // The blocks this wallet won, as cubes on one chain, oldest first.
+  const scene: SceneSpec = useMemo(
+    () =>
+      mined.length === 0
+        ? { kind: "haze" }
+        : { kind: "chain", blocks: mined.slice(0, 18).reverse().map((b) => ({ h: b.height, g: simOf(b.table_id).group, id: b.table_id, name: simOf(b.table_id).name, shares: 0, when: utc(b.timestamp).slice(0, 10) })) },
+    [mined],
+  );
+  useEffect(() => {
+    const pick = (e: Event) => setOpen(mined.find((b) => b.height === (e as CustomEvent<number>).detail) ?? null);
+    window.addEventListener("swanomaly:seal", pick);
+    return () => window.removeEventListener("swanomaly:seal", pick);
+  }, [mined]);
   return (
-    <Page title={t("desktop.seals.title")} subtitle={t("desktop.seals.intro")}>
+    <Page title={t("desktop.seals.title")} subtitle={t("desktop.seals.intro")} scene={scene} sceneKey={`${mined.length}:${mined[0]?.height ?? 0}`}>
       {L.earningsError && !data ? <ErrorNote tone="warning" error={L.earningsError} action={<Button variant="secondary" size="sm" onClick={L.reloadEarnings}>Try again</Button>} /> : null}
       {!data && !L.earningsError ? <Loading label={t("common.loading")} height={240} /> : null}
       {data && mined.length === 0 ? (

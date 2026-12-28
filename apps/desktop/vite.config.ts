@@ -16,6 +16,6 @@ export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(pkg.version), __UPDATER_BUILT__: JSON.stringify(process.env.SWANOMALY_UPDATER === "1") },
   clearScreen: false,
   // In a browser, commands reach the development bridge through this same-origin proxy.
-  server: { host: "127.0.0.1", port: 5173, strictPort: true, proxy: { "/invoke": "http://127.0.0.1:5174" } },
+  server: { host: "127.0.0.1", port: 5173, strictPort: true, proxy: { "/invoke": `http://127.0.0.1:${process.env.MOCK_PORT ?? 5174}` } },
   build: { target: "es2022", outDir: "dist", sourcemap: false },
 });

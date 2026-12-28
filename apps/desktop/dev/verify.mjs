@@ -11,16 +11,17 @@ const ROOT = join(HERE, "..", "..", "..");
 const req = createRequire(join(ROOT, "tools", "acceptance", "package.json"));
 const { chromium } = req("playwright-core");
 const AXE = readFileSync(req.resolve("axe-core/axe.min.js"), "utf8");
-const BASE = "http://127.0.0.1:5173";
-const MOCK = "http://127.0.0.1:5174/__mock/";
-const OUT_ROOT = join(ROOT, ".work", "shots", "desktop");
+const BASE = `http://127.0.0.1:${process.env.APP_PORT ?? 5173}`;
+const MOCK = `http://127.0.0.1:${process.env.MOCK_PORT ?? 5174}/__mock/`;
+const OUT_ROOT = process.env.SHOTS_DIR ?? join(ROOT, ".work", "shots", "desktop");
 const AREAS = [[/^onb|^boot/, "onboarding"], [/^dash|^reduced|^keyboard/, "dashboard"], [/^ai/, "ai"], [/^devices|^engine/, "devices"], [/^block/, "celebration"], [/^wallet/, "wallet"]];
 const outFor = (file) => { const base = file.replace(/^[0-9]+x[0-9]+-(ink|paper)-/, ""); const area = AREAS.find(([re]) => re.test(base))?.[1] ?? "screens"; const dir = join(OUT_ROOT, area); mkdirSync(dir, { recursive: true }); return join(dir, file); };
 const only = process.argv.slice(2).filter((a) => !a.startsWith("--"));
-const VIEWS = process.argv.includes("--small") ? [[1024, 720]] : [[1280, 800], [1024, 720]];
+// --tall shows a whole screen at once. The scenes are off unless --3d: without a graphics card the browser draws them on the processor, slowly.
+const VIEWS = process.argv.includes("--tall") ? [[1200, 2300]] : process.argv.includes("--min") ? [[960, 640]] : process.argv.includes("--window") ? [[1200, 820]] : process.argv.includes("--small") ? [[1024, 720]] : [[1280, 800], [1024, 720]];
 const THEMES = process.argv.includes("--ink") ? ["ink"] : ["ink", "paper"];
 
-const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? "/usr/bin/chromium", args: ["--no-sandbox"] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? "/usr/bin/chromium", args: ["--no-sandbox", ...(process.argv.includes("--3d") ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : ["--disable-3d-apis"])] });
 let failures = 0, shotsTaken = 0, axeRuns = 0;
 const fail = (m) => { failures++; console.log(`FAIL  ${m}`); };
 const ok = (m) => console.log(`ok    ${m}`);

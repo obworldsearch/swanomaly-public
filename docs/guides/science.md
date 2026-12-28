@@ -2,9 +2,9 @@
 
 ## Mining
 
-Each block's work is one run of a simulator of a rare event (extreme rain, a strong geomagnetic storm, ...). The simulators are reduced models written in fixed point so that every node can run them again. A block proves that a run with a rare outcome was found and that anyone can replay it. It is not an observation of nature and not a discovery.
+Each block's work is one run of a simulator of a rare event (a tropical cyclone, a strong geomagnetic storm, ...). The simulators are reduced models written in fixed point so that every node can run them again. A block proves that the simulation was run, and anyone can replay it. It is not an observation of nature and not a discovery.
 
-More computing power finds more extreme runs only up to the limit set by each table's rarity curve. No scientific use of the collected runs has been shown.
+More computing power means more simulated events, not better ones. No scientific use of the collected runs has been shown.
 
 ## Models
 

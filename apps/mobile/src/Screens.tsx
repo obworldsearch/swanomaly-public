@@ -1,10 +1,10 @@
 // Rigs and the explorer: the two screens that are not about the wallet's money. Wallet screens live in Home, Send, Receive, Activity
 // and Settings.
-import { useCallback, useMemo, useState } from "react";
-import { View } from "react-native";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { Text, View } from "react-native";
 
 import { t } from "@swanomaly/i18n";
-import { FAMILY_NAMES, ago, hashrate, short, swnm } from "@swanomaly/ui";
+import { ago, hashrate, short, swnm } from "@swanomaly/ui";
 
 import { api } from "./api.ts";
 import { usePoll } from "./chain.tsx";
@@ -14,8 +14,8 @@ import { Rise, WaxChip } from "./motion.tsx";
 import { confirmWithBiometrics } from "./platform.ts";
 import { Scanner } from "./Scanner.tsx";
 import { Seals } from "./Seals.tsx";
-import { LAUNCH_TABLES, countWord, tableGroup, tableLabel, tableName, trainingOnlyNote } from "./tables.ts";
-import { usePalette } from "./theme.ts";
+import { LAUNCH_TABLES, countWord, tableGroup, tableLabel, tableTitle, trainingOnlyNote } from "./tables.ts";
+import { DISPLAY, MONO, usePalette } from "./theme.ts";
 import { Alert, Body, Button, Card, Field, H1, Segmented } from "./ui.tsx";
 
 export type { Ctx } from "./ctx.ts";
@@ -45,7 +45,7 @@ export function Rigs({ ctx }: { ctx: Ctx }) {
   };
   return (
     <Rise>
-      <H1 lead="A rig mines a block by running a scientific simulation. The same block also advances the small AI model of its table; full nodes compute that step, not the rig.">Rigs</H1>
+      <H1 scene="storm" lead="A rig mines a block by running a scientific simulation. The same block also advances the small AI model of its table; full nodes compute that step, not the rig.">Rigs</H1>
       {ctx.rigs.map((r) => (
         <Card key={r.mailbox} title={r.name}>
           <WaxChip tone={r.state === "online" ? (r.stats?.status === "stopped" ? "warn" : "live") : r.state === "refused" ? "bad" : "neutral"} label={r.state} />
@@ -98,7 +98,7 @@ export function Rigs({ ctx }: { ctx: Ctx }) {
   );
 }
 
-export function Explorer({ ctx }: { ctx: Ctx }) {
+export function Explorer({ ctx, parts }: { ctx: Ctx; parts?: ReactNode }) {
   const a = useMemo(() => api(ctx.apiBase), [ctx.apiBase]);
   const load = useCallback(() => a.blocks(15), [a]);
   const { data, error } = usePoll(load, 6_000);
@@ -106,12 +106,13 @@ export function Explorer({ ctx }: { ctx: Ctx }) {
   const { data: ai } = usePoll(loadAi, 60_000);
   const [q, setQ] = useState("");
   const [found, setFound] = useState<string | null>(null);
+  const p = usePalette();
   const lookup = async () => {
     const t = q.trim();
     try {
       if (/^\d+$/.test(t) || /^[0-9a-f]{64}$/.test(t)) {
         const b = await a.block(t);
-        setFound(`Block ${b.block.height.toLocaleString("en-US")} · ${tableName(b.block.table_id)} · ${b.transactions.length} transactions · miner ${short(b.block.miner, 8)}`);
+        setFound(`Block ${b.block.height.toLocaleString("en-US")} · ${tableTitle(b.block.table_id)} · ${b.transactions.length} transactions · miner ${short(b.block.miner, 8)}`);
       } else {
         const acc = await a.account(t);
         setFound(`${short(acc.address, 10)} · ${swnm(acc.balance)}`);
@@ -122,8 +123,8 @@ export function Explorer({ ctx }: { ctx: Ctx }) {
   };
   return (
     <Rise>
-      <H1>Explorer</H1>
-      <LaunchTables note={trainingOnlyNote(ai?.models ?? [])} />
+      <H1 scene="chain" lead="The public chain: its blocks, its simulations, and the small AI models it trains.">Explorer</H1>
+      {parts}
       <Card title="Look up">
         <Field label="Height, block hash or address" value={q} onChangeText={setQ} />
         <Button label="Look up" disabled={!q.trim()} onPress={() => void lookup()} />
@@ -131,56 +132,69 @@ export function Explorer({ ctx }: { ctx: Ctx }) {
       </Card>
       <Card title="Latest blocks">
         {error ? <Alert>{error}</Alert> : null}
+        <View>
         {(data ?? []).map((b) => (
-          <View key={b.hash} style={{ flexDirection: "row", justifyContent: "space-between" }}>
-            <Body>{b.height.toLocaleString("en-US")}</Body>
-            <Body muted>{tableName(b.table_id)}</Body>
-            <Body muted>{ago(b.timestamp)}</Body>
+          <View key={b.hash} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 52, borderBottomWidth: 1, borderBottomColor: p.hairline }}>
+            <FamilyDot id={b.table_id} />
+            <Text style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: 18, fontVariant: ["tabular-nums"], minWidth: 58 }}>{b.height.toLocaleString("en-US")}</Text>
+            <View style={{ flex: 1 }}>
+              <Body small>{tableTitle(b.table_id)}</Body>
+            </View>
+            <Body muted small>{ago(b.timestamp)}</Body>
           </View>
         ))}
+        </View>
       </Card>
+      <LaunchTables models={ai?.models ?? []} />
     </Rise>
   );
 }
 
-
 /** Explore: the public chain (latest blocks, look-ups) and the seal collection, one switch apart. */
 export function Explore({ ctx }: { ctx: Ctx }) {
   const [part, setPart] = useState<"chain" | "seals">("chain");
-  return (
-    <View style={{ gap: 16 }}>
-      <Segmented<"chain" | "seals"> label="Explore" value={part} onChange={setPart} options={[{ value: "chain", label: "Chain" }, { value: "seals", label: "Seals" }]} />
-      {part === "chain" ? <Explorer ctx={ctx} /> : <Seals ctx={ctx} />}
-    </View>
-  );
+  const parts = <Segmented<"chain" | "seals"> label="Explore" value={part} onChange={setPart} options={[{ value: "chain", label: "Chain" }, { value: "seals", label: "Seals" }]} />;
+  return part === "chain" ? <Explorer ctx={ctx} parts={parts} /> : <Seals ctx={ctx} parts={parts} />;
 }
 
-/** The mined launch tables of the mainnet and what the AI score of each one means, in the words of the project. */
-export function LaunchTables({ note }: { note?: string | null }) {
+/** The colour of a table's family; the name always stands beside it. */
+function FamilyDot({ id }: { id: number }) {
+  const p = usePalette();
+  const group = tableGroup(id);
+  return <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: group ? p[`family-${group}`] : p["text-secondary"] }} />;
+}
+
+/** The launch tables in the draw, with the training steps each small AI model has had, in the words of the project. */
+export function LaunchTables({ models }: { models: ReadonlyArray<{ table_id: number; code: string; training_only?: boolean; version?: number }> }) {
   const p = usePalette();
   const count = countWord(LAUNCH_TABLES.length);
-  const share = `1/${LAUNCH_TABLES.length}`;
+  const note = trainingOnlyNote(models);
   return (
-    <Card title={`${count.charAt(0).toUpperCase()}${count.slice(1)} launch tables`}>
-      <Body muted>Every block is mined by running one of these simulations, and each table has the same weight: one in {count}.</Body>
-      <View style={{ gap: 0 }}>
+    <Card title={`${count.charAt(0).toUpperCase()}${count.slice(1)} simulations, ${count} AI models`}>
+      <Body muted>Every block is mined by running one of these simulations, drawn at random, each as likely as the others. The block then advances the small AI model of its table by one step.</Body>
+      <View>
         {LAUNCH_TABLES.map((id, i) => {
           const label = tableLabel(id) ?? String(id);
-          const group = tableGroup(id);
-          const color = group ? p[`family-${group}`] : p["text-secondary"];
+          const steps = models.find((m) => m.table_id === id)?.version;
+          const taught = typeof steps === "number" ? `${steps.toLocaleString("en-US")} training steps` : null;
           return (
-            <View key={id} testID={`launch-table-${id}`} accessible accessibilityLabel={`${label}, ${FAMILY_NAMES[label.slice(0, 3)] ?? ""}, one of ${count} equal shares of the weight`} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, borderBottomWidth: i === LAUNCH_TABLES.length - 1 ? 0 : 1, borderBottomColor: p.hairline }}>
-              <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: color }} />
-              <Body strong>{label}</Body>
-              <View style={{ flex: 1 }}>
-                <Body muted small>{FAMILY_NAMES[label.slice(0, 3)] ?? ""}</Body>
+            <View key={id} testID={`launch-table-${id}`} accessible accessibilityLabel={`${label}, ${tableTitle(id)}, one of ${count} equal chances${taught ? `, ${taught}` : ""}`} style={{ flexDirection: "row", alignItems: "center", gap: 14, minHeight: 68, borderBottomWidth: i === LAUNCH_TABLES.length - 1 ? 0 : 1, borderBottomColor: p.hairline }}>
+              <FamilyDot id={id} />
+              <View style={{ flex: 1, gap: 1 }}>
+                <Body strong>{tableTitle(id)}</Body>
+                <Text style={{ color: p["text-secondary"], fontFamily: MONO, fontSize: 12 }}>{label}</Text>
               </View>
-              <Body muted small>{share}</Body>
+              {typeof steps === "number" ? (
+                <View style={{ alignItems: "flex-end" }}>
+                  <Text style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: 22, letterSpacing: -0.5, fontVariant: ["tabular-nums"] }}>{steps.toLocaleString("en-US")}</Text>
+                  <Text style={{ color: p["text-secondary"], fontSize: 12 }}>steps</Text>
+                </View>
+              ) : null}
             </View>
           );
         })}
       </View>
-      <Body muted small>Each block also advances the small AI model of its table. Every 720 blocks a model is scored on records it never trained on, against a constant guess. The score is a measurement only: it changes nothing that is accepted or paid.</Body>
+      <Body muted small>Every 720 blocks a model is scored on records it never trained on, against a constant guess. The score is a measurement only: it changes nothing that is accepted or paid.</Body>
       {note ? <Body muted small testID="training-only">{note}</Body> : null}
     </Card>
   );

@@ -11,7 +11,7 @@ export interface Stage {
 }
 
 export const STAGES: readonly Stage[] = [
-  { id: "attempt", title: "An attempt wins", text: "For this block the protocol drew one table. A miner ran its simulator on the block template and a nonce, and the event was rare enough." },
+  { id: "attempt", title: "An attempt wins", text: "For this block the protocol drew one table. A miner ran its simulator on the block template and a nonce, and this run won." },
   { id: "nonce", title: "The nonce is public", text: "The block header carries the nonce of the winning attempt and its trace digest, in the clear." },
   { id: "replay", title: "Independent nodes replay it", text: "Each full node runs the same table on the same nonce, by itself, without trusting the miner." },
   { id: "compare", title: "Each node compares", text: "A node accepts the block only if the trace digest it obtains equals the one in the header." },

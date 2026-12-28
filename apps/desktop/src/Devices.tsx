@@ -57,7 +57,7 @@ function GpuSettings({ g, index, cards, rate, settings, onChange, running }: { g
           {health.label}
         </Badge>
       </div>
-      <dl className="dk-figs dk-figs--six">
+      <dl className="dk-figs">
         <Figure label={t("desktop.devices.rate")} value={rate === null ? null : hashrate(rate)} />
         <Reading label={t("desktop.devices.temperature")} v={g.temperature_c} unit="°C" />
         <Reading label={t("desktop.devices.power")} v={g.power_w} unit="W" />

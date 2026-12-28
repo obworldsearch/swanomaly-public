@@ -216,3 +216,18 @@ test("altering the Rust block's shares, nonce or rewards fails", () => {
   assert.equal(of({ ...rust.proof, nonce: "00".repeat(32) }, "header"), "fail");
   assert.equal(of({ ...rust.proof, rewards: { ...rust.proof.rewards, winner: rust.proof.rewards.winner + 1 } }, "reward split"), "fail");
 });
+
+test("the share target is 6 hash bits easier than the block at rarity 0, 2 bits otherwise", () => {
+  const share = (difficulty: bigint, rarity: bigint, ticketBit: number) => {
+    const leaf = new Uint8Array(297);
+    const view = new DataView(leaf.buffer);
+    view.setBigInt64(64, difficulty * 65_536n, true);
+    view.setBigInt64(72, rarity * 65_536n, true);
+    leaf[265 + 31 - (ticketBit >> 3)] = 1 << (ticketBit % 8);
+    return status({ ...first.proof, share_leaves: [toHex(leaf)] }, "share target");
+  };
+  assert.equal(share(20n, 0n, 240), "ok"); // under 2^242 (6 bits), over 2^238 (2 bits)
+  assert.equal(share(20n, 0n, 243), "fail");
+  assert.equal(share(21n, 1n, 240), "fail"); // with a rarity, still 2 bits only
+  assert.equal(share(21n, 1n, 237), "ok");
+});

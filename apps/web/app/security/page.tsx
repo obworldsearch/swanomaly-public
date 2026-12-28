@@ -16,13 +16,11 @@ export default function Security() {
   return (
     <Page>
       <PageHero
-        eyebrow="Security"
         title="Found a vulnerability? Tell us first."
         lead="A network that pays people to find rare events attracts people who look hard at it. We would rather hear from you than read about it."
-        seed={27}
       />
 
-      <Section id="report" eyebrow="Responsible disclosure" title="How to report">
+      <Section id="report" title="How to report">
         {to ? (
           <Callout tone="info" title="Report privately">
             <p>
@@ -52,7 +50,7 @@ export default function Security() {
           credit people who ask to be credited.
         </p>
       </Section>
-      <Section id="scope" eyebrow="Scope" title="What we want to hear about">
+      <Section id="scope" title="What we want to hear about">
         <Facts
           items={[
             ["In scope", "The consensus rules and the node, including the replay of attempts and shares; the miner and its packages; the reference pool; the wallets; the public API and the explorer; this website."],
@@ -79,7 +77,7 @@ export default function Security() {
           .
         </p>
       </Section>
-      <Section id="design" eyebrow="Design" title="How the network protects itself">
+      <Section id="design" title="How the network protects itself">
         <ul className="list-disc pl-24">
           <li>A winning attempt is public. Every full node replays it, and every paid share, and accepts a block only if its own result matches the header. No committee, gateway or vault is trusted to say a block is valid.</li>
           <li>The miner address is part of the block template that the seed comes from, so a found attempt cannot be redirected to another address.</li>
@@ -92,10 +90,10 @@ export default function Security() {
         </ul>
       </Section>
 
-      <Section id="not-proven" eyebrow="Honesty" title="What is not proven yet">
+      <Section id="not-proven" title="What is not proven yet">
         <ul className="list-disc pl-24">
           <li>The replay rules are new and have not had an external review yet.</li>
-          <li>Two engines that disagree on one seed would split the chain. Every table has golden test vectors. All seven launch tables pass them on one Linux machine and one Windows laptop (processor and NVIDIA engines); no other hardware or operating system has been checked.</li>
+          <li>Two engines that disagree on one seed would split the chain. Every table has golden test vectors. All the launch tables pass them on one Linux machine and one Windows laptop (processor and NVIDIA engines); no other hardware or operating system has been checked.</li>
           <li>Replay costs every node time: one winning attempt and at most 128 paid shares per block. The cost is an estimate from the specification and is still to be measured.</li>
           <li>A pool operator holds the payouts of its miners. The chain does not protect you from a pool that does not pay.</li>
         </ul>

@@ -5,6 +5,7 @@ import type { Metadata } from "next";
 import { DiscoveryPage } from "@swanomaly/ui/discovery";
 import "@swanomaly/ui/discovery.css";
 
+import { ResearchTabs } from "@/components/research";
 import { readCounts, readLedger } from "@/lib/disc";
 
 export const metadata: Metadata = {
@@ -17,7 +18,8 @@ export default async function Discoveries() {
   const ledger = readLedger();
   const counts = await readCounts();
   return (
-    <div className="ex-main is-flush">
+    <div className="ex-main is-flush ex-disc">
+      <ResearchTabs at="/discoveries" />
       <DiscoveryPage ledger={ledger} counts={counts} detailBase="/discoveries" aiHref="/ai" rawHref={ledger ? "/discoveries/ledger.json" : undefined} />
     </div>
   );

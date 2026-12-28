@@ -1,4 +1,4 @@
-// The mined launch tables of the mainnet (equal weight: each block draws one of them), with what each model learns and the credit
+// The launch tables of the mainnet that are in the draw (equal weight: each block draws one of them) and the ones that left it, with what each model learns and the credit
 // its data carries, and the training tasks that belong to no mined table. The ids and codes are the chain's; the wording follows the launch tables of the public site (apps/web/lib/site.ts).
 // Nothing here is a live figure: the live figures come from the API (see ai-view.ts).
 import { FAMILIES, type Family } from "@swanomaly/ui";
@@ -23,15 +23,6 @@ export interface LaunchTable {
 }
 
 export const LAUNCH_TABLES: readonly LaunchTable[] = [
-  {
-    id: 1003,
-    code: "ATM-03",
-    name: "Extreme rainfall",
-    learns: "whether a station records at least 25.4 mm of rain the next day, from public daily precipitation records",
-    task: "event",
-    source: "NOAA GHCN-Daily",
-    credit: "NOAA GHCN-Daily daily precipitation records. NOAA does not endorse this table.",
-  },
   {
     id: 1004,
     code: "ATM-04",
@@ -90,6 +81,18 @@ export const LAUNCH_TABLES: readonly LaunchTable[] = [
   },
 ];
 
+/** Launch tables that left the draw: no block is mined on them any more. Blocks won on them before keep their name and their credit. */
+export const RETIRED_TABLES: readonly LaunchTable[] = [
+  {
+    id: 1003,
+    code: "ATM-03",
+    name: "Extreme rainfall",
+    learns: "whether a station records at least 25.4 mm of rain the next day, from public daily precipitation records",
+    task: "event",
+    source: "NOAA GHCN-Daily",
+    credit: "NOAA GHCN-Daily daily precipitation records. NOAA does not endorse this table.",
+  },
+];
 
 export const LAUNCH_TABLE_IDS: readonly number[] = LAUNCH_TABLES.map((t) => t.id);
 
@@ -120,11 +123,11 @@ export function countWord(n: number): string {
   return WORDS[n] ?? String(n);
 }
 
-/** "seven": how many tables are mined on the mainnet. */
+/** "six": how many tables are mined on the mainnet. */
 export const MINED_COUNT = countWord(LAUNCH_TABLES.length);
 
 export function launchTable(id: number | null | undefined): LaunchTable | null {
-  return id === null || id === undefined ? null : (LAUNCH_TABLES.find((t) => t.id === id) ?? null);
+  return id === null || id === undefined ? null : (LAUNCH_TABLES.find((t) => t.id === id) ?? RETIRED_TABLES.find((t) => t.id === id) ?? null);
 }
 
 /** The family of a launch table (colour and name), from the table id. */

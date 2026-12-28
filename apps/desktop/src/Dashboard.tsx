@@ -6,6 +6,8 @@ import { useMemo } from "react";
 import { ago } from "@swanomaly/ui";
 import { Badge, Button, Hash, Icon, LiveIndicator, StatTile, Switch, formatAmount } from "@swanomaly/ui/components";
 
+import { type SceneSpec, Stage, simOf } from "@swanomaly/ui/stage";
+
 import { AiTeaser } from "./AI.tsx";
 import { TableRibbon } from "./ai-parts.tsx";
 import { type Devices, commands } from "./commands.ts";
@@ -20,9 +22,16 @@ import { type Screen } from "./status.ts";
 import { MINED_COUNT } from "./launch-tables.ts";
 import { tableSet } from "./table-set.ts";
 import { familyColor, tableInfo } from "./table-view.ts";
-import { ErrorNote, Figure, Page } from "./ui.tsx";
+import { ErrorNote, Figure } from "./ui.tsx";
 
 const dash = null;
+
+/** What stands behind the figures: the simulation being mined, the rare-event curve while the miner rests, dust for a table without a picture. */
+function heroScene(running: boolean, tableId: number | null): { scene: SceneSpec; key: string } {
+  if (!running) return { scene: { kind: "bell" }, key: "bell" };
+  const sim = tableId === null ? null : simOf(tableId);
+  return sim && sim.kind !== null ? { scene: { kind: "sim", sim: sim.kind, group: sim.group }, key: `sim:${tableId}` } : { scene: { kind: "haze" }, key: "haze" };
+}
 
 function Hero({ go }: { go: (s: Screen) => void }) {
   const L = useLive();
@@ -34,14 +43,23 @@ function Hero({ go }: { go: (s: Screen) => void }) {
   const net = L.state.config.network;
   const tables = tableSet(net, L.ai);
   const fam = info?.family ? familyColor(info.family.group) : undefined;
+  const { scene, key } = heroScene(running, m.table ? m.table[0] : null);
   return (
-    <section className="dk-hero" data-live={(running && s.kind === "running") || undefined} data-tone={s.tone} aria-labelledby="dk-status-title" data-fam={fam ? "" : undefined} style={fam ? { ["--fam" as string]: fam } : undefined}>
-      <div className="dk-hero__grid">
-        <div className="dk-hero__status">
+    <section className="dk-hero" data-tone={s.tone} aria-labelledby="dk-status-title" style={fam ? { ["--fam" as string]: fam } : undefined}>
+      <Stage scene={scene} sceneKey={key} size="short" className="dk-hero__stage">
+        <header className="dk-hero__top">
+          <div>
+            <h1 className="dk-hero__page" tabIndex={-1} data-page-title="">
+              Dashboard
+            </h1>
+            <p className="dk-hero__on">{`Miner on ${net}${L.state.config.pool ? ", mining for a pool" : ", mining solo"}.`}</p>
+          </div>
           <div className="dk-hero__badges">
             {s.kind === "running" ? <LiveIndicator state="live" label={s.label} /> : <Badge tone={s.tone === "live" ? "live" : s.tone} icon={s.attention ? (s.tone === "danger" ? "x-circle" : "alert") : undefined} dot={!s.attention}>{s.label}</Badge>}
             <Badge mono>{net}</Badge>
           </div>
+        </header>
+        <div className="dk-hero__status">
           <h2 className="dk-hero__title" id="dk-status-title" data-testid="status-title">
             {s.headline}
           </h2>
@@ -76,13 +94,11 @@ function Hero({ go }: { go: (s: Screen) => void }) {
           </div>
           {L.actionError ? <ErrorNote error={L.actionError} /> : null}
         </div>
-        <div className="dk-hero__beat">
-          <Heartbeat samples={L.samples} running={running} rate={rate} sharesTotal={m.shares} />
-        </div>
-      </div>
+        {running ? <Heartbeat samples={L.samples} running={running} rate={rate} sharesTotal={m.shares} /> : null}
+      </Stage>
       {tables.length ? (
         <div className="dk-hero__ribbon">
-          <p className="dk-hero__ribbon-cap">{net === "mainnet" ? `The ${MINED_COUNT} launch tables: each block draws one, one in ${MINED_COUNT}` : "The tables of this network"}</p>
+          <p className="dk-hero__ribbon-cap">{net === "mainnet" ? `Every block draws one of these ${MINED_COUNT} simulations, each as likely as the others.` : "The tables of this network"}</p>
           <TableRibbon tables={tables} current={running && m.table ? m.table[0] : null} label={net === "mainnet" ? `The ${MINED_COUNT} launch tables` : "The tables of this network"} />
         </div>
       ) : null}
@@ -139,7 +155,7 @@ function TableCard() {
           <h2 className="dk-card__title" id="dk-table-title">
             Table being mined
           </h2>
-          <p className="dk-card__desc">Every block draws one science table to simulate.</p>
+          <p className="dk-card__desc">Every block draws one simulation, and every miner runs that one.</p>
         </div>
       </div>
       {info ? (
@@ -156,7 +172,7 @@ function TableCard() {
             </div>
           </div>
           {info.launch && L.state.config.network === "mainnet" ? <p className="dk-table__learns">Its AI model learns {info.launch.learns}.</p> : null}
-          <dl className="dk-figs dk-figs--stack">
+          <dl className="dk-figs">
             <Figure label="Drawn for block" value={m.height === null ? dash : m.height.toLocaleString("en-US")} />
             <Figure label="Difficulty" value={m.difficulty_bits === null ? dash : bits(m.difficulty_bits)} unit="bits" />
           </dl>
@@ -320,11 +336,15 @@ function Devices_({ devices }: { devices: Devices | null }) {
 export function Dashboard({ go }: { go: (s: Screen) => void }) {
   const L = useLive();
   const m = L.miner;
-  const net = L.state.config.network;
   return (
-    <Page title="Dashboard" subtitle={`Miner on ${net}${L.state.config.pool ? ", mining for a pool" : ", mining solo"}.`}>
-      {L.coreError ? <ErrorNote error={`The app lost contact with its mining core: ${L.coreError}`} tone="warning" /> : null}
+    <div className="dk-page">
+      {L.coreError ? (
+        <div className="dk-attention">
+          <ErrorNote error={`The app lost contact with its mining core: ${L.coreError}`} tone="warning" />
+        </div>
+      ) : null}
       <Hero go={go} />
+      <div className="dk-body">
       <Tiles />
       <div className="dk-lower">
         <TableCard />
@@ -358,6 +378,7 @@ export function Dashboard({ go }: { go: (s: Screen) => void }) {
           </>
         )}
       </section>
-    </Page>
+      </div>
+    </div>
   );
 }

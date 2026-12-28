@@ -20,14 +20,14 @@ export interface EarningRow {
 }
 
 export interface RewardsInput {
-  blocks: ReadonlyArray<{ height: number; hash: string; timestamp: number; reward: number }>;
+  blocks: ReadonlyArray<{ height: number; hash: string; timestamp: number; reward: number; /** Paid for the shares the block lists; an older API does not state it. */ listing_reward?: number }>;
   shares: ReadonlyArray<{ height: number; timestamp: number; shares: number; amount: number }>;
 }
 
 /** Every earning of the address whose rewards are given, newest first: blocks won and shares paid. */
 export function earningRows(rewards: RewardsInput): EarningRow[] {
   const rows: EarningRow[] = [
-    ...rewards.blocks.map((b) => ({ timestamp: b.timestamp, height: b.height, kind: "block" as const, amount: BigInt(b.reward), reference: b.hash })),
+    ...rewards.blocks.map((b) => ({ timestamp: b.timestamp, height: b.height, kind: "block" as const, amount: BigInt(b.reward) + BigInt(b.listing_reward ?? 0), reference: b.hash })),
     ...rewards.shares.map((s) => ({
       timestamp: s.timestamp,
       height: s.height,

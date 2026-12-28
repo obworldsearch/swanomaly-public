@@ -37,6 +37,8 @@ export interface MinedBlock {
   timestamp: number;
   table_id: number;
   reward: number;
+  /** Paid for the shares the block lists, on top of the reward; an older API does not state it. */
+  listing_reward?: number;
 }
 
 async function json<T>(r: Response): Promise<T> {
@@ -55,7 +57,7 @@ export function api(base: string) {
     rewards: (a: string) => get<{ blocks: MinedBlock[] }>(`/v1/address/${a}/rewards?limit=100`),
     status: () => get<{ height: number; hash: string }>("/v1/status"),
     /** The AI models the blocks train. */
-    ai: () => get<{ models: { table_id: number; code: string; training_only?: boolean }[] }>("/v1/ai"),
+    ai: () => get<{ models: { table_id: number; code: string; training_only?: boolean; version?: number }[] }>("/v1/ai"),
     /** The network figures (mean block time, distinct addresses seen). */
     network: () => get<PulseNetwork>("/v1/network"),
     /** The growth of the distinct addresses; an API without it answers 404 and the card falls back to `network`. */

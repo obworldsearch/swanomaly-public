@@ -1,5 +1,5 @@
-import { ChartsSkeleton } from "@/components/Skeletons";
+import { PageSkeleton } from "@/components/Skeletons";
 
 export default function Loading() {
-  return <ChartsSkeleton label="Loading the network figures" />;
+  return <PageSkeleton label="Loading the network figures" size="band" />;
 }

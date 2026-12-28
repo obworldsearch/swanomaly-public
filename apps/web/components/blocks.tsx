@@ -1,64 +1,43 @@
-// Building blocks shared by the website's pages. They carry the layout and the finish (bands, heads, cards,
-// notices, steps) so each page only holds its words, and every page follows one of a few templates:
-// a hero, then bands that alternate by one surface step. Server components: nothing here needs a script
-// (the copy button is the one small client component, CodeBlock).
+// Building blocks shared by the website's pages: the scene with the title over it, then sections of text cut by hairlines. They carry
+// the layout and the finish, so each page only holds its words. Server components: nothing here needs a script (the copy button and the
+// scene are the two client components).
 import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { Icon, type IconName } from "@swanomaly/ui/components";
+import { type SceneSpec, Stage } from "@swanomaly/ui/stage";
 
 import { CodeBlock } from "./CodeBlock";
 import { LinkButton } from "./LinkButton";
-import { PageArt } from "./PageArt";
 
 /** A page: a hero, then sections. */
 export function Page({ children }: { children: ReactNode }) {
   return <div className="pg">{children}</div>;
 }
 
-/** The title band of a page: eyebrow, title, one lead, the calls to action, and a quiet sky behind. */
-export function PageHero({ eyebrow, title, lead, children, seed = 1 }: { eyebrow: string; title: string; lead?: ReactNode; children?: ReactNode; seed?: number }) {
+/** The top of a page: its scene, the title, one lead and the calls to action. Without a scene, a band of quiet sky. */
+export function PageHero({ over, title, lead, children, scene, sceneKey, hint }: { over?: ReactNode; title: ReactNode; lead?: ReactNode; children?: ReactNode; scene?: SceneSpec; sceneKey?: string; hint?: ReactNode }) {
   return (
-    <header className="phero grain vignette">
-      <PageArt seed={seed} />
-      <div className="wrap phero-inner">
-        <p className="t-eyebrow enter">{eyebrow}</p>
-        <h1 className="t-page enter enter-1">{title}</h1>
-        {lead ? <p className="t-lead enter enter-2">{lead}</p> : null}
-        {children ? <div className="actions enter enter-3">{children}</div> : null}
-      </div>
-    </header>
+    <Stage scene={scene ?? { kind: "haze" }} sceneKey={sceneKey} hint={hint} size={scene ? "short" : "band"}>
+      {over ? <p className="v-over">{over}</p> : null}
+      <h1 className="v-h1 is-md">{title}</h1>
+      {lead ? <p className="v-lede">{lead}</p> : null}
+      {children ? <div className="v-btns">{children}</div> : null}
+    </Stage>
   );
 }
 
-/** A band of the page. Bands alternate by one surface step on their own (the stylesheet counts them). */
-export function Section({
-  id,
-  eyebrow,
-  title,
-  lead,
-  children,
-  narrow = false,
-}: {
-  id: string;
-  eyebrow?: string;
-  title: string;
-  lead?: ReactNode;
-  children: ReactNode;
-  narrow?: boolean;
-}) {
+/** A section of the page: its heading on the left on a wide screen, its text beside it. `wide` puts the text under the heading, across the page. */
+export function Section({ id, title, lead, children, wide = false }: { id: string; title: string; lead?: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
-    <section aria-labelledby={id} className="band section pg-s">
-      <div className="wrap">
-        <header className="section-head reveal">
-          {eyebrow ? <p className="t-eyebrow">{eyebrow}</p> : null}
-          <h2 id={id} className="t-headline">
-            {title}
-          </h2>
-          {lead ? <p className="t-lead">{lead}</p> : null}
-        </header>
-        <div className={`pg-body${narrow ? " is-narrow" : ""}`}>{children}</div>
-      </div>
+    <section aria-labelledby={id} className={`v-sec pg-s${wide ? " is-wide" : ""}`}>
+      <header className="pg-head">
+        <h2 id={id} className="v-h2">
+          {title}
+        </h2>
+        {lead ? <p className="v-lede">{lead}</p> : null}
+      </header>
+      <div className="pg-body">{children}</div>
     </section>
   );
 }
@@ -95,7 +74,7 @@ export function Code({ children, label, copyLabel, wrap }: { children: string; l
 /** A grid of facts: a term, its value. */
 export function Facts({ items }: { items: ReadonlyArray<readonly [string, ReactNode]> }) {
   return (
-    <dl className="facts reveal">
+    <dl className="facts">
       {items.map(([k, v]) => (
         <div key={k} className="facts-row">
           <dt>{k}</dt>
@@ -129,7 +108,7 @@ export function Card({ title, href, children, tag, family }: { title: string; hr
   );
   const fam = family ? ` fam-${family}` : "";
   return (
-    <li className="reveal">
+    <li>
       {href ? (
         <Link href={href} className={`card${fam}`}>
           {body}
@@ -146,7 +125,7 @@ export function Steps({ items }: { items: ReadonlyArray<readonly [string, ReactN
   return (
     <ol className="steps" role="list">
       {items.map(([title, body], i) => (
-        <li key={title} className="reveal">
+        <li key={title}>
           <span className="steps-n" aria-hidden="true">
             {String(i + 1).padStart(2, "0")}
           </span>
@@ -186,18 +165,18 @@ export function Timeline({ phases }: { phases: ReadonlyArray<{ id: string; when:
       {phases.map((p) => (
         <li key={p.id} aria-labelledby={p.id} className="tl-phase">
           <span className="timeline-dot" aria-hidden="true" data-status={p.status} />
-          <div className="tl-head reveal">
+          <div className="tl-head">
             <div className="tl-when">
               <span className="t-eyebrow">{p.when}</span>
               <StatusChip status={p.status} />
             </div>
-            <h3 id={p.id} className="t-title">
+            <h3 id={p.id} className="v-h3">
               {p.title}
             </h3>
           </div>
           <ul className="tl-items" role="list">
             {p.items.map((m) => (
-              <li key={m.title} className="tl-item reveal">
+              <li key={m.title} className="tl-item">
                 <p className="tl-item-head">
                   <strong>{m.title}</strong>
                   <StatusChip status={m.status} />
@@ -215,7 +194,7 @@ export function Timeline({ phases }: { phases: ReadonlyArray<{ id: string; when:
 /** A question and its answer, open or closed without script. */
 export function Faq({ items }: { items: ReadonlyArray<{ q: string; a: ReactNode }> }) {
   return (
-    <div className="faq-acc reveal">
+    <div className="faq-acc">
       {items.map(({ q, a }) => (
         <details key={q}>
           <summary>{q}</summary>
@@ -229,12 +208,12 @@ export function Faq({ items }: { items: ReadonlyArray<{ q: string; a: ReactNode 
 /** A big figure with its label, for the places a number is the content. Unknown is written, never 0. */
 export function Figures({ items }: { items: ReadonlyArray<readonly [label: string, value: string, note?: string]> }) {
   return (
-    <dl className="figures reveal">
+    <dl className="figures">
       {items.map(([label, value, note]) => (
         <div key={label}>
           <dt>{label}</dt>
           <dd>
-            <span className={`fig${value === "Unknown" ? "" : ""}`} data-unknown={value === "Unknown" ? "" : undefined}>
+            <span className="fig" data-unknown={value === "Unknown" ? "" : undefined}>
               {value}
             </span>
             {note ? <span className="fig-note">{note}</span> : null}
@@ -245,10 +224,28 @@ export function Figures({ items }: { items: ReadonlyArray<readonly [label: strin
   );
 }
 
-/** Calls to action keep the design-system button. */
-export function ButtonLink({ href, children, variant = "primary", external = false, arrow = false }: { href: string; children: ReactNode; variant?: "primary" | "ghost" | "secondary"; external?: boolean; arrow?: boolean }) {
+/** Where the coins of a block go, once the launch ramp is over. */
+export const CoinSplit = () => (
+  <div className="v-split">
+    <div>
+      <span className="v-fig">10 %</span>
+      <span>Development Fund, an address fixed at genesis</span>
+    </div>
+    <div>
+      <span className="v-fig">27 %</span>
+      <span>The block winner, plus half of the fees</span>
+    </div>
+    <div>
+      <span className="v-fig">63 %</span>
+      <span>The share pool. Good runs are paid even when they do not win, with or without a mining pool</span>
+    </div>
+  </div>
+);
+
+/** A call to action of a page: the first one is the primary button. */
+export function ButtonLink({ href, children, variant = "primary", external = false }: { href: string; children: ReactNode; variant?: "primary" | "secondary"; external?: boolean }) {
   return (
-    <LinkButton href={href} variant={variant === "ghost" ? "secondary" : variant} external={external} arrow={arrow}>
+    <LinkButton href={href} variant={variant} external={external}>
       {children}
     </LinkButton>
   );

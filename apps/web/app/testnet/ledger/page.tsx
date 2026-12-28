@@ -17,13 +17,11 @@ export default function TestnetLedger() {
   return (
     <Page>
       <PageHero
-        eyebrow="Testnet program"
         title="The testnet ledger, line by line"
         lead={`${TESTNET_FINAL.addresses} addresses, up to block ${TESTNET_FINAL.block.toLocaleString("en-US")}. Find your testnet address to check your line.`}
-        seed={3}
       />
 
-      <Section id="lines" eyebrow="The list" title="Every address">
+      <Section id="lines" title="Every address">
         <p>
           The first column is the list first frozen, the second the list the program pays from. No address has less in the second. A line is paid only when
           its address is <Link href="/testnet#link">linked</Link> to a mainnet address before the deadline. Addresses of the founder, the team and the project are
@@ -59,7 +57,7 @@ export default function TestnetLedger() {
         </div>
       </Section>
 
-      <Section id="files" eyebrow="The files" title="The two lists and their Merkle roots">
+      <Section id="files" title="The two lists and their Merkle roots">
         <p>
           <a href="/testnet/ledger-6138.csv">The list the program pays from (CSV)</a>. Its Merkle root:
         </p>

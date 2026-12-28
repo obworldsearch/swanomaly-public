@@ -6,18 +6,21 @@ import Link from "next/link";
 import { EmptyState } from "@swanomaly/ui/components";
 import { fetchAiHistory } from "@swanomaly/sdk/ai-history";
 import type { AiModel } from "@swanomaly/sdk";
+import { simOf } from "@swanomaly/ui/stage/sims";
 
-import { AiCards } from "@/components/ai-cards";
 import { AiHero } from "@/components/ai-hero";
 import { AiHow, AiRealData, AiReserves, exampleOf } from "@/components/ai-explain";
 import { AiLiveProvider } from "@/components/ai-live";
 import { AiCompare, AiFeed, AiTimeline } from "@/components/ai-sections";
-import { Crumbs } from "@/components/Crumbs";
+import { AiStage } from "@/components/AiStage";
 import { DataTable, type Col } from "@/components/DataTable";
 import { famClass } from "@/lib/activity";
 import { api, publicApiBase, serverFetch } from "@/lib/api";
-import { brierText, networkKind, skillText } from "@/lib/ai";
+import { Head, Meter, Stat, Strip } from "@/components/ui";
+import { brierText, networkKind, skillNumber, skillText, windowClock } from "@/lib/ai";
 import { figure } from "@/lib/format";
+import { liteModels, readModels } from "@/lib/models";
+import { count, plural, share } from "@/lib/view";
 
 import "@/components/ai.css";
 
@@ -48,7 +51,7 @@ const COLUMNS: Col<AiModel>[] = [
 export default async function AiPage() {
   const client = api();
   const base = publicApiBase();
-  const [ai, tables, chainId, history] = await Promise.all([
+  const [ai, tables, chainId, history, read] = await Promise.all([
     client.ai().catch(() => null),
     client.tables().catch(() => []),
     client
@@ -56,14 +59,85 @@ export default async function AiPage() {
       .then((n) => n.node?.chain_id ?? null)
       .catch(() => null),
     fetchAiHistory(process.env.SWANOMALY_API ?? base, serverFetch),
+    readModels(),
   ]);
   const net = networkKind(chainId === null ? null : { node: { chain_id: chainId } });
   const sorted = ai ? [...ai.models].sort((a, b) => a.code.localeCompare(b.code, "en", { numeric: true })) : [];
+  const lite = read ? liteModels(read, tables) : [];
+  const clock = ai ? windowClock(ai.height, ai.window_blocks) : null;
+  const first = ai ? Math.floor(ai.first_scored_height / ai.window_blocks) : 0;
+  const open = ai && clock && clock.closed >= first ? clock : null;
+  const marked = ai?.models.reduce((n, m) => n + (m.open_window?.scored_runs ?? 0), 0) ?? 0;
+  const graded = ai?.models.filter((m) => m.last_frozen).length ?? 0;
   return (
-    <div className="ex-main ai-main">
-      <Crumbs items={[{ label: "Overview", href: "/" }, { label: "AI" }]} />
+    <>
+      <AiStage
+        models={lite}
+        done={open?.done ?? 0}
+        window={ai?.window_blocks ?? 720}
+        hint={lite.length ? `Real weights at block ${figure(read!.height)}. Pale links raise the answer, blue links lower it. Select a model.${open ? ` The outer ring is the exam: ${open.done} of ${open.of} blocks done.` : ""}` : ""}
+      >
+        <h1 className="v-h1 is-md">An AI that learns block by block.</h1>
+        <p className="v-lede">
+          {ai ? `${count(ai.models.length)} small models live on the chain.` : "Small models live on the chain."} When a block is won, its simulation&apos;s model gets a lesson{net === "mainnet" || net === null ? " from real public records" : ""}, and every node does the same arithmetic. Every {count(ai?.window_blocks ?? 720)} blocks they sit an exam on records they have never seen.
+        </p>
+        {net !== null && net !== "mainnet" ? <p className="v-gap-s"><span className="v-state">{net} data</span></p> : null}
+      </AiStage>
+      {ai ? (
+        <section className="v-sec is-tight">
+          <Strip label="The models at a glance">
+            <Stat value={count(ai.models.reduce((n, m) => n + m.version, 0))} label="lessons given" />
+            {open ? <Stat value={`${count(open.done)} / ${open.of}`} label={`blocks into exam ${open.closed - first + 1}`} /> : null}
+            {open ? <Stat value={count(open.left)} label={graded ? "blocks until the next grade" : "blocks until the first grade"} /> : null}
+            <Stat value={count(marked)} label="answers marked in this exam" />
+            <Stat value={`${graded} / ${ai.models.length}`} label="models with a final grade" />
+          </Strip>
+        </section>
+      ) : null}
+      {ai && ai.models.length ? (
+        <section className="v-sec is-tight" aria-labelledby="models">
+          <Head id="models" title="What each model is learning" lede="Each one is graded only against its own constant guess. They are listed by code: none is ranked above another." />
+          <div className="v-list">
+            {sorted.map((m) => {
+              const sim = simOf(m.table_id, tables.find((t) => t.table_id === m.table_id) ?? { code: m.code, name: m.code });
+              const skill = skillNumber(m.open_window);
+              const paused = lite.find((x) => x.id === m.table_id)?.paused ?? false;
+              return (
+                <Link key={m.table_id} href={`/ai/${m.code}`}>
+                  <div>
+                    <h3 className="v-h3">{sim.name}</h3>
+                    <p className="v-small v-faint">
+                      {m.code}, {plural(m.version, "lesson")}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="v-list__k">The question</span>
+                    {sim.question || "Its question is in the registry of the chain."}
+                  </div>
+                  <div>
+                    {skill === null ? (
+                      <>
+                        <span className="v-list__k">Skill</span>
+                        {paused ? "Not graded: its simulation left the draw" : "Not graded yet"}
+                      </>
+                    ) : (
+                      <>
+                        <span className="v-list__k">Skill so far, {plural(m.open_window?.scored_runs ?? 0, "answer")}</span>
+                        <span className="v-fig v-list__big">{`${skill >= 0 ? "+" : "\u2212"}${share(Math.abs(skill))}`}</span>
+                        <Meter part={skill} />
+                      </>
+                    )}
+                  </div>
+                  <span className="v-state">{paused ? "paused" : m.training_only ? "training only" : "learning"}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+      <div className="v-sec is-tight v-in ai-main">
       <AiLiveProvider apiBase={base} ai={ai} history={history} tables={tables} netChainId={chainId}>
-        <AiHero />
+        {ai ? null : <AiHero />}
         {ai ? (
           ai.models.length === 0 ? (
             <EmptyState title="No model yet" headingLevel={2}>
@@ -71,17 +145,6 @@ export default async function AiPage() {
             </EmptyState>
           ) : (
             <>
-              <section className="ai-section" aria-labelledby="ai-models-h">
-                <div className="ai-section__head">
-                  <h2 id="ai-models-h" className="t-h2">
-                    One model per table
-                  </h2>
-                  <p className="ai-section__lede">
-                    Each card is a model of its own, graded only against its own constant guess. They are listed by table code, not by score: no table is ranked above another.
-                  </p>
-                </div>
-                <AiCards />
-              </section>
               <div className="ai-split">
                 <AiTimeline />
                 <AiFeed />
@@ -103,6 +166,7 @@ export default async function AiPage() {
           )
         ) : null}
       </AiLiveProvider>
-    </div>
+      </div>
+    </>
   );
 }

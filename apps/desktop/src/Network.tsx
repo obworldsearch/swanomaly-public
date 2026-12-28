@@ -134,7 +134,7 @@ export function NetworkScreen({ state, onState }: Props) {
   };
   const hasPayout = Boolean(state.wallet.address || state.wallet.payout_only);
   return (
-    <Page title="Network and pool" subtitle="Where this computer connects, and how it is rewarded.">
+    <Page title="Network and pool" subtitle="Where this computer connects, and how it is rewarded." scene={{ kind: "haze" }}>
       <HealthCard health={L.health} online={L.online} />
       <Card title="Mining mode" description="Solo pays blocks straight to your address. A pool shares rewards and pays your part to your address.">
         <Segmented

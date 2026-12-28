@@ -234,7 +234,7 @@ export function Palette({ apiBase }: { apiBase: string }) {
           {results.length === 0 ? (
             <div className="ex-palette__empty">
               <p>Nothing matches “{q.trim()}”.</p>
-              <p>Try a block height, a 64-character hash, an address or a table code such as ATM-03. Press Enter to search anyway.</p>
+              <p>Try a block height, a 64-character hash, an address or a table code such as ATM-04. Press Enter to search anyway.</p>
             </div>
           ) : null}
         </div>

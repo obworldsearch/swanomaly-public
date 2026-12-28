@@ -217,7 +217,7 @@ export interface Devices {
 }
 
 export interface Rewards {
-  blocks: { height: number; hash: string; timestamp: number; table_id: number; reward: number; fees: number }[];
+  blocks: { height: number; hash: string; timestamp: number; table_id: number; reward: number; fees: number; listing_reward?: number }[];
   shares: { height: number; timestamp: number; shares: number; paid: number; per_share: number; amount: number }[];
 }
 

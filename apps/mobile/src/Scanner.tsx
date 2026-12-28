@@ -27,7 +27,7 @@ export function Scanner({ network, accept, onResult, onCancel }: { network: stri
       ) : (
         <>
           <Body muted>{t("mobile.scan.hint")}</Body>
-          <View style={{ aspectRatio: 1, width: "100%", maxWidth: 360, alignSelf: "center", overflow: "hidden", borderRadius: 12 }} accessibilityLabel={t("mobile.scan.label")}>
+          <View style={{ aspectRatio: 1, width: "100%", maxWidth: 360, alignSelf: "center", overflow: "hidden", borderRadius: 24 }} accessibilityLabel={t("mobile.scan.label")}>
             <CameraView
               style={{ flex: 1 }}
               facing="back"

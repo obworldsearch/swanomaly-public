@@ -69,7 +69,9 @@ struct Sighting {
 #[derive(Default)]
 struct Scan {
     /// The roles each address has played so far (bit per role).
-    seen: HashMap<String, u8>,
+    seen: HashMap<Arc<str>, u8>,
+    /// Every address in the order it appeared, with the block that first named it.
+    order: Vec<(Arc<str>, u64)>,
     /// One row per scanned height, from 0.
     rows: Vec<Cum>,
     /// Hash of the last scanned block.
@@ -92,7 +94,9 @@ impl Scan {
             }
             return;
         }
-        self.seen.insert(address.to_owned(), bit);
+        let name: Arc<str> = address.into();
+        self.seen.insert(Arc::clone(&name), bit);
+        self.order.push((name, height));
         cum.total += 1;
         cum.roles[role] += 1;
         cum.born[role] += 1;
@@ -353,6 +357,59 @@ pub(crate) async fn network_history(
     }
 }
 
+/// An address of the list, before its balance is known.
+#[derive(Debug, Clone)]
+pub(crate) struct Named {
+    pub(crate) address: Arc<str>,
+    pub(crate) first_height: u64,
+    pub(crate) roles: Vec<&'static str>,
+}
+
+/// A slice of the addresses, in the order they appeared.
+#[derive(Debug)]
+pub(crate) struct Names {
+    pub(crate) height: u64,
+    pub(crate) complete: bool,
+    pub(crate) total: u32,
+    pub(crate) list: Vec<Named>,
+}
+
+fn slice(scan: &Scan, tip: u64, from: usize, limit: usize) -> Option<Names> {
+    let height = u64::try_from(scan.rows.len().checked_sub(1)?).unwrap_or(0);
+    let list = scan
+        .order
+        .iter()
+        .skip(from)
+        .take(limit)
+        .map(|(address, first_height)| {
+            let mask = scan.seen.get(address).copied().unwrap_or(0);
+            let roles = (0..ROLE_NAMES.len()).filter(|r| mask & (1 << r) != 0).map(|r| ROLE_NAMES[r]).collect();
+            Named { address: Arc::clone(address), first_height: *first_height, roles }
+        })
+        .collect();
+    Some(Names { height, complete: height >= tip, total: u32::try_from(scan.order.len()).unwrap_or(u32::MAX), list })
+}
+
+/// The addresses from position `from`, after extending the scan as the history route does.
+pub(crate) async fn names(api: &Api, from: usize, limit: usize) -> Result<Names, ApiError> {
+    let entry = entry(Arc::as_ptr(&api.store).cast::<()>() as usize);
+    let found = api
+        .blocking(move |store| {
+            let Some((tip, _)) = store.tip()? else { return Ok(None) };
+            let mut scan = entry.scan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            scan.advance(store, tip, BUDGET)?;
+            Ok(Some(slice(&scan, tip, from, limit)))
+        })
+        .await?;
+    match found {
+        Some(Some(names)) => Ok(names),
+        Some(None) => {
+            Err(ApiError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, "the address history is being read"))
+        }
+        None => Err(ApiError::not_found()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +569,29 @@ mod tests {
         assert_eq!(again.height, 3);
         assert!(again.latest.iter().any(|f| f.address == "x"));
         assert!(!again.latest.iter().any(|f| f.address == "f"), "the replaced block's winner is gone");
+    }
+
+    #[test]
+    fn the_list_names_every_counted_address_once_and_pages_without_a_gap() {
+        let store = chain();
+        let (tip, _) = store.tip().unwrap().unwrap();
+        let mut scan = Scan::default();
+        scan.advance(&store, tip, Duration::from_secs(5)).unwrap();
+        let all = slice(&scan, tip, 0, 1_000).unwrap();
+        assert!(all.complete);
+        assert_eq!(u64::from(all.total), store.address_count().unwrap());
+        assert_eq!(all.list.len(), usize::try_from(all.total).unwrap());
+        let distinct: std::collections::HashSet<_> = all.list.iter().map(|n| Arc::clone(&n.address)).collect();
+        assert_eq!(distinct.len(), all.list.len());
+        assert!(all.list.windows(2).all(|w| w[0].first_height <= w[1].first_height));
+        assert!(all.list.iter().all(|n| !n.roles.is_empty()));
+        let paged: Vec<_> = (0..all.list.len())
+            .step_by(2)
+            .flat_map(|from| slice(&scan, tip, from, 2).unwrap().list)
+            .map(|n| n.address)
+            .collect();
+        assert_eq!(paged, all.list.iter().map(|n| Arc::clone(&n.address)).collect::<Vec<_>>());
+        assert!(slice(&scan, tip, usize::MAX, 10).unwrap().list.is_empty());
     }
 
     #[test]

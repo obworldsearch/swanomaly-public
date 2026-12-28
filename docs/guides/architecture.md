@@ -22,8 +22,8 @@ wallet --HTTP-->  public API  <--  indexer  <--  node
 
 1. A node draws the table of the next block from the chain and hands out a template that names the miner's payout address.
 2. The miner picks a nonce; the seed is derived from the template and the nonce; the table's simulator runs from the seed.
-3. If the simulated event is rare enough and the ticket is under the target, the miner publishes the block, with its nonce and the digest of its trace.
-4. Every node runs the same attempt again (and every paid share) and accepts the block only if it gets the same digest, rarity and ticket. No committee signs anything.
+3. The fingerprint of the run gives a ticket. If the ticket is under the target, the miner publishes the block, with its nonce and the digest of its trace.
+4. Every node runs the same attempt again (and every paid share) and accepts the block only if it gets the same digest and ticket. No committee signs anything.
 5. While applying the block, every node takes one training step of the model of the drawn table (and of each training-only model).
 
 ## Two different computations

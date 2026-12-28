@@ -14,7 +14,10 @@ export const ThemeContext = createContext<Palette>(ink.theme);
 export const usePalette = () => useContext(ThemeContext);
 
 export const SPACE = { 4: 4, 8: 8, 12: 12, 16: 16, 20: 20, 24: 24, 32: 32, 48: 48 } as const;
-export const RADIUS = { sm: 4, md: 6, lg: 8 } as const;
+/** Room at the sides of a screen, and the width it stops growing at. */
+export const PAD = 20;
+export const MAX_WIDTH = 720;
+export const RADIUS = { sm: 8, md: 14, lg: 24 } as const;
 
 // Space Grotesk and JetBrains Mono ship as web fonts for the browser preview; native builds use the platform fonts
 // (San Francisco, Roboto, Menlo, monospace) until their TTF builds are bundled (ADR 0046).
@@ -22,8 +25,6 @@ export const DISPLAY = Platform.select({ web: "'Space Grotesk Variable', system-
 // Inter is not bundled in the app: the platform UI font carries the text, Space Grotesk the headings and figures.
 export const UI = undefined;
 export const MONO = Platform.select({ ios: "Menlo", android: "monospace", default: "'JetBrains Mono Variable', ui-monospace, monospace" });
-/** Kept for the screens written before the redesign (seals, motion). */
-export const SERIF = DISPLAY;
 
 /** The token palette plus the two status colours that stay readable as text on every surface. */
 export function statusText(p: Palette, tone: "success" | "warning" | "danger" | "neutral"): string {

@@ -65,38 +65,43 @@ export function isMissingPage(pathname: string): boolean {
 }
 
 /** Where a link to another place of the project points. */
-export function linkTarget(kind: "explorer" | "wallet" | "api" | "discovery" | "source"): string {
-  return kind === "source" ? SOURCE_URL : companion(kind);
+export function linkTarget(kind: External, path = ""): string {
+  return `${kind === "source" ? SOURCE_URL : companion(kind)}${path}`;
 }
+
+export type External = "explorer" | "wallet" | "api" | "discovery" | "source";
 
 export interface NavLink {
   href: string;
   label: string;
   /** A link to another app of the project (opens in the same tab, marked with an arrow). */
-  external?: "explorer" | "wallet" | "api" | "discovery" | "source";
+  external?: External;
+  /** The page of that app. */
+  path?: string;
 }
 
-/** The header's main links, in reading order: what it is, try it, build on it. */
+/** The header's main links, in reading order: what it is, take part, look inside. */
 export const NAV_MAIN: readonly NavLink[] = [
   { href: "/how-it-works", label: "How it works" },
-  { href: "/ai", label: "AI" },
-  { href: "/testnet", label: "Testnet program" },
   { href: "/mine", label: "Mine" },
   { href: "/wallet", label: "Wallet" },
-  { href: "/explorer", label: "Explorer", external: "explorer" },
-  { href: "/discovery", label: "Discovery", external: "discovery" },
+  { href: "/ai", label: "AI" },
   { href: "/docs", label: "Docs" },
-  { href: "/roadmap", label: "Roadmap" },
+  { href: "/explorer", label: "Explorer", external: "explorer" },
 ];
 
 /** The header's "More" menu. */
 export const NAV_MORE: readonly NavLink[] = [
-  { href: "/token", label: "SWNM" },
-  { href: "/domains", label: "Domains and tables" },
+  { href: "/token", label: "The coin, SWNM" },
+  { href: "/domains", label: "Simulations and domains" },
+  { href: "/research", label: "Research", external: "explorer", path: "/research" },
+  { href: "/roadmap", label: "Roadmap" },
   { href: "/faq", label: "FAQ" },
   { href: "/status", label: "Network status" },
   { href: "/security", label: "Security" },
   { href: "/enterprise", label: "Enterprise" },
+  { href: "/exchanges", label: "For exchanges" },
+  { href: "/testnet", label: "Testnet program" },
   { href: "/about", label: "About" },
   { href: "/contact", label: "Contact" },
 ];
@@ -111,35 +116,38 @@ export const FOOTER: readonly FooterColumn[] = [
     title: "Project",
     links: [
       { href: "/how-it-works", label: "How it works" },
-      { href: "/ai", label: "The AI trained block by block" },
-      { href: "/domains", label: "Domains and tables" },
-      { href: "/token", label: "SWNM" },
+      { href: "/ai", label: "The AI" },
+      { href: "/domains", label: "Simulations and domains" },
+      { href: "/token", label: "The coin, SWNM" },
       { href: "/roadmap", label: "Roadmap" },
       { href: "/enterprise", label: "Enterprise" },
+      { href: "/exchanges", label: "For exchanges" },
+      { href: "/brand", label: "Media kit" },
       { href: "/about", label: "About" },
     ],
   },
   {
-    title: "Network",
-    links: [
-      { href: "/testnet", label: "Testnet program" },
-      { href: "/status", label: "Network status" },
-      { href: "/run-a-node", label: "Run a node" },
-      { href: "/explorer", label: "Explorer", external: "explorer" },
-      { href: "/discovery", label: "Discovery Explorer", external: "discovery" },
-      { href: "/api", label: "Public API" },
-      { href: "/security", label: "Security" },
-    ],
-  },
-  {
-    title: "Build",
+    title: "Take part",
     links: [
       { href: "/mine", label: "Mine" },
       { href: "/download", label: "Download" },
       { href: "/wallet", label: "Wallet" },
+      { href: "/run-a-node", label: "Run a node" },
+      { href: "/status", label: "Network status" },
+      { href: "/explorer", label: "Explorer", external: "explorer" },
+      { href: "/testnet", label: "Testnet program" },
+    ],
+  },
+  {
+    title: "Learn and build",
+    links: [
       { href: "/docs", label: "Documentation" },
-      { href: "/source", label: "Source code", external: "source" },
       { href: "/whitepaper", label: "White paper" },
+      { href: "/api", label: "Public API" },
+      { href: "/source", label: "Source code", external: "source" },
+      { href: "/research", label: "Research", external: "explorer", path: "/research" },
+      { href: "/discovery", label: "Research files", external: "discovery" },
+      { href: "/security", label: "Security" },
       { href: "/faq", label: "FAQ" },
     ],
   },
@@ -179,6 +187,8 @@ export const ALL_PATHS: readonly string[] = [
   "/token",
   "/domains",
   "/enterprise",
+  "/exchanges",
+  "/brand",
   "/about",
   "/security",
   "/contact",
@@ -205,7 +215,7 @@ export const NETWORK = {
   addressPrefix: "swnm1",
   coin: "SWNM",
   targetBlockSeconds: 120,
-  /** Entry points, as host names under the site's domain. The mainnet node names are not in the repository: the founder confirms this one before the release. */
+  /** Entry points, as host names under the site's domain. */
   nodeHost: "node-us-central",
   packagesPath: "/packages",
   /** Public key (hex) the table packages are signed with (the mainnet release key): the miner checks every package against it. */
@@ -248,6 +258,8 @@ export interface LaunchTable {
   code: string;
   id: number;
   name: string;
+  /** It left the draw after the launch: no block is won on it any more, and its model is paused. */
+  retired?: true;
   /** The table has an NVIDIA CUDA engine in its sources (ADR 0122); the mainnet launch packages are staged with this engine next to the processor one. */
   cuda: boolean;
   /** What the table's small model learns from, in plain words (mainnet launch tables only). */
@@ -263,7 +275,7 @@ export interface LaunchTable {
 }
 
 /**
- * The seven launch tables of the mainnet (ADR 0157, with SWX-04 added by ADR 0166): equal base weight, so each is drawn one block in seven.
+ * The seven tables of the genesis (ADR 0157, with SWX-04 added by ADR 0166), at equal base weight. MINED_TABLES below are the ones still drawn.
  * The registry on the API is the source of truth; this list is the page's fallback and its explanation. Each table trains a small model on a
  * real public data file (`learns`): a modest pattern scored on held-out records, never a discovery.
  */
@@ -271,6 +283,7 @@ export const LAUNCH_TABLES: readonly LaunchTable[] = [
   {
     code: "ATM-03",
     id: 1003,
+    retired: true,
     name: "Extreme rainfall",
     cuda: true,
     learns: "whether a station records at least 25.4 mm of rain the next day, from public daily precipitation records",
@@ -347,6 +360,15 @@ export const LAUNCH_TABLES: readonly LaunchTable[] = [
   },
 ];
 
+/** The tables a block can be drawn from today. The registry on the API is the source of truth; this is the page's fallback and its explanation. */
+export const MINED_TABLES: readonly LaunchTable[] = LAUNCH_TABLES.filter((t) => !t.retired);
+
+const WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+/** A small whole number in letters. */
+export const inWords = (n: number): string => WORDS[n] ?? n.toLocaleString("en-US");
+/** "six": the simulations in the draw, for a sentence. */
+export const MINED = inWords(MINED_TABLES.length);
+
 /** A training task that belongs to no mined table. */
 export interface TrainingTask {
   code: string;
@@ -406,23 +428,11 @@ export const MAINNET = {
  */
 export const FUND_PAYOUT_ADDRESS: string | null = null;
 
-/**
- * True on the day the mainnet is running and the site's API answers with it. One switch for the few sentences that differ before and after
- * (the notice bar, the wallet's address row, the home page's closing line). The founder or the release manager sets it with the release that goes live; it is never a date.
- * While it is false the site is in its pre-genesis state: the public testnet is closed, the mainnet has not started, and miners link their testnet address.
- */
-export const MAINNET_LIVE = false;
-
 /** The last moment a testnet address can be linked to a mainnet address (the founder confirms it; a link that arrives later cannot be in the genesis). */
-export const LINK_DEADLINE = "25 December, 23:59 UTC";
+export const LINK_DEADLINE = "25 December 2026, 23:59 UTC";
 
 /** The same moment as an instant: the whole minute 23:59 still counts, so links are accepted up to 26 December 00:00 UTC. */
 export const LINK_DEADLINE_AT = Date.UTC(2026, 11, 26);
-
-/** Whether a testnet address can still be linked: before the deadline and before the mainnet. Pages call it on every request. */
-export function linkingOpen(now: number = Date.now()): boolean {
-  return !MAINNET_LIVE && now < LINK_DEADLINE_AT;
-}
 
 /**
  * The final ledger of the closed public testnet (docs/runbooks/testnet-program-transfer.md, section 9; lib/testnet-ledger.ts holds the lists).

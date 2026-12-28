@@ -1,17 +1,16 @@
-// Loading state (§17.1): ink-spread skeletons laid out like a page (a title band, then cards), so nothing jumps when the page arrives.
+// Loading state (§17.1): the shape of a page, a dark band with the place of the title, then lines, so nothing jumps when the page arrives.
 export default function Loading() {
   return (
-    <div role="status" aria-busy="true" aria-label="Loading" className="skeleton-pg">
-      <div className="phero">
-        <div className="wrap phero-inner">
-          <div className="skeleton sk-eyebrow" />
-          <div className="skeleton sk-title" />
-          <div className="skeleton sk-lead" />
+    <div role="status" aria-busy="true" aria-label="Loading">
+      <div className="stage is-short" data-theme="ink">
+        <div className="stage__in w-wait">
+          <div className="skeleton" />
+          <div className="skeleton" />
         </div>
       </div>
-      <div className="wrap sk-grid">
-        {Array.from({ length: 6 }, (_, i) => (
-          <div key={i} className="skeleton sk-card" />
+      <div className="v-sec w-wait">
+        {Array.from({ length: 4 }, (_, i) => (
+          <div key={i} className="skeleton" />
         ))}
       </div>
     </div>

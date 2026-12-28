@@ -22,7 +22,11 @@
     "./discovery": "./src/discovery/index.ts",
     "./discovery/verify": "./src/discovery/verify.ts",
     "./discovery/ledger": "./src/discovery/ledger.ts",
-    "./discovery.css": "./src/discovery/discovery.css"
+    "./discovery.css": "./src/discovery/discovery.css",
+    "./remember": "./src/remember.ts",
+    "./stage": "./src/stage/index.ts",
+    "./stage/sims": "./src/stage/sims.ts",
+    "./stage.css": "./src/stage/stage.css"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p .",

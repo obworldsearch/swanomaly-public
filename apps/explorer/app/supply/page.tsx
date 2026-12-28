@@ -6,7 +6,8 @@ import type { Metadata } from "next";
 import { Amount, Badge, StatTile } from "@swanomaly/ui/components";
 import type { Supply } from "@swanomaly/sdk";
 
-import { Crumbs } from "@/components/Crumbs";
+import { Draw } from "@/components/Draw";
+import { PageHead } from "@/components/PageHead";
 import { DataTable, type Col } from "@/components/DataTable";
 import { api } from "@/lib/api";
 import { figure } from "@/lib/format";
@@ -58,21 +59,18 @@ export default async function SupplyPage() {
   const held = s ? Math.max(0, s.total_supply - s.circulating_supply) : null;
   const pctOf = (n: number, of: number) => (of > 0 ? Math.min(100, (n / of) * 100) : 0);
   return (
-    <div className="ex-main ex-stack">
-      <div>
-        <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Supply" }]} />
-        <header className="ex-pagehead">
-          <div>
-            <h1 className="t-headline ex-eyebrow">
-              Supply {net ? <Badge tone="neutral">{net.label}</Badge> : null}
-            </h1>
-            <p className="t-lead">
-              The amounts the chain reports at its tip{s ? `, block ${figure(s.height)}` : ""}. Every figure is read from public chain data.
-              {net?.id === "testnet" ? " These are testnet coins: they have no value and exist only to test the network." : ""}
-            </p>
-          </div>
-        </header>
-      </div>
+    <>
+      <PageHead
+        crumbs={[{ label: "Overview", href: "/" }, { label: "Wallets", href: "/wallets" }, { label: "Supply" }]}
+        title={<>Supply {net && net.id !== "mainnet" ? <Badge tone="neutral">{net.label}</Badge> : null}</>}
+        lede={
+          <>
+            The amounts the chain reports at its tip{s ? `, block ${figure(s.height)}` : ""}. Every figure is read from public chain data.
+            {net?.id === "testnet" ? " These are testnet coins: they have no value and exist only to test the network." : ""}
+          </>
+        }
+      />
+      <div className="v-sec is-tight v-in">
       {s === null ? (
         <LoadError title="The supply figures did not load" headingLevel={2}>
           The explorer could not reach the public API. Nothing is shown rather than a guess. Reload the page to try again.
@@ -90,11 +88,16 @@ export default async function SupplyPage() {
               <p className="net-cap__sub">A hard cap written into the protocol. Coins come only from block subsidies, so supply grows block by block and never passes it.</p>
               {held !== null ? (
                 <>
-                  <svg className="net-meter" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label={`Of the maximum supply, ${pctOf(s.circulating_supply, s.max_supply).toFixed(4)} percent circulates and ${pctOf(held, s.max_supply).toFixed(4)} percent exists but is held back`}>
-                    <rect className="net-meter__track" x="0" y="0" width="100" height="4" rx="2" />
-                    <rect className="net-meter__b" x="0" y="0" width={Math.max(s.total_supply > 0 ? 0.8 : 0, pctOf(s.total_supply, s.max_supply))} height="4" rx="2" />
-                    <rect className="net-meter__a" x="0" y="0" width={Math.max(s.circulating_supply > 0 ? 0.8 : 0, pctOf(s.circulating_supply, s.max_supply))} height="4" rx="2" />
-                  </svg>
+                  <Draw
+                    className="net-meter"
+                    box="0 0 100 4"
+                    label={`Of the maximum supply, ${pctOf(s.circulating_supply, s.max_supply).toFixed(4)} percent circulates and ${pctOf(held, s.max_supply).toFixed(4)} percent exists but is held back`}
+                    shapes={[
+                      ["rect", { className: "net-meter__track", x: 0, y: 0, width: 100, height: 4, rx: 2 }],
+                      ["rect", { className: "net-meter__b", x: 0, y: 0, width: Math.max(s.total_supply > 0 ? 0.8 : 0, pctOf(s.total_supply, s.max_supply)), height: 4, rx: 2 }],
+                      ["rect", { className: "net-meter__a", x: 0, y: 0, width: Math.max(s.circulating_supply > 0 ? 0.8 : 0, pctOf(s.circulating_supply, s.max_supply)), height: 4, rx: 2 }],
+                    ]}
+                  />
                   <ul className="net-meter__legend" role="list">
                     <li className="is-a">
                       <i aria-hidden="true" />
@@ -131,10 +134,15 @@ export default async function SupplyPage() {
                   </p>
                 </div>
               </div>
-              <svg className="ex-meter" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label={`Mined so far is ${mined.toFixed(4)} percent of the mining ceiling`}>
-                <rect className="ex-meter__track" x="0" y="0" width="100" height="4" rx="2" />
-                <rect className="ex-meter__fill" x="0" y="0" width={Math.max(0.8, Math.min(100, mined))} height="4" rx="2" />
-              </svg>
+              <Draw
+                className="ex-meter"
+                box="0 0 100 4"
+                label={`Mined so far is ${mined.toFixed(4)} percent of the mining ceiling`}
+                shapes={[
+                  ["rect", { className: "ex-meter__track", x: 0, y: 0, width: 100, height: 4, rx: 2 }],
+                  ["rect", { className: "ex-meter__fill", x: 0, y: 0, width: Math.max(0.8, Math.min(100, mined)), height: 4, rx: 2 }],
+                ]}
+              />
             </section>
           ) : null}
           <section className="card net-cap" aria-labelledby="split-h">
@@ -156,6 +164,7 @@ export default async function SupplyPage() {
           </section>
         </>
       )}
-    </div>
+      </div>
+    </>
   );
 }

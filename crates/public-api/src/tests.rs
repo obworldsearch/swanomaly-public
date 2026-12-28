@@ -15,6 +15,14 @@ struct FakeNode;
 
 #[tonic::async_trait]
 impl NodeApi for FakeNode {
+    async fn supply(&self) -> Result<SupplyView, String> {
+        Ok(SupplyView {
+            max_supply: 2_000_000_000_000_000,
+            total_supply: 1_088_718_407_798,
+            circulating_supply: 5,
+            ..SupplyView::default()
+        })
+    }
     async fn account(&self, address: &str) -> Result<AccountView, String> {
         if address.starts_with("dswnm1") {
             Ok(AccountView {
@@ -353,6 +361,44 @@ async fn rest_serves_public_chain_data() {
 }
 
 #[tokio::test]
+async fn every_address_is_listed_with_its_balance_page_by_page() {
+    let addr = serve(Api::new(store(5), Arc::new(FakeNode), 1_000, 1_000)).await;
+    let (code, body) = http(addr, "GET", "/v1/addresses", "").await;
+    let r = json(&body);
+    assert_eq!((code, r["height"].as_u64(), r["complete"].as_bool()), (200, Some(4), Some(true)));
+    assert_eq!((r["total"].as_u64(), r["offset"].as_u64()), (Some(3), Some(0)));
+    let all = r["addresses"].as_array().unwrap().clone();
+    let mut names: Vec<&str> = all.iter().map(|a| a["address"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["dswnm1miner", "dswnm1pool", "dswnm1sharer"]);
+    assert!(all.iter().all(|a| a["balance"] == 7 && a["spendable"] == 5 && a["first_height"] == 0));
+    let miner = all.iter().find(|a| a["address"] == "dswnm1miner").unwrap();
+    assert_eq!(miner["roles"], serde_json::json!(["miner", "recipient"]));
+    // Two pages hold the same addresses in the same order; past the end the page is empty.
+    let (_, first) = http(addr, "GET", "/v1/addresses?limit=2", "").await;
+    let (_, second) = http(addr, "GET", "/v1/addresses?limit=2&offset=2", "").await;
+    let mut paged = json(&first)["addresses"].as_array().unwrap().clone();
+    paged.extend(json(&second)["addresses"].as_array().unwrap().clone());
+    assert_eq!(paged, all);
+    let (code, body) = http(addr, "GET", "/v1/addresses?offset=9", "").await;
+    assert_eq!((code, json(&body)["addresses"].as_array().map(Vec::len)), (200, Some(0)));
+    assert_eq!(http(addr, "GET", "/v1/addresses?offset=-1", "").await.0, 400);
+}
+
+#[tokio::test]
+async fn a_supply_figure_alone_is_plain_text_in_swnm() {
+    let addr = serve(Api::new(store(5), Arc::new(FakeNode), 1_000, 1_000)).await;
+    let (_, body) = http(addr, "GET", "/v1/supply", "").await;
+    let all = json(&body);
+    for (figure, field) in [("circulating", "circulating_supply"), ("total", "total_supply"), ("max", "max_supply")] {
+        let (code, text) = http(addr, "GET", &format!("/v1/supply/{figure}"), "").await;
+        let cygnets = all[field].as_u64().unwrap();
+        assert_eq!((code, text), (200, format!("{}.{:08}", cygnets / 100_000_000, cygnets % 100_000_000)));
+    }
+    assert_eq!(http(addr, "GET", "/v1/supply/price", "").await.0, 404);
+}
+
+#[tokio::test]
 async fn rewards_and_network() {
     use swanomaly_primitives::Network;
     let chain = Network::Devnet.chain_id();
@@ -394,6 +440,11 @@ async fn rewards_and_network() {
         let (_, body) = http(addr, "GET", &format!("/v1/blocks/{height}"), "").await;
         let v = pool / swanomaly_primitives::params::SHARE_POOL_SLOTS;
         assert_eq!(json(&body)["listing_reward"].as_u64(), Some(v - sharer(pool)), "block {height}: {body}");
+        // The rewards of the address that built the block state the same amount.
+        let (_, body) = http(addr, "GET", "/v1/address/dswnm1miner/rewards", "").await;
+        let r = json(&body);
+        let mine = r["blocks"].as_array().unwrap().iter().find(|b| b["height"] == height).unwrap();
+        assert_eq!(mine["listing_reward"].as_u64(), Some(v - sharer(pool)));
     }
 
     let (code, body) = http(addr, "GET", "/v1/network", "").await;

@@ -5,7 +5,8 @@ import Link from "next/link";
 
 import { Badge, EmptyState, Hash, StatTile } from "@swanomaly/ui/components";
 
-import { Crumbs } from "@/components/Crumbs";
+import { Draw } from "@/components/Draw";
+import { PageHead } from "@/components/PageHead";
 import { DataTable, type Col } from "@/components/DataTable";
 import { Tick } from "@/components/Tick";
 import { api } from "@/lib/api";
@@ -45,40 +46,35 @@ export default async function MinersPage() {
   const [blocks, history] = await Promise.all([latest(), loadNetworkHistory(24)]);
   const net = networkOfAddress(blocks?.[0]?.miner);
   const head = (
-    <div>
-      <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Miners" }]} />
-      <header className="ex-pagehead">
-        <div>
-          <h1 className="t-headline ex-eyebrow">
-            Miners {net ? <Badge tone="neutral">{net.label}</Badge> : null}
-          </h1>
-          <p className="t-lead">
-            Who won the latest blocks. A winner is the address a block header names. Shares are paid to many more addresses than win blocks: open a block to see them.
-            {net?.id === "testnet" ? " These are testnet blocks." : ""}
-          </p>
-        </div>
-      </header>
-    </div>
+    <PageHead
+      crumbs={[{ label: "Overview", href: "/" }, { label: "Mining", href: "/mining" }, { label: "Miners" }]}
+      title={<>Miners {net && net.id !== "mainnet" ? <Badge tone="neutral">{net.label}</Badge> : null}</>}
+      lede={`Who won the latest blocks. A winner is the address a block header names. Shares are paid to many more addresses than win blocks: open a block to see them.${net?.id === "testnet" ? " These are testnet blocks." : ""}`}
+    />
   );
   if (blocks === null) {
     return (
-      <div className="ex-main ex-stack">
+      <>
         {head}
+        <div className="v-sec is-tight v-in">
         <LoadError title="The miners did not load" headingLevel={2}>
           The explorer could not reach the public API. Reload the page to try again.
         </LoadError>
-      </div>
+        </div>
+      </>
     );
   }
   const rows = tally(blocks);
   if (rows.length === 0) {
     return (
-      <div className="ex-main ex-stack">
+      <>
         {head}
+        <div className="v-sec is-tight v-in">
         <EmptyState title="No block yet" icon="cube" headingLevel={2}>
           Winners appear here as soon as the chain moves.
         </EmptyState>
-      </div>
+        </div>
+      </>
     );
   }
   const columns: Col<MinerRow>[] = [
@@ -91,8 +87,9 @@ export default async function MinersPage() {
   const top = rows.slice(0, TOP);
   const best = rows[0]!;
   return (
-    <div className="ex-main ex-stack">
+    <>
       {head}
+      <div className="v-sec is-tight v-in">
       <section className="net-hero" data-variant="band" aria-labelledby="win-h">
         <div className="net-hero__grid">
           <div className="net-hero__copy">
@@ -122,10 +119,13 @@ export default async function MinersPage() {
                     </span>
                     <Hash value={r.address} kind="address" href={`/address/${r.address}`} head={10} tail={6} />
                   </span>
-                  <svg viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true">
-                    <rect className="net-bar__track" x="0" y="0" width="100" height="6" rx="3" />
-                    <rect className="net-bar__fill" x="0" y="0" width={Math.max(3, (r.blocks / best.blocks) * 100)} height="6" rx="3" />
-                  </svg>
+                  <Draw
+                    box="0 0 100 6"
+                    shapes={[
+                      ["rect", { className: "net-bar__track", x: 0, y: 0, width: 100, height: 6, rx: 3 }],
+                      ["rect", { className: "net-bar__fill", x: 0, y: 0, width: Math.max(3, (r.blocks / best.blocks) * 100), height: 6, rx: 3 }],
+                    ]}
+                  />
                   <span className="net-bar__n">
                     {figure(r.blocks)}
                     <span>{percent(r.permille)}</span>
@@ -145,6 +145,7 @@ export default async function MinersPage() {
       </section>
       <DataTable caption="Block winners, most blocks first" columns={columns} rows={rows} getKey={(r) => r.address} density="compact" />
       <p className="card-note">Counted over the latest {figure(blocks.length)} blocks.</p>
-    </div>
+      </div>
+    </>
   );
 }

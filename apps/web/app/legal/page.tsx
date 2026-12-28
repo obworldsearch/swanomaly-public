@@ -9,7 +9,7 @@ export const metadata: Metadata = { title: "Legal", description: "Terms, privacy
 export default function LegalIndex() {
   return (
     <Page>
-      <PageHero eyebrow="Legal" title="The small print, in plain words" lead="Every legal text of the project, in English. Read the risk disclosure before you mine or hold anything." />
+      <PageHero title="The small print, in plain words" lead="Every legal text of the project, in English. Read the risk disclosure before you mine or hold anything." />
       <div className="band section">
         <div className="wrap">
           <Cards>

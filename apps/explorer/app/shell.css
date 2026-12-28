@@ -42,7 +42,6 @@
 html { scroll-behavior: smooth; scroll-padding-top: calc(var(--header-h) + 16px); }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 .ex-body { display: flex; min-height: 100vh; flex-direction: column; background: var(--theme-bg); color: var(--theme-text); font-size: 16px; line-height: 1.6; }
-[data-theme="paper"] .ex-body { background-image: linear-gradient(180deg, color-mix(in srgb, var(--theme-surface) 55%, var(--theme-bg)) 0, var(--theme-bg) 520px); }
 .ex-body > main { flex: 1 0 auto; }
 :where(a, button, input, select, textarea, [tabindex], summary):focus-visible { outline-color: var(--theme-focus); }
 main:focus { outline: none; }
@@ -62,18 +61,7 @@ a { text-underline-offset: 3px; }
 .t-muted { color: var(--theme-text-secondary); }
 .t-num { font-variant-numeric: tabular-nums lining-nums; font-feature-settings: var(--font-feature-tabular); }
 
-/* ---- Header --------------------------------------------------------------------------------------- */
-.ex-header { position: sticky; top: 0; z-index: var(--z-sticky); border-bottom: 1px solid color-mix(in srgb, var(--theme-hairline) 80%, transparent); background: color-mix(in srgb, var(--theme-bg) 82%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); }
-@supports not (backdrop-filter: blur(1px)) { .ex-header { background: var(--theme-bg); } }
-.ex-hdr { display: flex; max-width: var(--wrap); height: var(--header-h); margin: 0 auto; align-items: center; gap: 20px; padding: 0 var(--gutter); }
-.ex-brand { display: inline-flex; flex: none; align-items: center; border-radius: 6px; color: var(--theme-text); text-decoration: none; }
-.ex-nav { display: flex; min-width: 0; align-items: center; gap: 2px; }
-.ex-nav a { position: relative; display: inline-flex; height: 36px; align-items: center; padding: 0 11px; border-radius: 6px; color: var(--theme-text-secondary); font: 500 14px/1 var(--font-ui); text-decoration: none; white-space: nowrap; transition: color var(--motion-duration-120) var(--motion-easing-enter), background-color var(--motion-duration-120) var(--motion-easing-enter); }
-.ex-nav a:hover { color: var(--theme-text); background: var(--theme-surface-hover); }
-.ex-nav a[aria-current="page"] { color: var(--theme-text); }
-.ex-nav a[aria-current="page"]::after { content: ""; position: absolute; left: 11px; right: 11px; bottom: 3px; height: 2px; border-radius: 2px; background: var(--theme-text); }
-.ex-actions { display: flex; margin-left: auto; align-items: center; gap: 8px; }
-
+/* ---- Bar: live tip, search, theme ------------------------------------------------------------------- */
 .ex-tip { display: none; align-items: center; height: 36px; padding: 0 12px; border: 1px solid var(--theme-hairline); border-radius: 999px; color: var(--theme-text); font: 500 13px/1 var(--font-ui); text-decoration: none; white-space: nowrap; transition: border-color var(--motion-duration-120) var(--motion-easing-enter), background-color var(--motion-duration-120) var(--motion-easing-enter); }
 .ex-tip:hover { border-color: var(--theme-control-border); background: var(--theme-surface-hover); }
 .ex-tip .swn-live { gap: 8px; font: 500 13px/1 var(--font-ui); }
@@ -88,30 +76,12 @@ a { text-underline-offset: 3px; }
 .ex-search { width: 36px; justify-content: center; padding: 0; }
 @media (min-width: 1360px) { .ex-search { width: 280px; justify-content: flex-start; padding: 0 8px 0 12px; } .ex-search-text { display: inline; flex: 1; text-align: left; } .ex-search kbd { display: inline-block; } }
 @media (min-width: 1420px) { .ex-search { width: 340px; } }
-/* The search box takes only the room the navigation leaves: at its full width it pushed the last entries under the tip pill. */
-@media (min-width: 1240px) { .ex-nav { flex: none; } .ex-actions { flex: 1; min-width: 0; justify-content: flex-end; } }
-@media (min-width: 1360px) { .ex-actions .ex-search { flex: 0 1 340px; overflow: hidden; } .ex-search-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; } }
-@media (min-width: 1000px) and (max-width: 1239.98px) { .ex-tip { display: none; } }
 
 .theme-switch { display: inline-grid; width: 36px; height: 36px; flex: none; place-items: center; border: 1px solid var(--theme-control-border); border-radius: 999px; background: transparent; color: var(--theme-text); cursor: pointer; transition: background-color var(--motion-duration-120) var(--motion-easing-enter), border-color var(--motion-duration-120) var(--motion-easing-enter); }
 .theme-switch:hover { background: var(--theme-surface-hover); border-color: var(--theme-text-secondary); }
 .theme-switch .ts-moon { display: none; }
 [data-theme="paper"] .theme-switch .ts-sun { display: none; }
 [data-theme="paper"] .theme-switch .ts-moon { display: block; }
-
-/* Phones and narrow windows: the navigation takes a second row that scrolls away; the first row stays. One row needs about 1080 px with the search
-   as an icon, about 1230 px with a 280 px search field and about 1290 px with the 340 px one (seven links). */
-@media (max-width: 1099.98px) {
-  .ex-header { top: -49px; }
-  .ex-hdr { flex-wrap: wrap; height: auto; row-gap: 0; padding-block: 0; }
-  .ex-hdr .ex-brand, .ex-hdr .ex-actions { height: var(--header-h); }
-  .ex-hdr .ex-brand { order: 1; }
-  .ex-hdr .ex-actions { order: 2; margin-left: auto; }
-  .ex-nav { order: 3; width: calc(100% + 2 * var(--gutter)); flex: none; height: 48px; margin: 0 calc(-1 * var(--gutter)); padding: 0 calc(var(--gutter) - 11px); overflow-x: auto; border-top: 1px solid var(--theme-hairline); scrollbar-width: none; }
-  .ex-nav::-webkit-scrollbar { display: none; }
-  .ex-nav a { flex: none; height: 44px; }
-  .ex-nav a[aria-current="page"]::after { bottom: 4px; }
-}
 
 /* ---- Offline notice ------------------------------------------------------------------------------- */
 .ex-offline { max-width: var(--wrap); margin: 12px auto 0; padding-inline: var(--gutter); }
@@ -159,19 +129,6 @@ a { text-underline-offset: 3px; }
 a.swn-btn { text-decoration: none; }
 .ex-actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 
-/* ---- Footer --------------------------------------------------------------------------------------- */
-.ex-footer { margin-top: auto; border-top: 1px solid var(--theme-hairline); background: var(--theme-surface); }
-.ex-footer-grid { display: grid; max-width: var(--wrap); margin: 0 auto; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 24px; padding: 48px var(--gutter) 36px; }
-.ex-footer-brand { display: flex; grid-column: 1 / -1; flex-direction: column; align-items: flex-start; gap: 14px; }
-.ex-footer-brand p { max-width: 40ch; font-size: 14px; color: var(--theme-text-secondary); }
-.ex-footer-col h2 { margin: 0 0 10px; font: 600 12px/1 var(--font-ui); letter-spacing: var(--font-letter-spacing-caps); text-transform: uppercase; color: var(--theme-text); }
-.ex-footer-col ul { display: flex; margin: 0; padding: 0; list-style: none; flex-direction: column; gap: 2px; }
-.ex-footer-col a { display: inline-block; padding-block: 4px; color: var(--theme-text-secondary); font-size: 14px; text-decoration: none; transition: color var(--motion-duration-120) var(--motion-easing-enter); }
-.ex-footer-col a:hover { color: var(--theme-text); text-decoration: underline; }
-.ex-footer-base { display: flex; max-width: var(--wrap); margin: 0 auto; flex-direction: column; gap: 6px; padding: 20px var(--gutter) 32px; position: relative; font-size: 12px; line-height: 1.6; color: var(--theme-text-secondary); }
-.ex-footer-base::before { content: ""; position: absolute; top: 0; left: var(--gutter); right: var(--gutter); border-top: 1px solid var(--theme-hairline); }
-@media (min-width: 720px) { .ex-footer-grid { grid-template-columns: 1.6fr repeat(3, minmax(0, 1fr)); } .ex-footer-brand { grid-column: auto; } }
-
 /* ---- Tables (the component library's table look on server-rendered markup) -------------------------- */
 .swn-table .t-cell-id { font: 500 14px/1.2 var(--font-display); letter-spacing: var(--tracking-tight); }
 .swn-table td a:not(.swn-hash__text) { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
@@ -196,7 +153,6 @@ a.swn-btn { text-decoration: none; }
 /* ---- Page changes and theme changes cross-fade where the browser can (View Transitions) -------------- */
 @view-transition { navigation: auto; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: var(--motion-duration-240); animation-timing-function: var(--motion-easing-enter); }
-.ex-header { view-transition-name: ex-header; }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }

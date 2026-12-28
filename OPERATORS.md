@@ -1,6 +1,7 @@
 # Running a node or a pool
 
-The mainnet opens on 27 December 2026; its first block can be produced from 11:00 UTC.
+The mainnet has been running since 27 December 2026. Nodes and miners must run release 0.1.0-mainnet.6 or a later one.
+To use the released programs, start at "Files of the network". To build them yourself, read on.
 
 ## Machine and tools
 
@@ -36,30 +37,34 @@ target-devnet/release/swanomaly-node devnet --data-dir /tmp/swn-dev --grpc 127.0
 In a second terminal you can then run a pool and miners against `http://127.0.0.1:28546`, following
 [`docs/POOL-OPERATORS.md`](docs/POOL-OPERATORS.md). Development coins and addresses have nothing to do with the mainnet.
 
-## Files of the launch release
+## Files of the network
 
-They are on https://swanomaly.org/download, not in this repository:
+They are on https://swanomaly.org/download, not in this repository, and no substitute is valid:
 
-- the genesis file of the mainnet (`swanomaly-genesis-mainnet.json`);
-- the network file with the genesis hash and the first peers (`swanomaly-network-mainnet.txt`);
-- the data files of the models (`swanomaly-real-data-2026-12.tar.gz`), whose hashes the genesis fixes;
-- the released programs with `SHA256SUMS` and its signature.
+- the genesis file `swanomaly-genesis-mainnet.json`; its hash is `d28a738007c60990625985d840052e65a9915be82bbbb453a897dfc8add9eeb1`;
+- `swanomaly-network-mainnet.txt`: the genesis hash and the first peers;
+- the data files of the models (`<table id>.rds`), whose hashes the genesis fixes;
+- the released programs, with `SHA256SUMS` and its signature.
 
-The signed table packages are served at https://swanomaly.org/packages.
+The miner downloads the signed table packages from `https://swanomaly.org/packages` by itself. The download-signing public key of the mainnet is
+`tools/release/keys/swanomaly-release-mainnet.pub`. Check the signature of the files before you use them.
 
-Check the genesis hash and the signature of the files before you use them. The download-signing public key of the mainnet is
-`tools/release/keys/swanomaly-release-mainnet.pub`.
-
-## Starting a node
+## Start a node
 
 ```
-swanomaly-node genesis check genesis.json --real-data-dir ./real-data     # prints the genesis hash: compare it
-swanomaly-node init --data-dir ./node-data --genesis genesis.json
+mkdir real-data && tar -xzf swanomaly-real-data-<label>.tar.gz -C real-data
+swanomaly-node genesis check swanomaly-genesis-mainnet.json --real-data-dir ./real-data     # prints the genesis hash: compare it
+swanomaly-node init --data-dir ./node-data --genesis swanomaly-genesis-mainnet.json
 swanomaly-node run --data-dir ./node-data --real-data-dir ./real-data \
-    --p2p /ip4/0.0.0.0/tcp/18600 --bootnode <published peer address> --grpc 127.0.0.1:28546
+    --p2p /ip4/0.0.0.0/tcp/18600 --bootnode <first peer> --bootnode <second peer> --grpc 127.0.0.1:18546
 ```
 
-Keep the gRPC port on your own computer or private network. `swanomaly-node run --help` lists every option.
+Keep the gRPC port on your own computer or private network. `swanomaly-node run --help` lists every option, and
+[`docs/guides/independent-node.md`](docs/guides/independent-node.md) says how to tell that the node is in step.
+
+## Run a pool
+
+Point the pool and your miners at your own node: [`docs/POOL-OPERATORS.md`](docs/POOL-OPERATORS.md).
 
 ## Hardware
 

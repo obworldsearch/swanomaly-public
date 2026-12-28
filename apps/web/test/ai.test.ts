@@ -1,4 +1,4 @@
-// The AI board and the scene of the seven tables: pure logic only. An unknown value is never written as zero, a model that has not been
+// The AI board: pure logic only. An unknown value is never written as zero, a model that has not been
 // scored shows no score, and the windows close on the last block of each run of 720.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -6,7 +6,6 @@ import { test } from "node:test";
 import type { Ai, AiWindow } from "@swanomaly/sdk";
 
 import { aiProgress, errorLabel, isScored, modelSentence, modelView, scoringClock, skillLabel, verdict, windowClose } from "../lib/ai.ts";
-import { CELL, CHAIN_KEEP, VIEW, beamPath, cellCenter, nodeIndex, nodePositions, pushBlock } from "../lib/sevenScene.ts";
 
 const win = (runs: number, skill: string): AiWindow => ({ scored_runs: runs, brier: "0.2", baseline_brier: "0.25", skill }) as unknown as AiWindow;
 
@@ -66,27 +65,4 @@ test("a model the API does not list is unknown, never scoreless", () => {
   assert.equal(closed.phase, "closed");
   assert.match(modelSentence(closed), /not better than the constant guess/);
   assert.match(modelSentence(modelView("ATM-03", 1003, null)), /Not reachable/);
-});
-
-test("the scene keeps a short chain, newest first, and ignores a height it already has", () => {
-  let chain: Array<{ height: number; tableId: number }> = [];
-  for (let h = 1; h <= CHAIN_KEEP + 5; h++) chain = pushBlock(chain, { height: h, tableId: 1003 });
-  assert.equal(chain.length, CHAIN_KEEP);
-  assert.equal(chain[0]!.height, CHAIN_KEEP + 5);
-  assert.equal(pushBlock(chain, { height: 3, tableId: 1004 }).length, CHAIN_KEEP);
-  assert.equal(pushBlock(chain, { height: 3, tableId: 1004 })[0]!.height, CHAIN_KEEP + 5);
-});
-
-test("the seven tables sit inside both frames, and the beam ends on the newest block", () => {
-  for (const layout of ["wide", "tall"] as const) {
-    const pts = nodePositions(layout);
-    assert.equal(pts.length, 7);
-    for (const p of pts) assert.ok(p.x > 0 && p.x < VIEW[layout].w && p.y > 0 && p.y < VIEW[layout].h);
-    const head = cellCenter(layout, 0);
-    assert.ok(beamPath(layout, pts[0]!).endsWith(`${Math.round(head.x * 10) / 10} ${Math.round((head.y - 18) * 10) / 10}`));
-    // the oldest block of the chain still sits inside the frame
-    assert.ok(cellCenter(layout, CHAIN_KEEP - 1).x - CELL[layout].size / 2 > 0);
-  }
-  assert.equal(nodeIndex([1003, 1004], 1004), 1);
-  assert.equal(nodeIndex([1003, 1004], 7), -1);
 });

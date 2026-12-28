@@ -8,13 +8,14 @@ import type { Table } from "@swanomaly/sdk";
 import { FAMILY_NAMES } from "@swanomaly/ui";
 
 import { AiLiveProvider } from "@/components/ai-live";
-import { Crumbs } from "@/components/Crumbs";
+import { PageHead } from "@/components/PageHead";
 import { DataTable, type Col } from "@/components/DataTable";
 import { TablesBoard } from "@/components/tables-board";
 import { api, publicApiBase, serverFetch } from "@/lib/api";
 import { famClass } from "@/lib/activity";
 import { networkKind } from "@/lib/ai";
 import { figure } from "@/lib/format";
+import { inDraw } from "@/lib/view";
 
 import "@/components/ai.css";
 import { LoadError } from "@/components/Phase";
@@ -46,23 +47,16 @@ export default async function Tables() {
     fetchAiHistory(process.env.SWANOMALY_API ?? base, serverFetch),
   ]);
   const net = networkKind(chainId === null ? null : { node: { chain_id: chainId } });
-  const active = tables?.filter((t) => t.status === "active") ?? [];
+  const active = inDraw(tables);
   const equal = active.length > 1 && active.every((t) => t.weight + t.sponsored_weight === active[0]!.weight + active[0]!.sponsored_weight);
   return (
-    <div className="ex-main ai-main">
-      <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Tables" }]} />
-      <header className="ai-pagehead">
-        <p className="t-eyebrow">
-          Science tables
-          {net !== null && net !== "mainnet" ? <span className="ai-nettag"> {net} data</span> : null}
-        </p>
-        <h1 className="t-headline">Tables{tables ? ` (${figure(tables.length)})` : ""}</h1>
-        <p className="t-lead">
-          Each block is won on one table: a scientific simulation that miners run. A table is drawn for every block in proportion to its weight
-          {equal ? `, and here they all weigh the same, so each is drawn one block in ${figure(active.length)}` : ""}. Every table also trains a small AI model of its own. A table of weight 0 is training only: it is never drawn and no miner works on it.
-          {net !== null && net !== "mainnet" ? ` This is the ${net}'s registry: it lists its own tables, not the mainnet launch set.` : ""}
-        </p>
-      </header>
+    <>
+      <PageHead
+        crumbs={[{ label: "Overview", href: "/" }, { label: "Mining", href: "/mining" }, { label: "Tables" }]}
+        title="The registry of simulations"
+        lede={`The chain calls each simulation a table. A table is drawn for every block in proportion to its weight${equal ? `, and here they all weigh the same, so each is drawn one block in ${figure(active.length)}` : ""}. Each also trains a small AI model of its own. A table of weight 0 is training only: it is never drawn and no miner works on it.${net !== null && net !== "mainnet" ? ` This is the ${net}'s registry: it lists its own tables, not the mainnet launch set.` : ""}`}
+      />
+      <div className="v-sec is-tight v-in ai-main">
       {tables === null ? (
         <LoadError title="The registry did not load" headingLevel={2}>
           The explorer could not reach the public API. Reload the page to try again.
@@ -85,6 +79,7 @@ export default async function Tables() {
           </section>
         </AiLiveProvider>
       )}
-    </div>
+      </div>
+    </>
   );
 }

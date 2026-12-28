@@ -12,7 +12,7 @@ import { CopyButton, Mono, shortAddress } from "./bits.tsx";
 import { money, moneyShort } from "./money.ts";
 import { Rise } from "./motion.tsx";
 import { StatusMark, StatusPill } from "./status.tsx";
-import { usePalette } from "./theme.ts";
+import { DISPLAY, usePalette } from "./theme.ts";
 import { BlockSeal } from "./wow.tsx";
 import { AddressChunks, Banner, Body, Button, Card, Fact, H1, Icon, type IconName, Segmented, Skeleton } from "./ui.tsx";
 
@@ -69,7 +69,7 @@ export function ActivityRow({ row, onOpen, last }: { row: Row; onOpen: () => voi
   const color = row.direction === "received" ? p["proof-verified"] : p.text;
   const status = row.pending ? "Pending" : row.confirmations === null ? `Block ${row.height?.toLocaleString("en-US")}` : `${row.confirmations.toLocaleString("en-US")} confirmation${row.confirmations === 1 ? "" : "s"}`;
   return (
-    <Pressable testID="activity-row" accessibilityRole="button" onPress={onOpen} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 64, paddingVertical: 10, borderBottomWidth: last ? 0 : 1, borderBottomColor: p.hairline, opacity: pressed ? 0.7 : 1 })}>
+    <Pressable testID="activity-row" accessibilityRole="button" onPress={onOpen} style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 72, paddingVertical: 14, borderBottomWidth: last ? 0 : 1, borderBottomColor: p.hairline, opacity: pressed ? 0.7 : 1 })}>
       <View style={{ width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: row.direction === "received" ? p["proof-verified"] : p.hairline, backgroundColor: p.bg, alignItems: "center", justifyContent: "center" }}>
         <Icon name={DIR_ICON[row.direction]} size={20} color={row.direction === "received" ? p["proof-verified"] : p.text} />
       </View>
@@ -105,8 +105,8 @@ export function ActivitySkeleton() {
 export function EmptyBlock({ title, children, action }: { title: string; children: string; action?: { label: string; onPress: () => void } }) {
   const p = usePalette();
   return (
-    <View style={{ alignItems: "center", gap: 10, padding: 20, borderWidth: 1, borderStyle: "dashed", borderColor: p.hairline, borderRadius: 8 }}>
-      <View style={{ width: 44, height: 44, borderRadius: 8, borderWidth: 1, borderColor: p.hairline, alignItems: "center", justifyContent: "center" }}>
+    <View style={{ alignItems: "center", gap: 12, paddingHorizontal: 20, paddingVertical: 28 }}>
+      <View style={{ width: 48, height: 48, borderRadius: 24, borderWidth: 1, borderColor: p.hairline, alignItems: "center", justifyContent: "center" }}>
         <Icon name="inbox" size={22} color={p["text-secondary"]} />
       </View>
       <Text style={{ color: p.text, fontWeight: "600", fontSize: 17, textAlign: "center" }} accessibilityRole="header">{title}</Text>
@@ -119,8 +119,8 @@ export function EmptyBlock({ title, children, action }: { title: string; childre
 export function ErrorBlock({ title, children, onRetry }: { title: string; children: string; onRetry: () => void }) {
   const p = usePalette();
   return (
-    <View style={{ alignItems: "center", gap: 10, padding: 20, borderWidth: 1, borderColor: p.hairline, borderRadius: 8 }}>
-      <View style={{ width: 44, height: 44, borderRadius: 8, borderWidth: 1, borderColor: p.danger, alignItems: "center", justifyContent: "center" }}>
+    <View style={{ alignItems: "center", gap: 12, paddingHorizontal: 20, paddingVertical: 28 }}>
+      <View style={{ width: 48, height: 48, borderRadius: 24, borderWidth: 1, borderColor: p.danger, alignItems: "center", justifyContent: "center" }}>
         <Icon name="alert" size={22} color={p.danger} />
       </View>
       <Text style={{ color: p.text, fontWeight: "600", fontSize: 17, textAlign: "center" }} accessibilityRole="header">{title}</Text>
@@ -139,7 +139,7 @@ export function Activity({ ctx, onOpen, onReceive }: { ctx: Ctx; onOpen: (id: st
   const shown = rows?.filter((r) => filter === "all" || (filter === "received" ? r.direction === "received" : r.direction === "sent" || r.direction === "moved")) ?? null;
   return (
     <Rise>
-      <H1>Activity</H1>
+      <H1 scene="chain" lead="Every payment of your two addresses, newest first.">Activity</H1>
       {rows !== null && rows.length > 0 ? <Segmented<Filter> label="Show" value={filter} onChange={setFilter} options={[{ value: "all", label: "All" }, { value: "received", label: "Received" }, { value: "sent", label: "Sent" }]} /> : null}
       <Card>
         {rows === null ? (
@@ -149,7 +149,7 @@ export function Activity({ ctx, onOpen, onReceive }: { ctx: Ctx; onOpen: (id: st
         ) : shown && shown.length === 0 ? (
           <EmptyBlock title="Nothing matches this filter">Try another filter to see the rest of your activity.</EmptyBlock>
         ) : (
-          shown?.map((r, i) => <ActivityRow key={r.id} row={r} onOpen={() => onOpen(r.id)} last={i === shown.length - 1} />)
+          <View>{shown?.map((r, i) => <ActivityRow key={r.id} row={r} onOpen={() => onOpen(r.id)} last={i === shown.length - 1} />)}</View>
         )}
       </Card>
     </Rise>
@@ -164,11 +164,11 @@ export function ActivityDetail({ ctx, id, onBack, explorer }: { ctx: Ctx; id: st
   const load = useCallback((): Promise<Block | null> => (height === null ? Promise.resolve(null) : a.block(String(height)).then((b) => b.block)), [a, height]);
   const { data: block } = usePoll(load, 60_000);
   const [now] = useState(() => Date.now());
-  if (rows === null) return <Rise><H1>Payment</H1><Card><ActivitySkeleton /></Card></Rise>;
+  if (rows === null) return <Rise><H1 scene="pay">Payment</H1><Card><ActivitySkeleton /></Card></Rise>;
   if (!row)
     return (
       <Rise>
-        <H1>Payment</H1>
+        <H1 scene="pay">Payment</H1>
         <Card><ErrorBlock title="This payment is not in your activity" onRetry={onBack}>It may belong to another wallet, or it is too old to be listed here. Go back to your activity.</ErrorBlock></Card>
       </Rise>
     );
@@ -178,11 +178,12 @@ export function ActivityDetail({ ctx, id, onBack, explorer }: { ctx: Ctx; id: st
   const heading = row.direction === "received" ? "Payment received" : row.direction === "moved" ? "Moved between your addresses" : row.direction === "sent" ? "Payment sent" : row.title;
   return (
     <Rise>
-      <Button kind="ghost" icon="left" label="Activity" onPress={onBack} />
+      <H1 scene="pay" back={{ label: "Activity", onPress: onBack }}>{heading}</H1>
       <Card>
         <StatusMark state={state} size={72} />
-        <H1>{heading}</H1>
-        <StatusPill status={row.pending ? (slow ? "stale" : "pending") : "verified"} label={row.pending ? (slow ? "Taking longer than usual" : "Pending") : `Confirmed${row.confirmations ? ` · ${row.confirmations.toLocaleString("en-US")} confirmation${row.confirmations === 1 ? "" : "s"}` : ""}`} testID="detail-status" />
+        <View style={{ alignSelf: "center" }}>
+          <StatusPill status={row.pending ? (slow ? "stale" : "pending") : "verified"} label={row.pending ? (slow ? "Taking longer than usual" : "Pending") : `Confirmed${row.confirmations ? ` · ${row.confirmations.toLocaleString("en-US")} confirmation${row.confirmations === 1 ? "" : "s"}` : ""}`} testID="detail-status" />
+        </View>
         {!row.pending && height !== null ? <BlockSeal ctx={ctx} height={height} size={140} caption={`Sealed in block ${height.toLocaleString("en-US")}`} /> : null}
         {row.pending ? <Body muted>{slow ? "The network accepted this payment and it is taking longer than usual to be included. You do not need to send it again. " : "The network accepted this payment. It is confirmed when a block includes it: a block comes about every two minutes. "}This screen updates by itself.</Body> : null}
         <View>
@@ -212,5 +213,5 @@ export function ActivityDetail({ ctx, id, onBack, explorer }: { ctx: Ctx; id: st
 function AmountLine({ row }: { row: Row }) {
   const p = usePalette();
   const full = row.amount === null ? "—" : row.direction === "moved" || row.direction === "other" ? money(row.amount) : money(row.delta ?? 0, { signed: true });
-  return <Text style={{ color: row.direction === "received" ? p["proof-verified"] : p.text, fontSize: 20, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{full}</Text>;
+  return <Text style={{ color: row.direction === "received" ? p["proof-verified"] : p.text, fontFamily: DISPLAY, fontSize: 24, lineHeight: 30, letterSpacing: -0.5, fontWeight: "500", fontVariant: ["tabular-nums"] }}>{full}</Text>;
 }

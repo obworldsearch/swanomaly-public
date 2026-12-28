@@ -12,11 +12,11 @@ import type { Ctx } from "./ctx.ts";
 import { Rise } from "./motion.tsx";
 import { isWeb } from "./platform.ts";
 import { usePalette } from "./theme.ts";
-import { AddressChunks, Badge, Banner, Button, H1 } from "./ui.tsx";
+import { AddressChunks, Badge, Banner, Button, Card, H1 } from "./ui.tsx";
 import { receiveLead } from "./words.ts";
-import { AccountSwitcher, Hero } from "./wow.tsx";
+import { AccountSwitcher } from "./wow.tsx";
 
-export function Qr({ text, size = 220 }: { text: string; size?: number }) {
+export function Qr({ text, size = 244 }: { text: string; size?: number }) {
   const { data, size: n } = useMemo(() => qrEncode(text, { ecc: "M", border: 2 }), [text]);
   const d = useMemo(() => {
     const cells: string[] = [];
@@ -46,15 +46,14 @@ export function Receive({ ctx, onBack }: { ctx: Ctx; onBack: () => void }) {
   };
   return (
     <Rise>
-      <Button kind="ghost" icon="left" label="Home" onPress={onBack} />
-      <H1 lead={receiveLead(network)}>Receive</H1>
+      <H1 scene="seal" back={{ label: "Home", onPress: onBack }} lead={receiveLead(network)}>Receive</H1>
       <AccountSwitcher value={account} onChange={setAccount} addresses={{ hybrid: accounts.hybrid.address, classical: accounts.classical.address }} balances={{ hybrid: chain.hybrid ? chain.hybrid.balance : null, classical: chain.classical ? chain.classical.balance : null }} />
-      <Hero live={hybrid}>
+      <Card>
         <View style={{ alignItems: "center", gap: 14 }}>
-          <View style={{ padding: 12, backgroundColor: "#F6F5F1", borderRadius: 8, borderWidth: 1, borderColor: p.hairline }}>
+          <View style={{ padding: 16, backgroundColor: "#F6F5F1", borderRadius: 24, borderWidth: 1, borderColor: p.hairline }}>
             <Qr text={current.address} />
           </View>
-          {hybrid ? <Badge tone="success" icon="shield">Hybrid address · primary</Badge> : <Badge icon="lock">Classical address · advanced</Badge>}
+          <View>{hybrid ? <Badge tone="success" icon="shield">Hybrid address · primary</Badge> : <Badge icon="lock">Classical address · advanced</Badge>}</View>
         </View>
         <AddressChunks address={current.address} testID={hybrid ? "address" : "classical-address"} />
         <View style={{ flexDirection: "row", gap: 12 }}>
@@ -70,7 +69,7 @@ export function Receive({ ctx, onBack }: { ctx: Ctx; onBack: () => void }) {
             Your recovery phrase also gives this classical address, the kind wallets used before the hybrid default. Funds sent to it are yours, but its Ed25519 key is not quantum-resistant. Move them in Settings, under Advanced.
           </Banner>
         )}
-      </Hero>
+      </Card>
     </Rise>
   );
 }

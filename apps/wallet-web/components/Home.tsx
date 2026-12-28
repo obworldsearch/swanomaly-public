@@ -3,6 +3,7 @@
 // what to do next, both accounts, the balance trail drawn from the real history, recent activity and a plain note on the chain.
 import { ago, swnm } from "@swanomaly/ui";
 import { Button, ErrorState, LiveIndicator } from "@swanomaly/ui/components";
+import { Stage } from "@swanomaly/ui/stage";
 import { Trail, balanceTrail } from "@swanomaly/ui/wallet";
 import { LOCKED_NOTE } from "@swanomaly/wallet";
 
@@ -13,7 +14,7 @@ import { type View, hrefOf } from "../lib/route.ts";
 import { useReceived } from "../lib/watch.ts";
 import { AccountRow } from "./Accounts.tsx";
 import { ActivityEmpty, ActivityRow, ActivitySkeleton, useRows } from "./Activity.tsx";
-import { BalanceFigure, Card, CopyButton, KIND_SHORT, PageTitle, shortAddress } from "./bits.tsx";
+import { BalanceFigure, Card, CopyIcon, KIND_SHORT, PageTitle, shortAddress } from "./bits.tsx";
 import type { Session } from "./Wallet.tsx";
 
 export function Home({ session, go }: { session: Session; go: (v: View) => void }) {
@@ -37,69 +38,67 @@ export function Home({ session, go }: { session: Session; go: (v: View) => void 
       <PageTitle hidden focus={false}>
         Home
       </PageTitle>
-      <section className="w-hero" aria-label="Balance" data-live={live === "live" || undefined} data-trail={trail ? "" : undefined} data-testid="hero">
-        <svg className="w-hero__orbit" viewBox="0 0 320 320" aria-hidden="true" focusable="false" fill="none">
-          <circle cx="160" cy="160" r="150" strokeWidth="1" strokeDasharray="3 9" />
-          <circle cx="160" cy="160" r="112" strokeWidth="1" />
-          <circle cx="160" cy="160" r="74" strokeWidth="1" strokeDasharray="1 6" />
-          <circle className="w-hero__sat" cx="160" cy="10" r="4" />
-        </svg>
-        <div className="w-hero__top">
-          <span className="w-eyebrow">{kind === "hybrid" ? "Balance" : "Classical balance"}</span>
-          <LiveIndicator state={live} label={error ? (chain.updatedAt ? `Offline · read ${ago(chain.updatedAt / 1000)}` : "Offline") : hybrid ? (chain.tip !== null ? `Live · block ${chain.tip.toLocaleString("en-US")}` : "Live") : "Reading the chain"} />
-        </div>
-        <BalanceFigure cygnets={acct?.balance ?? null} id={address} label="Balance" />
-        <div className="w-hero__line">
-          {received !== null ? (
-            <p className="w-arrived" role="status" data-testid="arrived">
-              <span aria-hidden="true" className="w-arrived__pulse" />+{swnm(received)} just arrived
-            </p>
-          ) : null}
-          {acct && acct.spendable !== acct.balance ? (
-            <p className="w-hero__sub" data-testid="spendable">
-              Spendable now: {swnm(acct.spendable)}. {LOCKED_NOTE}
-            </p>
-          ) : null}
-          {!acct && error ? (
-            <p className="w-hero__sub" data-testid="balance-unknown">
-              Your balance could not be read, so it is not shown. It is not zero: it is unknown.
-            </p>
-          ) : null}
-          {!acct && !error ? <p className="w-hero__sub">Reading your balance from the network…</p> : null}
-          <p className="w-hero__acct">
-            <span>{KIND_SHORT[kind]} account</span>
-            <code>{shortAddress(address)}</code>
-          </p>
-        </div>
-        {trail ? (
-          <div className="w-hero__trail">
-            <Trail values={trail} live={live === "live"} label={`Your ${KIND_SHORT[kind].toLowerCase()} balance after each of your last ${trail.length - 1} payment${trail.length === 2 ? "" : "s"}, from ${swnm(trail[0]!)} to ${swnm(trail[trail.length - 1]!)}`} />
-            <span className="w-hero__trail-cap">Last {trail.length - 1} payment{trail.length === 2 ? "" : "s"}</span>
+      <section className="w-hero" aria-label="Balance" data-live={live === "live" || undefined} data-testid="hero">
+        <Stage size="short" scene={{ kind: "seal" }} sceneKey="home">
+          <div className="w-hero__top">
+            <span>{kind === "hybrid" ? "Your balance" : "Your classical balance"}</span>
+            <LiveIndicator state={live} label={error ? (chain.updatedAt ? `Offline, read ${ago(chain.updatedAt / 1000)}` : "Offline") : hybrid ? (chain.tip !== null ? `Block ${chain.tip.toLocaleString("en-US")}` : "Live") : "Reading the chain"} />
           </div>
-        ) : null}
-        {kind === "hybrid" && classicalUsed(classical) && classical ? (
-          <p className="w-hero__note" data-testid="classical-balance">
-            Also on your classical address: <strong>{swnm(classical.balance)}</strong>
-            {classical.spendable !== classical.balance ? ` (spendable now: ${swnm(classical.spendable)})` : ""}.{" "}
-            <button type="button" className="w-link" onClick={() => set("classical")}>
-              View it
-            </button>
-            {" · "}
-            <a href={hrefOf("settings")} className="w-link">
-              Move it or keep using it
-            </a>
+          <BalanceFigure cygnets={acct?.balance ?? null} id={address} label="Balance" />
+          <div className="w-hero__line">
+            {received !== null ? (
+              <p className="w-arrived" role="status" data-testid="arrived">
+                <span aria-hidden="true" className="w-arrived__pulse" />+{swnm(received)} just arrived
+              </p>
+            ) : null}
+            {acct && acct.spendable !== acct.balance ? (
+              <p className="w-hero__sub" data-testid="spendable">
+                Spendable now: {swnm(acct.spendable)}. {LOCKED_NOTE}
+              </p>
+            ) : null}
+            {!acct && error ? (
+              <p className="w-hero__sub" data-testid="balance-unknown">
+                Your balance could not be read, so it is not shown. It is not zero: it is unknown.
+              </p>
+            ) : null}
+            {!acct && !error ? <p className="w-hero__sub">Reading your balance from the network…</p> : null}
+            {kind === "hybrid" && classicalUsed(classical) && classical ? (
+              <p className="w-hero__sub" data-testid="classical-balance">
+                Also on your classical address: <strong>{swnm(classical.balance)}</strong>
+                {classical.spendable !== classical.balance ? ` (spendable now: ${swnm(classical.spendable)})` : ""}.{" "}
+                <button type="button" className="w-link" onClick={() => set("classical")}>
+                  View it
+                </button>
+                {" or "}
+                <a href={hrefOf("settings")} className="w-link">
+                  move it
+                </a>
+              </p>
+            ) : null}
+          </div>
+          <div className="w-hero__actions">
+            <Button variant="primary" size="lg" iconStart="send" onClick={() => go("send")}>
+              Send
+            </Button>
+            <Button variant="secondary" size="lg" iconStart="receive" onClick={() => go("receive")}>
+              Receive
+            </Button>
+          </div>
+          <p className="w-hero__acct">
+            <code>{shortAddress(address)}</code>
+            <CopyIcon text={address} label="Copy address" />
           </p>
-        ) : null}
-        <div className="w-hero__actions">
-          <Button variant="primary" size="lg" iconStart="send" onClick={() => go("send")}>
-            Send
-          </Button>
-          <Button variant="secondary" size="lg" iconStart="receive" onClick={() => go("receive")}>
-            Receive
-          </Button>
-          <CopyButton text={address} label="Copy address" variant="ghost" size="lg" />
-        </div>
+        </Stage>
       </section>
+
+      {trail ? (
+        <section className="w-trail" aria-label="Your balance over time">
+          <p className="w-muted">
+            Your balance after each of your last {trail.length - 1} payment{trail.length === 2 ? "" : "s"}
+          </p>
+          <Trail values={trail} live={live === "live"} label={`Your ${KIND_SHORT[kind].toLowerCase()} balance after each of your last ${trail.length - 1} payment${trail.length === 2 ? "" : "s"}, from ${swnm(trail[0]!)} to ${swnm(trail[trail.length - 1]!)}`} />
+        </section>
+      ) : null}
 
       {empty ? (
         <Card className="w-first" tone="positive">

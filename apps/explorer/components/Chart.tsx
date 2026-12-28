@@ -3,6 +3,7 @@
 // the chart is never the only way to read the data. The ends of both axes are printed.
 import { areaPath, barsPath, H, linePath, probeAt, scaleOf, W, type Point } from "@/lib/plot";
 
+import { ChartPlot } from "./ChartPlot";
 import { ChartProbe } from "./ChartProbe";
 
 export function Chart({
@@ -40,20 +41,11 @@ export function Chart({
         <span className="t-num">{formatY(s.yMax)}</span>
       </div>
       <div className="ex-chart__plot">
-        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={label} className="ex-chart__svg">
-          <line x1="0" x2={W} y1={H * 0.25} y2={H * 0.25} className="ex-chart__grid" />
-          <line x1="0" x2={W} y1={H * 0.5} y2={H * 0.5} className="ex-chart__grid" />
-          <line x1="0" x2={W} y1={H * 0.75} y2={H * 0.75} className="ex-chart__grid" />
-          <line x1="0" x2={W} y1={H - 0.5} y2={H - 0.5} className="ex-chart__floor" />
-          {kind === "bars" ? (
-            <path d={barsPath(points, s)} className="ex-chart__bar" />
-          ) : (
-            <>
-              <path d={areaPath(points, s, step)} className="ex-chart__area" />
-              <path d={linePath(points, s, step)} fill="none" vectorEffect="non-scaling-stroke" className="ex-chart__line" />
-            </>
-          )}
-        </svg>
+        {kind === "bars" ? (
+          <ChartPlot w={W} h={H} label={label} bars={barsPath(points, s)} />
+        ) : (
+          <ChartPlot w={W} h={H} label={label} area={areaPath(points, s, step)} line={linePath(points, s, step)} />
+        )}
         <ChartProbe at={at} text={text} />
       </div>
       <div className="ex-chart__axis">

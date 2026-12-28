@@ -11,23 +11,26 @@ import { AiPulse } from "@/components/AiBits";
 import { Callout, Page, PageHero, Section } from "@/components/blocks";
 import { PulseFacts, readPulse } from "@/components/NetworkPulse";
 import { api } from "@/lib/api";
+import { inDraw, readBlocks, readTables, sceneBlocks } from "@/lib/chain";
 import { GROUP_SHORT, groupOfTable } from "@/lib/scene";
 import { companion } from "@/lib/site";
 
-import "../wow.css";
 
 export const metadata: Metadata = { title: "Network status", description: "Live state of the Swanomaly network: height, addresses seen, latest blocks, active tables and the AI windows." };
 export const dynamic = "force-dynamic";
 
 export default async function StatusPage() {
+  const [drawn, launch] = await Promise.all([readBlocks(), readTables()]);
   const [pulse, blocks, ai] = await Promise.all([readPulse(), api().blocks({ limit: 10 }).catch(() => null), api().ai().catch(() => null)]);
   const now = Math.floor(Date.now() / 1000);
   const tables = new Map((pulse.tables ?? []).map((t) => [t.table_id, t]));
-  const active = (pulse.tables ?? []).filter((t) => t.status === "active");
+  const active = inDraw(pulse.tables ?? []);
   return (
     <Page>
-      <PageHero eyebrow="Status" title="Network status" lead="The network this site reads, live from the public API each time the page loads. Unknown is written as unknown."
-        seed={25}
+      <PageHero title="Network status" lead="Live from the public API each time the page loads. Unknown is written as unknown."
+        scene={drawn?.length ? { kind: "chain", blocks: sceneBlocks(drawn, launch) } : { kind: "bell" }}
+        sceneKey={`chain-${drawn?.[0]?.height ?? 0}`}
+        hint={drawn?.length ? `The latest ${drawn.length} blocks of the mainnet. Point at one to read it.` : undefined}
       />
 
       <Section id="now" title="Right now">
@@ -48,7 +51,7 @@ export default async function StatusPage() {
                 <tr>
                   <th scope="col">Height</th>
                   <th scope="col">Table</th>
-                  <th scope="col">Rarity, bits</th>
+                  <th scope="col">Difficulty, bits</th>
                   <th scope="col">Time (UTC)</th>
                   <th scope="col">Shares</th>
                 </tr>
@@ -64,7 +67,7 @@ export default async function StatusPage() {
                         </a>
                       </th>
                       <td className="whitespace-normal">{t ? `${t.code} · ${t.name}` : String(b.table_id)}</td>
-                      <td>{Number(b.rarity_bits).toFixed(1)}</td>
+                      <td>{Number(b.difficulty_bits).toFixed(1)}</td>
                       <td>{utc(b.timestamp)}</td>
                       <td>{b.share_count}</td>
                     </tr>
@@ -74,9 +77,9 @@ export default async function StatusPage() {
             </table>
           </div>
         )}
-        <p className="text-14">The chain shows the block, the miner, the reward, a rarity level and commitments, never the simulated event.</p>
+        <p className="text-14">Each block carries its winning nonce and a digest of its run, so anyone can run it again.</p>
       </Section>
-      <Section id="tables" title="Active tables">
+      <Section id="tables" title="Simulations in the draw">
         {pulse.tables === null ? (
           <p className="text-14">The registry does not answer right now.</p>
         ) : active.length === 0 ? (
@@ -86,7 +89,7 @@ export default async function StatusPage() {
             {active.map((t) => {
               const g = groupOfTable(t.table_id);
               return (
-                <li key={t.table_id} className="reveal">
+                <li key={t.table_id}>
                   <div className={`card fam-${g ?? "none"}`}>
                     <span className="t-eyebrow">{t.code}</span>
                     <span className="card-body">{t.name}</span>
@@ -106,14 +109,14 @@ export default async function StatusPage() {
         </p>
       </Section>
 
-      <Section id="ai" eyebrow="The AI" title="The windows of the models" lead="Each table's small model is graded every 720 blocks. Until the first window closes there is no score.">
+      <Section id="ai" title="The windows of the models" lead="Each table's small model is graded every 720 blocks. A window that is still open gives a reading that can still change.">
         <AiPulse ai={ai} />
         <p className="text-14">
           What the models learn and how they are graded: <Link href="/ai">the AI trained block by block</Link>.
         </p>
       </Section>
 
-      <Section id="quiet" eyebrow="Good to know" title="A quiet chain is not always a broken one">
+      <Section id="quiet" title="A quiet chain is not always a broken one">
       <Callout tone="note">
         <p>
           The block time is a target, not a promise. If the figures above look stale for a long

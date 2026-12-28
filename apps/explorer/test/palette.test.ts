@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildResults, fuzzyScore, moveActive, rank, type PaletteContext } from "../lib/palette.ts";
+import { buildResults, fuzzyScore, moveActive, PAGES, rank, type PaletteContext } from "../lib/palette.ts";
 
 const tables = [
   { table_id: 1003, code: "ATM-03", name: "Extreme rainfall", family: "ATM" },
@@ -84,8 +84,8 @@ test("an empty query offers the latest blocks, then every page", () => {
   assert.equal(r[0]?.hint, "The latest block");
   assert.equal(r[0]?.href, "/block/4812");
   assert.equal(r.filter((e) => e.kind === "block").length, 5);
-  assert.equal(r.filter((e) => e.kind === "page").length, 8);
-  assert.deepEqual(buildResults("", { tables: [], recent: [], tip: null }).map((e) => e.kind), Array(8).fill("page"));
+  assert.equal(r.filter((e) => e.kind === "page").length, PAGES.length);
+  assert.deepEqual(buildResults("", { tables: [], recent: [], tip: null }).map((e) => e.kind), Array(PAGES.length).fill("page"));
 });
 
 test("a query that means nothing gives no result instead of a wrong one", () => {

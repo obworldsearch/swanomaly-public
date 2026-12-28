@@ -1,3 +1,4 @@
+"use client";
 // Outline icon set of the design system: drawn for this project on a 24 px grid, round caps and joins.
 // The stroke is 1.5 px at every rendered size (16, 20 and 24): the viewBox scales, the stroke width is
 // compensated. Icons are decorative unless a `label` is given.

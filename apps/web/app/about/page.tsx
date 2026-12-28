@@ -10,13 +10,12 @@ export default function About() {
   return (
     <Page>
       <PageHero
-        eyebrow="About"
         title="Mining that explores the rare"
-        lead="Swanomaly turns the work of mining into rare-scenario exploration in deterministic scientific simulations. Every winning attempt is public and anyone can replay it. A rare scenario produced by a model is not a scientific finding, and none is claimed."
-        seed={17}
+        lead="Swanomaly turns the work of mining into runs of scientific simulations of rare events. Every winning run is public, and anyone can run it again. A rare scenario produced by a model is not a scientific finding, and none is claimed."
+        scene={{ kind: "bell" }}
       />
 
-      <Section id="idea" eyebrow="The idea" title="Why simulations, why rare events" narrow>
+      <Section id="idea" title="Why simulations, why rare events">
         <p>
           Risk is decided in the tails: the heatwave nobody has seen, the blackout that cascades, the storm that comes once in a thousand years. Models of
           these events exist, but exploring their rare corners costs a great deal of computing. A proof-of-work chain already pays people to spend computing
@@ -30,11 +29,11 @@ export default function About() {
           explains the draw, the search and the replay.
         </p>
       </Section>
-      <Section id="principles" eyebrow="Principles" title="What we hold ourselves to">
+      <Section id="principles" title="What we hold ourselves to">
         <Cards>
           <Card title="Honest about limits">
             <p>
-              We say what is not proven: the replay rules are new and not yet audited, and the accuracy of the on-chain models is not measured on this network yet. We claim no discovery, and we promise no result and no return.
+              We say what is not proven: the replay rules are new and not yet audited, and the models are small and have had few exams. We claim no discovery, and we promise no result and no return.
             </p>
           </Card>
           <Card title="Simple, verifiable consensus">
@@ -60,7 +59,7 @@ export default function About() {
           </Card>
         </Cards>
       </Section>
-      <Section id="safety" eyebrow="Safety" title="What we will never build" narrow>
+      <Section id="safety" title="What we will never build">
         <p>
           Swanomaly studies natural hazards, accidents and systemic failures to help prevent harm. It never builds a table whose output would help someone
           cause harm, whoever asks and whatever they pay. Weapons, pathogen enhancement, toxic synthesis, attack planning, cyber offence, surveillance of

@@ -18,7 +18,7 @@ export function HybridNote({ chainId, boxed }: { chainId: number; boxed?: boolea
   const text = hybridExplanation(cost, swnm(cost.fee));
   if (!boxed) return <Body muted small testID="hybrid-sentence">{text}</Body>;
   return (
-    <View style={{ flexDirection: "row", gap: 12, padding: 14, borderWidth: 1, borderColor: p.hairline, borderRadius: 6, backgroundColor: p.bg }}>
+    <View style={{ flexDirection: "row", gap: 12, padding: 16, borderWidth: 1, borderColor: p.hairline, borderRadius: 14 }}>
       <View style={{ paddingTop: 2 }}>
         <Icon name="shield" size={20} />
       </View>
@@ -44,10 +44,10 @@ export function Figure({ cygnets, size = 44, delta, testID, countKey }: { cygnet
   const sign = value.negative ? "\u2212" : delta ? "+" : "";
   const color = delta ? (value.negative ? p.text : p["proof-verified"]) : p.text;
   return (
-    <Text testID={testID} accessibilityLabel={cygnets === null ? undefined : money(cygnets, { signed: delta })} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: size, lineHeight: size * 1.15, letterSpacing: -size * 0.02, fontVariant: ["tabular-nums"] }} numberOfLines={1} adjustsFontSizeToFit>
+    <Text testID={testID} accessibilityLabel={cygnets === null ? undefined : money(cygnets, { signed: delta })} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: size, lineHeight: size * 1.15, letterSpacing: -size * 0.035, fontVariant: ["tabular-nums"] }} numberOfLines={1} adjustsFontSizeToFit>
       <Text style={{ color }}>{sign}{value.whole}</Text>
       <Text style={{ color: p["text-secondary"], fontSize: size * 0.62 }}>.{value.lead}</Text>
-      <Text style={{ color: p["text-secondary"], fontSize: size * 0.32, fontFamily: undefined, fontWeight: "600", letterSpacing: 0.5 }}>{"  "}SWNM</Text>
+      <Text style={{ color: p["text-secondary"], fontSize: size * 0.28, fontFamily: undefined, fontWeight: "500", letterSpacing: 0 }}>{"  "}SWNM</Text>
     </Text>
   );
 }
@@ -68,7 +68,7 @@ export function CopyButton({ text, label, onCopied }: { text: string; label: str
         onCopied?.();
         timer.current = setTimeout(() => setDone(false), 2200);
       }}
-      style={{ minHeight: 48, borderRadius: 6, borderWidth: 1, borderColor: done ? p["proof-verified"] : p["control-border"], flexDirection: "row", gap: 8, alignItems: "center", justifyContent: "center" }}
+      style={{ minHeight: 54, borderRadius: 999, borderWidth: 1, borderColor: done ? p["proof-verified"] : p["control-border"], flexDirection: "row", gap: 8, alignItems: "center", justifyContent: "center" }}
     >
       <Icon name={done ? "check" : "copy"} size={18} color={done ? p["proof-verified"] : p.text} />
       <Text style={{ color: p.text, fontWeight: "600", fontSize: 16 }}>{done ? "Copied" : label}</Text>
@@ -112,7 +112,7 @@ export function ExactAmount({ cygnets, size = 38, testID }: { cygnets: number | 
   const p = usePalette();
   const parts = moneyParts(cygnets, 8);
   return (
-    <Text testID={testID} accessibilityLabel={money(cygnets)} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: size, lineHeight: size * 1.15, letterSpacing: -size * 0.02, fontVariant: ["tabular-nums"] }}>
+    <Text testID={testID} accessibilityLabel={money(cygnets)} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "500", fontSize: size, lineHeight: size * 1.15, letterSpacing: -size * 0.035, fontVariant: ["tabular-nums"] }}>
       <Text>{parts.negative ? "\u2212" : ""}{parts.whole}</Text>
       <Text style={{ color: p["text-secondary"], fontSize: size * 0.58 }}>.{parts.lead}</Text>
       <Text style={{ color: p["text-secondary"], fontSize: size * 0.34, fontFamily: undefined, letterSpacing: 0.5 }}>{"  "}SWNM</Text>

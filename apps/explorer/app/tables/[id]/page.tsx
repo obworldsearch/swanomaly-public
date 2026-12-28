@@ -3,18 +3,20 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { Badge, StatTile } from "@swanomaly/ui/components";
 import { fetchAiHistory } from "@swanomaly/sdk/ai-history";
 import { FAMILY_NAMES } from "@swanomaly/ui";
+import { Stage } from "@swanomaly/ui/stage";
+import { simOf } from "@swanomaly/ui/stage/sims";
 
 import { AiModelPanel } from "@/components/ai-detail";
 import { AiTableLearns } from "@/components/ai-explain";
 import { AiLiveProvider } from "@/components/ai-live";
-import { Crumbs } from "@/components/Crumbs";
+import { More, Stat, Strip } from "@/components/ui";
 import { api, publicApiBase, serverFetch } from "@/lib/api";
-import { famClass } from "@/lib/activity";
 import { drawShare, networkKind } from "@/lib/ai";
+import { chainPack } from "@/lib/chain-index";
 import { figure, short, utc } from "@/lib/format";
+import { perTable, size } from "@/lib/pack";
 
 import "@/components/ai.css";
 
@@ -28,7 +30,7 @@ export default async function TablePage({ params }: { params: Promise<{ id: stri
   const { id } = await params;
   const client = api();
   const base = publicApiBase();
-  const [tables, blocks, ai, chainId, history] = await Promise.all([
+  const [tables, blocks, ai, chainId, history, pack] = await Promise.all([
     client.tables(),
     client.blocks({ limit: 100 }).catch(() => null),
     client.ai().catch(() => null),
@@ -37,6 +39,7 @@ export default async function TablePage({ params }: { params: Promise<{ id: stri
       .then((n) => n.node?.chain_id ?? null)
       .catch(() => null),
     fetchAiHistory(process.env.SWANOMALY_API ?? base, serverFetch),
+    chainPack().catch(() => null),
   ]);
   const t = tables.find((x) => String(x.table_id) === id || x.code === id.toUpperCase());
   if (!t) notFound();
@@ -53,30 +56,36 @@ export default async function TablePage({ params }: { params: Promise<{ id: stri
     ["Weight", `${figure(t.weight)} + ${figure(t.sponsored_weight)} sponsored`],
     ["Activation height", figure(t.activation_height)],
   ];
+  const sim = simOf(t.table_id, t);
+  const all = pack ? (perTable(pack).get(t.table_id) ?? 0) : null;
   return (
-    <div className="ex-main ai-main">
-      <div>
-        <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Tables", href: "/tables" }, { label: t.code }]} />
-        <header className={`ex-pagehead ai-tablehead ${famClass(t.table_id)}`}>
-          <div>
-            <p className="t-eyebrow">
-              <span className="fchip">{FAMILY_NAMES[t.family] ?? t.family}</span>
-              {net !== null && net !== "mainnet" ? <span className="ai-nettag"> {net} data</span> : null}
-            </p>
-            <h1 className="t-headline">{t.name}</h1>
-            <p className="t-mono t-muted">{t.code}</p>
-          </div>
-          <Badge tone={t.status === "active" ? "success" : "neutral"} dot>
-            {t.status}
-          </Badge>
-        </header>
-      </div>
-      <section className="ex-figures ex-figures--page" aria-label="Table at a glance">
-        <StatTile size="lg" label="Blocks won" value={won === null ? null : figure(won.length)} unit={won === null ? undefined : `in the last ${figure(blocks?.length ?? 0)} blocks`} />
-        <StatTile size="lg" label="Draw share" value={share === null ? null : `${(share * 100).toFixed(1)} %`} unit={share === null ? "not drawn" : "of the blocks"} />
-        <StatTile size="lg" label="Version" value={String(t.version)} />
-        <StatTile size="lg" label="Cost class" value={t.cost_class} />
+    <>
+      <Stage scene={sim.kind === null ? { kind: "haze" } : { kind: "sim", sim: sim.kind, group: sim.group }} sceneKey={`table-${t.table_id}`} {...(sim.kind === null ? {} : { hint: "Animated illustration, not a simulation result." })}>
+        <p className="v-over">
+          {t.code}, {FAMILY_NAMES[t.family] ?? t.family}
+          {net !== null && net !== "mainnet" ? `, ${net} data` : ""}
+        </p>
+        <h1 className="v-h1 is-md">{sim.name}</h1>
+        {sim.about ? <p className="v-lede">{sim.about}</p> : null}
+        <p className="v-gap-s">
+          <span className={`v-state ${t.status === "active" && t.weight + t.sponsored_weight > 0 ? "is-ok" : ""}`}>{t.status === "active" && t.weight + t.sponsored_weight > 0 ? "In the draw" : ai?.models.some((m) => m.table_id === t.table_id && m.training_only) ? "Training only, never drawn" : "No longer drawn"}</span>
+        </p>
+      </Stage>
+      <section className="v-sec is-tight">
+        <Strip label="Simulation at a glance">
+          {all === null ? null : <Stat value={figure(all)} label={pack!.from === 0 ? "blocks won since genesis" : `blocks won, last ${figure(size(pack!))}`} />}
+          {won === null ? null : <Stat value={figure(won.length)} label={`in the last ${figure(blocks?.length ?? 0)} blocks`} />}
+          <Stat value={share === null ? "0 %" : `${(share * 100).toFixed(1)} %`} label="chance to be drawn" />
+          <Stat value={String(t.version)} label="version" />
+          <Stat value={t.cost_class} label="cost class" />
+        </Strip>
       </section>
+      <div className="v-sec is-tight v-in ai-main">
+        {sim.code && ai?.models.some((m) => m.table_id === t.table_id) ? (
+          <p>
+            <More href={`/ai/${t.code}`}>See inside its AI model</More>
+          </p>
+        ) : null}
       <AiLiveProvider apiBase={base} ai={ai} history={history} tables={tables} netChainId={chainId}>
         <AiModelPanel tableId={t.table_id} code={t.code} />
       </AiLiveProvider>
@@ -124,6 +133,7 @@ export default async function TablePage({ params }: { params: Promise<{ id: stri
           )}
         </section>
       </div>
-    </div>
+      </div>
+    </>
   );
 }

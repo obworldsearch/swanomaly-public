@@ -16,6 +16,8 @@ const HEADER_BYTES = TEMPLATE_BYTES + 64;
 const SHARE_LEAF_BYTES = TEMPLATE_BYTES + 96;
 /** A share is 2 hash bits easier than a block (params.rs SHARE_HASH_OFFSET), in bit units. */
 const SHARE_HASH_OFFSET = 2n * 65_536n;
+/** Open lottery (rarity 0): no rarity to relax, so 4 more hash bits (params.rs SHARE_RARITY_OFFSET). */
+const SHARE_RARITY_OFFSET = 4n * 65_536n;
 
 export function fromHex(hex: string): Uint8Array {
   if (hex.length % 2 !== 0 || /[^0-9a-f]/i.test(hex)) throw new Error("not hexadecimal");
@@ -194,12 +196,14 @@ function checkShares(leaves: Uint8Array[], header: Header): Check {
   };
 }
 
-/** The public half of the share condition: ticket < T_hash(L - b - 2 bits), with L and b of the share's own template. */
+/** The public half of the share condition: ticket < T_hash(L - b - 2 bits), 4 bits easier again when b is 0, with L and b
+ * of the share's own template (difficulty.rs share_target). */
 function checkShareTarget(leaves: Uint8Array[]): Check {
   const name = "share target";
   for (const [i, leaf] of leaves.entries()) {
     const fields = readTemplate(leaf.slice(0, TEMPLATE_BYTES));
-    if (asNumber(leaf.slice(TEMPLATE_BYTES + 64)) >= hashTarget(fields.difficultyBits - fields.rarityBits - SHARE_HASH_OFFSET))
+    const offset = fields.rarityBits === 0n ? SHARE_HASH_OFFSET + SHARE_RARITY_OFFSET : SHARE_HASH_OFFSET;
+    if (asNumber(leaf.slice(TEMPLATE_BYTES + 64)) >= hashTarget(fields.difficultyBits - fields.rarityBits - offset))
       return { name, status: "fail", detail: `share ${i + 1}: the ticket is over the share target` };
   }
   return { name, status: "ok", detail: leaves.length === 0 ? "this block pays no share round" : `${leaves.length} tickets under the share target` };

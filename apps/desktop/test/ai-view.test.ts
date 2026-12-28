@@ -108,24 +108,25 @@ test("your blocks are the training steps you gave a table, counted without claim
   assert.equal(stepsText(1_284), "1,284 training steps");
 });
 
-test("the tables shown are the seven launch tables on the mainnet and the API's own list elsewhere", () => {
+test("the tables shown are the six launch tables on the mainnet and the API's own list elsewhere", () => {
   const main = tableSet("mainnet", null);
-  assert.deepEqual(main.map((t) => t.code), ["ATM-03", "ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"]);
-  assert.deepEqual(main.map((t) => t.id), [1003, 1004, 9001, 9004, 8006, 15001, 23012]);
+  assert.deepEqual(main.map((t) => t.code), ["ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"]);
+  assert.deepEqual(main.map((t) => t.id), [1004, 9001, 9004, 8006, 15001, 23012]);
   assert.equal(tableSet("testnet", null).length, 0, "no mainnet list over a testnet");
   const test12 = tableSet("testnet", data(10, [model(3011, 1, null), model(1002, 1, null)]));
   assert.deepEqual(test12.map((t) => t.id), [1002, 3011]);
 });
 
 test("the training-only task is listed as a model only when the API reports it, and is never among the drawn tables", () => {
-  const seven = data(10, [model(1003, 1, null)]);
-  assert.equal(modelSet("mainnet", seven).length, 7);
-  assert.equal(modelSet("mainnet", null).length, 7);
+  const six = data(10, [model(1004, 1, null)]);
+  assert.equal(modelSet("mainnet", six).length, 6);
+  assert.equal(modelSet("mainnet", null).length, 6);
   const eight = data(10, [model(1003, 1, null), { ...model(8010, 10, null), code: "SPA-10", training_only: true }]);
   const all = modelSet("mainnet", eight);
   assert.equal(all.length, 8);
-  assert.deepEqual([all[7]!.code, all[7]!.name, all[7]!.trainingOnly], ["SPA-10", "TESS light-curve vetting", true]);
-  assert.equal(tableSet("mainnet", eight).length, 7, "the ribbon keeps the mined tables");
+  assert.deepEqual([all[6]!.code, all[6]!.name, all[6]!.trainingOnly], ["SPA-10", "TESS light-curve vetting", true]);
+  assert.deepEqual([all[7]!.id, all[7]!.name, all[7]!.retired], [1003, "Extreme rainfall", true], "a table that left the draw is listed last, as paused");
+  assert.equal(tableSet("mainnet", eight).length, 6, "the ribbon keeps the mined tables");
   assert.deepEqual(tableSet("devnet", eight).map((t) => t.id), [1003], "a task that is never drawn is not on the ribbon");
   assert.deepEqual(modelSet("devnet", eight).map((t) => t.id), [1003, 8010]);
 });

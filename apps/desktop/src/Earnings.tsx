@@ -92,10 +92,10 @@ export function EarningsScreen({ state }: { state: State }) {
     { id: "h", header: t("common.height"), numeric: true, width: "7rem", cell: (b) => b.height.toLocaleString("en-US") },
     { id: "d", header: t("common.date"), cell: (b) => utc(b.timestamp) },
     { id: "t", header: t("common.table"), cell: (b) => tableName(b.table_id) },
-    { id: "a", header: t("common.amount"), numeric: true, cell: (b) => <Amount value={b.reward} /> },
+    { id: "a", header: t("common.amount"), numeric: true, cell: (b) => <Amount value={b.reward + (b.listing_reward ?? 0)} /> },
   ];
   return (
-    <Page title={t("desktop.earnings.title")} subtitle={t("desktop.earnings.intro", { address: short(address, 8) })}>
+    <Page title={t("desktop.earnings.title")} subtitle={t("desktop.earnings.intro", { address: short(address, 8) })} scene={{ kind: "bell" }}>
       {L.earningsError && !data ? (
         <ErrorNote
           tone="warning"

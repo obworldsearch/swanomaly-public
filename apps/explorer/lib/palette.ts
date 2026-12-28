@@ -42,13 +42,24 @@ export interface PaletteContext {
 }
 
 export const PAGES: readonly { label: string; href: string; hint: string; words: string }[] = [
-  { label: "Overview", href: "/", hint: "Live chain figures and the latest blocks", words: "home dashboard live" },
-  { label: "Blocks", href: "/blocks", hint: "Every block, newest first", words: "chain list" },
-  { label: "Tables", href: "/tables", hint: "The registry of science tables", words: "registry science families" },
+  { label: "Overview", href: "/", hint: "The chain in seven screens, live", words: "home dashboard live" },
+  { label: "Blocks", href: "/blocks", hint: "The whole chain, every block and its pulse", words: "chain list difficulty" },
+  { label: "Wallets", href: "/wallets", hint: "Every address and its balance", words: "addresses accounts holders rich list balance" },
+  { label: "Mining", href: "/mining", hint: "The simulations, how a block is won, who wins", words: "mine simulations hashrate download" },
+  { label: "AI", href: "/ai", hint: "Models trained by every block and their public score", words: "model training score brier accuracy learning" },
+  { label: "Research", href: "/research", hint: "Seven subjects on public data, failures included", words: "science studies stars exoplanets cyclones" },
+  { label: "Star signals", href: "/research/signals", hint: "Every dip found in the light of the searched stars", words: "tess tic transit planet" },
+  { label: "Research results", href: "/research/results", hint: "Results and failures of every study", words: "findings failures levels" },
+  { label: "Dated forecasts", href: "/research/forecasts", hint: "Said before the event, scored after", words: "predictions" },
+  { label: "Participation", href: "/research/participation", hint: "Volunteer computing for the research", words: "volunteer tasks" },
+  { label: "Data sources", href: "/research/sources", hint: "Every public file used and its licence", words: "provenance licence credit" },
+  { label: "Method", href: "/research/method", hint: "How a study is run", words: "protocol controls" },
+  { label: "Discoveries", href: "/discoveries", hint: "Four proofs, a signature, and the ledger", words: "ledger proof confirmed" },
+  { label: "Tables", href: "/tables", hint: "The registry of simulations", words: "registry science families" },
   { label: "Network", href: "/network", hint: "Block time, difficulty and share rate", words: "difficulty hashrate peers" },
   { label: "Miners", href: "/miners", hint: "Who won the latest blocks", words: "winners rewards ranking leaderboard" },
   { label: "Supply", href: "/supply", hint: "Circulating, locked and burned amounts", words: "tokenomics coin swnm burned vesting" },
-  { label: "AI", href: "/ai", hint: "Models trained by every block and their public score", words: "model training score brier accuracy learning" },
+  { label: "Campaigns", href: "/campaigns", hint: "Sponsorships that are running", words: "sponsor weight" },
   { label: "Terminal", href: "/terminal", hint: "Read-only commands and in-browser block checks", words: "verify command console" },
 ];
 

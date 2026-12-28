@@ -1,5 +1,5 @@
-import { ListSkeleton } from "@/components/Skeletons";
+import { PageSkeleton } from "@/components/Skeletons";
 
 export default function Loading() {
-  return <ListSkeleton label="Loading the miners" rows={6} cols={5} />;
+  return <PageSkeleton label="Loading the miners" size="band" />;
 }

@@ -21,15 +21,18 @@ import { RigHub, type RigView } from "./rigs.ts";
 import { Explore, Rigs } from "./Screens.tsx";
 import { Send } from "./Send.tsx";
 import { Settings } from "./Settings.tsx";
-import { DISPLAY, PALETTES, type ThemeName, ThemeContext, usePalette } from "./theme.ts";
+import { DISPLAY, MAX_WIDTH, PAD, PALETTES, type ThemeName, ThemeContext, usePalette } from "./theme.ts";
 import { AddressChunks, Banner, Body, Button, Card, Field, H1, Icon, type IconName, Skeleton } from "./ui.tsx";
 import { UNLOCK_FAILED } from "./words.ts";
-import { Backdrop, Mark } from "./wow.tsx";
+import { Mark } from "./wow.tsx";
 
 // The network is a build setting (EXPO_PUBLIC_SWANOMALY_NETWORK, devnet when not set); the mainnet stays closed until its API is set (launch.ts).
 const NETWORK: Network = buildNetwork(process.env.EXPO_PUBLIC_SWANOMALY_NETWORK);
 const CLOSED = closedReason(NETWORK);
 const TAB_ICON: Record<Tab, IconName> = { Home: "home", Activity: "activity", Rigs: "rigs", Explore: "explore", Settings: "settings" };
+
+// The bars and the scenes are dark in both themes, like the bars of the sites and of the desktop app.
+const INK = PALETTES.ink;
 
 type Phase = { kind: "loading" } | { kind: "new" } | { kind: "locked" } | { kind: "open"; key: KeyPair; accounts: WalletAccounts };
 
@@ -158,14 +161,19 @@ export function App() {
   return (
     <SafeAreaProvider>
       <ThemeContext.Provider value={palette}>
-        <SafeAreaView style={{ flex: 1, backgroundColor: palette.bg }}>
-          <Backdrop />
-          <StatusBar style={theme === "ink" ? "light" : "dark"} />
-          <Header network={NETWORK} />
-          <ScrollView ref={scroll} role="main" keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, gap: 16, maxWidth: 720, width: "100%", alignSelf: "center", paddingBottom: 32 }}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: INK.bg }}>
+          <StatusBar style="light" />
+          <ThemeContext.Provider value={INK}>
+            <Header network={NETWORK} />
+          </ThemeContext.Provider>
+          <ScrollView ref={scroll} role="main" keyboardShouldPersistTaps="handled" style={{ backgroundColor: palette.bg }} contentContainerStyle={{ padding: PAD, gap: 24, maxWidth: MAX_WIDTH, width: "100%", alignSelf: "center", paddingBottom: 56 }}>
             {body}
           </ScrollView>
-          {phase.kind === "open" ? <TabBar current={place.tab} onTab={(t) => dispatch({ type: "tab", tab: t })} /> : null}
+          {phase.kind === "open" ? (
+            <ThemeContext.Provider value={INK}>
+              <TabBar current={place.tab} onTab={(t) => dispatch({ type: "tab", tab: t })} />
+            </ThemeContext.Provider>
+          ) : null}
         </SafeAreaView>
       </ThemeContext.Provider>
     </SafeAreaProvider>
@@ -176,15 +184,15 @@ function Header({ network }: { network: Network }) {
   const p = usePalette();
   const test = network !== "mainnet";
   return (
-    <View role="banner" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: p.hairline }}>
+    <View role="banner" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: PAD, paddingVertical: 12, backgroundColor: p.bg }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Mark size={28} />
-        <Text accessibilityRole="header" aria-level={2} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: 20, letterSpacing: -0.4 }}>swanomaly</Text>
+        <Mark size={20} />
+        <Text accessibilityRole="header" aria-level={2} style={{ color: p.text, fontFamily: DISPLAY, fontWeight: "600", fontSize: 20, letterSpacing: -0.7 }}>swanomaly</Text>
         <Text style={{ color: p["text-secondary"], fontSize: 15 }}>Wallet</Text>
       </View>
       <View accessible accessibilityLabel={`Network: ${network}`} style={{ flexDirection: "row", alignItems: "center", gap: 6, borderWidth: 1, borderColor: test ? p.warning : p["control-border"], borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }}>
         <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: test ? p.warning : p.live }} />
-        <Text style={{ color: p.text, fontSize: 12, letterSpacing: 1.2, fontWeight: "600", textTransform: "uppercase" }}>{network}</Text>
+        <Text style={{ color: p.text, fontSize: 13, fontWeight: "500" }}>{network}</Text>
       </View>
     </View>
   );
@@ -193,15 +201,15 @@ function Header({ network }: { network: Network }) {
 function TabBar({ current, onTab }: { current: Tab; onTab: (t: Tab) => void }) {
   const p = usePalette();
   return (
-    <View role="navigation" aria-label="Wallet" style={{ borderTopWidth: 1, borderTopColor: p.hairline, backgroundColor: p.surface }}>
-    <View accessibilityRole="tablist" style={{ flexDirection: "row" }}>
+    <View role="navigation" aria-label="Wallet" style={{ borderTopWidth: 1, borderTopColor: p.hairline, backgroundColor: p.bg }}>
+    <View accessibilityRole="tablist" style={{ flexDirection: "row", maxWidth: MAX_WIDTH, width: "100%", alignSelf: "center" }}>
       {TABS.map((t) => {
         const on = t === current;
         return (
-          <Pressable key={t} accessibilityRole="tab" accessibilityLabel={t} accessibilityState={{ selected: on }} onPress={() => onTab(t)} style={{ flex: 1, minWidth: 0, minHeight: 56, paddingVertical: 8, alignItems: "center", gap: 3 }} testID={`tab-${t}`}>
-            <View style={{ height: 2, width: 24, borderRadius: 1, backgroundColor: on ? p.accent : "transparent", marginBottom: 2 }} />
+          <Pressable key={t} accessibilityRole="tab" accessibilityLabel={t} accessibilityState={{ selected: on }} onPress={() => onTab(t)} style={{ flex: 1, minWidth: 0, minHeight: 60, paddingBottom: 8, alignItems: "center", gap: 4 }} testID={`tab-${t}`}>
+            <View style={{ height: 2, width: 28, borderRadius: 1, backgroundColor: on ? p.text : "transparent", marginBottom: 6 }} />
             <Icon name={TAB_ICON[t]} size={22} color={on ? p.text : p["text-secondary"]} />
-            <Text style={{ color: on ? p.text : p["text-secondary"], fontWeight: on ? "700" : "500", fontSize: 12 }} numberOfLines={1}>{t}</Text>
+            <Text style={{ color: on ? p.text : p["text-secondary"], fontWeight: on ? "600" : "400", fontSize: 12 }} numberOfLines={1}>{t}</Text>
           </Pressable>
         );
       })}
@@ -238,8 +246,8 @@ function Unlock({ onOpen, onForget }: { onOpen: (phrase: string) => void; onForg
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
-    <View style={{ gap: 16 }}>
-      <H1 lead={isWeb ? "Your keys are encrypted on this device." : "Your keys are in this phone's secure storage."}>Unlock your wallet</H1>
+    <View style={{ gap: 24 }}>
+      <H1 scene="cube" lead={isWeb ? "Your keys are encrypted on this device." : "Your keys are in this phone's secure storage."}>Unlock your wallet</H1>
       <Card>
         {address ? (
           <View style={{ gap: 8 }}>

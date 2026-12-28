@@ -5,6 +5,7 @@ import { NO_DATA } from "@swanomaly/ui/phase";
 import type { Block, Network, Status, Table } from "@swanomaly/sdk";
 
 import { api } from "@/lib/api";
+import { inDraw } from "@/lib/chain";
 import { mainnetState } from "@/lib/mainnet";
 import { NETWORK } from "@/lib/site";
 import { Callout, Facts, Figures } from "@/components/blocks";
@@ -52,10 +53,10 @@ export function PulseFacts({ pulse, now }: { pulse: Pulse; now: number }) {
     );
   }
   const n = pulse.network;
-  const active = pulse.tables?.filter((t) => t.status === "active").length ?? null;
+  const active = pulse.tables ? inDraw(pulse.tables).length : null;
   const figures: Array<readonly [string, string, string?]> = [
     ["Chain height", pulse.status ? pulse.status.height.toLocaleString("en-US") : "Unknown"],
-    ["Active tables", active === null ? "Unknown" : String(active)],
+    ["Simulations in the draw", active === null ? "Unknown" : String(active)],
   ];
   if (n) figures.push(["Difficulty", Number(n.difficulty_bits).toFixed(1), "bits"]);
   const rows: Array<readonly [string, string]> = [

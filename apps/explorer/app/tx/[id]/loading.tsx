@@ -1,5 +1,5 @@
-import { DetailSkeleton } from "@/components/Skeletons";
+import { PageSkeleton } from "@/components/Skeletons";
 
 export default function Loading() {
-  return <DetailSkeleton label="Loading the transaction" />;
+  return <PageSkeleton label="Loading the transaction" size="band" />;
 }

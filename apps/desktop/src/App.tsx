@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Logo } from "@swanomaly/ui/react";
+import { StageRoot } from "@swanomaly/ui/stage";
 import { Badge, Banner, Button, ErrorState, Icon, type IconName, LiveIndicator } from "@swanomaly/ui/components";
 
 import { AIScreen } from "./AI.tsx";
@@ -16,6 +17,8 @@ import { LiveProvider, useLive } from "./live.tsx";
 import { NetworkScreen } from "./Network.tsx";
 import { Onboarding } from "./Onboarding.tsx";
 import { ScienceScreen } from "./Science.tsx";
+import { scenePace } from "./celebration.ts";
+import { useFocused } from "./hooks.ts";
 import { SealsScreen } from "./Seals.tsx";
 import { SettingsScreen } from "./Settings.tsx";
 import { type State, commands, message } from "./commands.ts";
@@ -101,7 +104,7 @@ function SideNav({ screen, go }: { screen: Screen; go: (s: Screen) => void }) {
   const st = L.status;
   const rate = rateParts(currentRate(L.miner.running, L.miner.attempts_per_second, L.miner.mining_table));
   return (
-    <nav aria-label="Main" className="dk-nav">
+    <nav aria-label="Main" className="dk-nav" data-theme="ink">
       <div className="dk-nav__brand">
         <Logo size="sm" label="Miner" />
       </div>
@@ -192,43 +195,51 @@ function Shell() {
   }, [L.status, L.miner.running, L.miner.attempts_per_second, L.miner.mining_table]);
 
   const s = L.state;
+  const pace = scenePace(L.prefs, L.miner.running, useFocused());
+  // The blocks of the seal scene are links on the web pages; here a click opens the seal.
+  const pick = useCallback((href: string) => {
+    const height = /^\/block\/(\d+)$/.exec(href)?.[1];
+    if (height) window.dispatchEvent(new CustomEvent("swanomaly:seal", { detail: Number(height) }));
+  }, []);
   return (
-    <div className="dk-app">
-      <a className="dk-skip" href="#main">
-        Skip to content
-      </a>
-      <SideNav screen={screen} go={go} />
-      <main id="main" className="dk-main" ref={main}>
-        <TestBuildBanner state={s} />
-        {screen !== "Dashboard" ? (
-          <div className="dk-attention">
-            <AttentionBanner go={go} />
-          </div>
+    <StageRoot navigate={pick} pace={pace} light>
+      <div className="dk-app">
+        <a className="dk-skip" href="#main">
+          Skip to content
+        </a>
+        <SideNav screen={screen} go={go} />
+        <main id="main" className="dk-main" ref={main}>
+          <TestBuildBanner state={s} />
+          {screen !== "Dashboard" ? (
+            <div className="dk-attention">
+              <AttentionBanner go={go} />
+            </div>
+          ) : null}
+          {screen === "Dashboard" ? <Dashboard go={go} /> : null}
+          {screen === "AI" ? <AIScreen /> : null}
+          {screen === "Science" ? <ScienceScreen /> : null}
+          {screen === "Devices" ? <DevicesScreen state={s} onState={L.setState} /> : null}
+          {screen === "Earnings" ? <EarningsScreen state={s} /> : null}
+          {screen === "Seals" ? <SealsScreen /> : null}
+          {screen === "Wallet" ? <WalletScreen state={s} onState={L.setState} /> : null}
+          {screen === "Network" ? <NetworkScreen state={s} onState={L.setState} /> : null}
+          {screen === "Settings" ? <SettingsScreen state={s} onState={L.setState} /> : null}
+          {screen === "Diagnostics" ? <Diagnostics /> : null}
+          {screen === "Updates" ? <UpdatesScreen /> : null}
+        </main>
+        {L.block ? (
+          <BlockFound
+            block={L.block}
+            prefs={L.prefs}
+            onClose={L.dismissBlock}
+            onSeals={() => {
+              L.dismissBlock();
+              go("Seals");
+            }}
+          />
         ) : null}
-        {screen === "Dashboard" ? <Dashboard go={go} /> : null}
-        {screen === "AI" ? <AIScreen /> : null}
-        {screen === "Science" ? <ScienceScreen /> : null}
-        {screen === "Devices" ? <DevicesScreen state={s} onState={L.setState} /> : null}
-        {screen === "Earnings" ? <EarningsScreen state={s} /> : null}
-        {screen === "Seals" ? <SealsScreen /> : null}
-        {screen === "Wallet" ? <WalletScreen state={s} onState={L.setState} /> : null}
-        {screen === "Network" ? <NetworkScreen state={s} onState={L.setState} /> : null}
-        {screen === "Settings" ? <SettingsScreen state={s} onState={L.setState} /> : null}
-        {screen === "Diagnostics" ? <Diagnostics /> : null}
-        {screen === "Updates" ? <UpdatesScreen /> : null}
-      </main>
-      {L.block ? (
-        <BlockFound
-          block={L.block}
-          prefs={L.prefs}
-          onClose={L.dismissBlock}
-          onSeals={() => {
-            L.dismissBlock();
-            go("Seals");
-          }}
-        />
-      ) : null}
-    </div>
+      </div>
+    </StageRoot>
   );
 }
 
@@ -252,10 +263,10 @@ export function App() {
   if (!state) return <BootScreen />;
   if (!state.config.onboarded) {
     return (
-      <>
+      <StageRoot pace={30} light>
         <TestBuildBanner state={state} />
         <Onboarding state={state} onState={setState} />
-      </>
+      </StageRoot>
     );
   }
   return (

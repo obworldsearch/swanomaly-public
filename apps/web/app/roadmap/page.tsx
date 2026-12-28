@@ -1,110 +1,126 @@
-// Roadmap (§17.2): what is built, how the closed testnet is counted, and what the mainnet still needs. The mainnet has no date here:
-// the founder announces the start on the official channels (an internal working paper).
+// Roadmap (§17.2): the founder's four steps of 28 December 2026, from the launch to the first sponsored science. The months are targets: each
+// item says what it is and, where it matters, what it depends on. No price, no exchange name and no listing date.
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { Callout, Page, PageHero, Section, Timeline, type Milestone } from "@/components/blocks";
-import { LINK_DEADLINE, linkingOpen } from "@/lib/site";
+import { simOf } from "@swanomaly/ui/stage/sims";
+
+import { ButtonLink, Callout, Card, Cards, Page, PageHero, Section, Steps, Timeline, type Milestone } from "@/components/blocks";
+import { readBlocks, readTables, sceneBlocks } from "@/lib/chain";
+import { MINED, SOURCE_URL } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Roadmap",
-  description: "From the closed public testnet to the mainnet: what is built and what comes next. There is no date.",
+  description: "From the mainnet launch to science sponsored in SWNM: what is done, and what the project works towards from January to June 2027.",
 };
+export const dynamic = "force-dynamic";
 
-const phases = (linking: boolean) =>
-  [
+const PHASES = [
   {
-    id: "built",
-    when: "Built",
-    title: "The specification, the tables and the apps",
+    id: "foundation",
+    when: "December 2026",
+    title: "Foundation",
     status: "done",
     items: [
-      { title: "Public-replay specification", status: "done", body: "Block validity by replay, shares and the round pool, and the money split are specified and were approved by the founder." },
-      { title: "Seven launch tables", status: "done", body: "The mainnet launch set is seven simulation tables across five domains (atmosphere, space weather, space, finance and particle physics), each with a processor engine, an NVIDIA GPU engine and golden vectors. Each table trains a small model on real public data. The packages of the mainnet are signed by the founder with the mainnet release key at launch; the public testnet ran its own set of twelve tables and is closed." },
-      { title: "Public apps", status: "done", body: "Explorer, public API, this website, the web wallet and the desktop app: built for the mainnet release. The Android app is not available yet." },
-      { title: "Core without a committee", status: "done", body: "Consensus, state, node and peer-to-peer rebuilt so that every node replays the winning attempt and every paid share, on a new genesis. Nothing is carried over from the earlier testnet." },
+      { title: "Public testnet completed", status: "done", body: <>It closed at block 6,138. What its miners earned is counted by the <Link href="/testnet">testnet program</Link>.</> },
+      { title: "Mainnet launched", status: "done", body: <>Running since 27 December 2026. At most 20,000,000 SWNM, created by mining. Since block 300, every valid run of a simulation has the same chance to win.</> },
+      { title: "Source code published", status: "done", body: <>The node, the miner, the simulations and the applications are <a href={SOURCE_URL} rel="noopener noreferrer">open source</a>, under the Apache License 2.0.</> },
+      { title: "Explorer, wallets and miner", status: "done", body: <>The explorer, the public API and the web wallet are online. The desktop app and the miner are on the <Link href="/download">download page</Link>, with checksums and signatures.</> },
     ],
   },
   {
-    id: "testnet",
-    when: "Closed",
-    title: "Public testnet",
-    status: "done",
+    id: "ecosystem",
+    when: "January to February 2027",
+    title: "Ecosystem",
+    status: "now",
     items: [
-      { title: "Public testnet closed", status: "done", body: <>The public testnet ran an earlier design and closed at block 6,138. Its work is counted by the testnet program: see the <Link href="/testnet" className="underline">testnet program page</Link>.</> },
-      {
-        title: "Link your testnet address",
-        status: linking ? "now" : "done",
-        body: !linking ? (
-          `The link window closed on ${LINK_DEADLINE}. A link that arrived later cannot be in the genesis.`
-        ) : (
-          <>Testnet addresses can be linked to a mainnet address until {LINK_DEADLINE}. A link that arrives later cannot be in the genesis. See <Link href="/testnet#link" className="underline">how to link</Link>.</>
-        ),
-      },
-      { title: "Miners, pools and engines", status: "done", body: "The miner and its work service, a reference pool, processor and NVIDIA engines for Windows and Linux. All seven launch tables pass their golden vectors on one Linux machine and one Windows laptop; no other hardware or operating system has been checked." },
-      { title: "Signed downloads", status: "next", body: <>Miners and the desktop app for Windows and Linux, with checksums and signatures on the <Link href="/download" className="underline">download page</Link> as signed releases are published. macOS, Android and HiveOS builds are not available yet.</> },
+      { title: "Network optimization", status: "now", body: "Measure the cost of replaying every simulation, tune the limits that depend on it, and make nodes and miners faster." },
+      { title: "New mining pools", status: "next", body: "More independent pools, with better documentation and support for the people who run them. Mining alone stays possible." },
+      { title: "Improved tools", status: "next", body: "Miner, wallets, explorer and API: simpler to install and clearer to use. HiveOS and computers with several graphics cards get tested on real rigs." },
+      { title: "Community growth", status: "next", body: <>Guides, support and regular news, on the channels of the <Link href="/contact">contact page</Link>.</> },
+      { title: "A first exchange listing", status: "next", body: <>It is our priority for this step. It also depends on the exchanges, so we name none until it is signed. What an exchange needs is on the <Link href="/exchanges">page for exchanges</Link>.</> },
     ],
   },
   {
-    id: "before",
-    when: "Before the mainnet",
-    title: "What the mainnet waits for",
-    status: "next",
-    items: [
-      { title: "First scores of the on-chain models", status: "next", body: <>Every block advances the model of its table, computed by every full node, and every {720} blocks the models are graded on held-out records. The first score appears when the first window closes, at block 1,439 of the mainnet, and it is read honestly. Read <Link href="/ai" className="underline">how it works</Link>.</> },
-      { title: "A signed genesis", status: "next", body: "The genesis is built once and signed: the seven mined tables with equal weight, the eighth training task, the pinned data files, the hybrid-address rules, the stall relief and the address of the Development Fund. The genesis itself does not change afterwards; rules change only by an announced protocol upgrade that keeps the history and the balances." },
-      { title: "Every table signed", status: "next", body: "A reviewed design document for each launch table, signed before the table is active on the mainnet." },
-      { title: "Replay cost measured", status: "next", body: "The cost of replaying one attempt, measured on every table, and the limits it sets (for example the number of paid shares per block). The specification's estimate of about 10 ms on the slowest tables is not a measurement." },
-      { title: "Ceremonies and recovery drills", status: "next", body: "Signed genesis and backup ceremonies, and a disaster-recovery drill passed." },
-    ],
-  },
-  {
-    id: "mainnet",
-    when: "No date",
-    title: "Mainnet",
+    id: "scientific-intelligence",
+    when: "March to April 2027",
+    title: "Scientific intelligence",
     status: "later",
     items: [
-      { title: "The start of the mainnet", status: "later", body: "There is no date here. The founder announces the start on the official channels. When the genesis is published, this site switches to the mainnet." },
-      { title: "Fixed supply, no pre-mine", status: "later", body: <>At most 20,000,000 SWNM, created by mining: a rule the project commits not to change. Details on the <Link href="/token" className="underline">SWNM page</Link>.</> },
+      { title: "Measurable on-chain AI results", status: "later", body: <>The models sit an exam every 720 blocks, on records they never saw. By then there should be enough exams to show what each one learned, good or bad. Read <Link href="/ai">how the AI works</Link>.</> },
+      { title: "A wider Discovery Engine", status: "later", body: "More public data sets and more questions, each written down before anyone looks at the answer." },
+      { title: "New research tables validated", status: "later", body: `${MINED[0]!.toUpperCase()}${MINED.slice(1)} simulations are in the draw today, out of a catalogue of 228. New ones are tested and reviewed first, then join through an announced upgrade.` },
     ],
   },
   {
-    id: "after",
-    when: "After",
-    title: "Beyond launch",
+    id: "sponsored-science",
+    when: "May to June 2027",
+    title: "Sponsored scientific computing",
     status: "later",
     items: [
-      { title: "A small model per table, in consensus", status: "now", body: "In the protocol: every full node computes the same training step for each table that has a model. On the mainnet launch set there are eight training tasks, on the seven mined tables and one that is never mined; each learns from a real public data file, and small open models learn modest, verified patterns, scored on held-out data, never a discovery. Next: the accuracy, published against a stated baseline from block 720 on, and an explorer page for it." },
-      { title: "More tables", status: "later", body: "The catalogue holds 228 tables across 29 domains. No transaction adds one to a running network: each new table, once reviewed and signed, takes a coordinated software upgrade, which is not built. Dual-use and harmful subjects stay excluded." },
-      { title: "Enterprise studies", status: "later", body: <>Studies, exceedance curves and event sets for organisations that manage risk. See <Link href="/enterprise" className="underline">Enterprise</Link>.</> },
+      { title: "Research campaigns funded in SWNM", status: "later", body: "Our goal is to let companies and research institutions sponsor scientific simulations directly in SWNM." },
+      { title: "First pilot campaigns", status: "later", body: "Our target is a first pilot within six months, subject to technical validation and to partners taking part." },
     ],
   },
-  ] satisfies ReadonlyArray<{ id: string; when: string; title: string; status: "done" | "now" | "next" | "later"; items: Milestone[] }>;
+] satisfies ReadonlyArray<{ id: string; when: string; title: string; status: "done" | "now" | "next" | "later"; items: Milestone[] }>;
 
-export default function Roadmap() {
+const SUN = simOf(9001);
+
+export default async function Roadmap() {
+  const [blocks, tables] = await Promise.all([readBlocks(), readTables()]);
   return (
     <Page>
       <PageHero
-        eyebrow="Roadmap"
-        title="From the testnet to the mainnet"
-        lead="What is built, what the closed testnet leaves behind, and what the mainnet still needs. There is no date here."
-        seed={15}
-      />
-      <Section id="phases" eyebrow="The plan" title="Phases, in order">
+        title="From a running chain to funded science"
+        lead="The mainnet is live and its code is public. Next come the ecosystem, measured AI results, and research that organizations pay for in SWNM."
+        scene={blocks?.length ? { kind: "chain", blocks: sceneBlocks(blocks, tables) } : { kind: "bell" }}
+        sceneKey={`chain-${blocks?.[0]?.height ?? 0}`}
+        hint={blocks?.length ? `The latest ${blocks.length} blocks of the mainnet. Point at one to read it.` : undefined}
+      >
+        <ButtonLink href="#sponsored">Sponsored science</ButtonLink>
+        <ButtonLink href="/status" variant="secondary">
+          The network today
+        </ButtonLink>
+      </PageHero>
+      <Section id="phases" title="Four steps, to June 2027" wide>
+        <Timeline phases={PHASES} />
         <Callout tone="info" title="Targets, not promises">
-          <p>Nothing here is a promise. Order and scope change when measurements say so. The state of each item is the state today.</p>
+          <p>The months say when we aim to do the work. Order and scope change when measurements say so, and this page changes with them.</p>
         </Callout>
-        <Timeline phases={phases(linkingOpen())} />
       </Section>
-      <Section id="how" eyebrow="Follow along" title="How to follow progress" narrow>
+      <Section id="sponsored" title="Science that organizations fund" lead="Imagine an energy company funding research into solar storms, or an insurer sponsoring extreme-weather simulations." wide>
+        <Steps
+          items={[
+            ["An organization funds a campaign", <p key="1">It chooses a simulation and a period, and pays in SWNM. The simulation is then drawn more often, within limits set by the protocol.</p>],
+            ["Miners provide the computing power", <p key="2">Nothing changes for them: they run the simulation that the chain draws, on machines spread around the world.</p>],
+            ["The sponsorship adds to their rewards", <p key="3">Half of the payment goes to the miners of the sponsored blocks, on top of the usual reward. The other half is burned.</p>],
+            ["Anyone can check the result", <p key="4">Winning runs are public. Each can be run again, bit for bit, by the sponsor or by anybody else.</p>],
+          ]}
+        />
+        <Cards cols={2}>
+          <Card title="Solar storms" family="space">
+            <p>{SUN.name} is in the draw today: the solar wind pushes on the Earth&apos;s magnetic field until something gives.</p>
+          </Card>
+          <Card title="Extreme weather" family="earth">
+            <p>Tropical cyclones are in the draw too. More weather simulations are waiting in the catalogue.</p>
+          </Card>
+        </Cards>
+        <Callout tone="note" title="Where it stands">
+          <p>
+            The sponsorship transaction is already in the protocol, and no campaign has run yet. The pilots will show what sponsors need: a campaign report, support, and simulations that match their questions. A
+            result describes a model, not the real world. For organizations: <Link href="/enterprise">Enterprise</Link>.
+          </p>
+        </Callout>
+        <p className="v-h3">A network secured by miners. Research funded by organizations. An ecosystem powered by SWNM.</p>
+      </Section>
+      <Section id="how" title="How the rules can change">
         <p>
-          The live network is on the{" "}
-          <Link href="/status" className="underline">
-            status page
-          </Link>{" "}
-          and in the explorer. Changes to the rules are announced before they apply. A change to a consensus rule is a protocol upgrade: it is meant to keep the genesis, the history and the
-          balances, applies from a stated block and runs only on the nodes whose operators install it. Nodes that do not can end up on a separate chain. An ordinary upgrade is announced at least
-          30 days ahead; a critical security flaw may use a shorter, strictly limited emergency procedure.
+          Changes to the rules are announced before they apply. A change to a consensus rule is a protocol upgrade: it is meant to keep the genesis, the history and the balances, applies from a stated
+          block and runs only on the nodes whose operators install it. Nodes that do not can end up on a separate chain. An ordinary upgrade is announced at least 30 days ahead; a critical security
+          flaw may use a shorter, strictly limited emergency procedure.
+        </p>
+        <p>
+          The live network is on the <Link href="/status">status page</Link> and in the explorer.
         </p>
       </Section>
     </Page>

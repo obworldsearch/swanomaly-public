@@ -5,10 +5,10 @@ import { notFound } from "next/navigation";
 
 import { ApiError } from "@swanomaly/sdk";
 import { memoText } from "@swanomaly/ui";
-import { Amount, Badge, Icon } from "@swanomaly/ui/components";
+import { Amount, Icon } from "@swanomaly/ui/components";
 
 import { AddressLine } from "@/components/AddressLine";
-import { Crumbs } from "@/components/Crumbs";
+import { PageHead } from "@/components/PageHead";
 import { api } from "@/lib/api";
 import { figure, short } from "@/lib/format";
 
@@ -37,21 +37,17 @@ export default async function TxPage({ params }: { params: Promise<{ id: string 
   const tip = await client.status().then((s) => s.height).catch(() => null);
   const confirmations = tip === null ? null : Math.max(1, tip - t.height + 1);
   return (
-    <div className="ex-main ex-stack">
-      <div>
-        <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Transaction" }]} />
-        <header className="ex-pagehead">
-          <div>
-            <p className="t-eyebrow">Transaction</p>
-            <h1 className="t-headline">{words(t.kind)}</h1>
-            <AddressLine value={t.id} kind="transaction id" />
-          </div>
-          <Badge tone="success" icon="check-circle">
-            Included in block {figure(t.height)}
-          </Badge>
-        </header>
-      </div>
-
+    <>
+      <PageHead
+        crumbs={[{ label: "Overview", href: "/" }, { label: "Blocks", href: "/blocks" }, { label: `Block ${figure(t.height)}`, href: `/block/${t.height}` }, { label: "Transaction" }]}
+        title={words(t.kind)}
+        lede={t.amount !== null ? <><Amount value={t.amount} /> in block {figure(t.height)}.</> : `A change recorded in block ${figure(t.height)}.`}
+      >
+        <div className="v-gap-s">
+          <AddressLine value={t.id} kind="transaction id" />
+        </div>
+      </PageHead>
+      <div className="v-sec is-tight v-in">
       <section className="card ex-flow" aria-label="Parties and amount">
         <div className="ex-flow__side">
           <p className="t-h3">From</p>
@@ -127,6 +123,7 @@ export default async function TxPage({ params }: { params: Promise<{ id: string 
           ) : null}
         </dl>
       </section>
-    </div>
+      </div>
+    </>
   );
 }

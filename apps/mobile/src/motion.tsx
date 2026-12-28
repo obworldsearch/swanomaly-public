@@ -3,7 +3,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, Easing, Text, View } from "react-native";
 
-import { usePalette, DISPLAY } from "./theme.ts";
+import { usePalette } from "./theme.ts";
 
 const ENTER = Easing.bezier(0.2, 0, 0, 1);
 
@@ -76,7 +76,7 @@ export function Rise({ children, delay = 0 }: { children: ReactNode; delay?: num
     Animated.timing(v, { toValue: 1, duration: 700, delay, easing: ENTER, useNativeDriver: true }).start();
   }, [reduce, delay, v]);
   return (
-    <Animated.View style={{ opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }], gap: 16 }}>{children}</Animated.View>
+    <Animated.View style={{ opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) }], gap: 24 }}>{children}</Animated.View>
   );
 }
 
@@ -85,17 +85,11 @@ export function WaxChip({ tone, label }: { tone: "ok" | "warn" | "bad" | "live" 
   const p = usePalette();
   const wax = { ok: p.success, warn: p.warning, bad: p.danger, live: p.live, neutral: p["text-secondary"] }[tone];
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", borderWidth: 1, borderColor: p.hairline, borderRadius: 999, paddingVertical: 2, paddingLeft: 4, paddingRight: 10 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", borderWidth: 1, borderColor: p.hairline, borderRadius: 999, paddingVertical: 4, paddingLeft: 7, paddingRight: 12 }}>
       <View style={{ width: 14, height: 14, borderTopLeftRadius: 7, borderTopRightRadius: 8, borderBottomLeftRadius: 8, borderBottomRightRadius: 6, backgroundColor: wax }} />
-      <Text style={{ color: p.text, fontSize: 12 }}>{label}</Text>
+      <Text style={{ color: p.text, fontSize: 13 }}>{label}</Text>
     </View>
   );
-}
-
-/** Engraved capital label (§16.4: +8% letter spacing; wordmark at 0.32 em). */
-export function Engraved({ children, wide }: { children: ReactNode; wide?: boolean }) {
-  const p = usePalette();
-  return <Text style={{ color: p["text-secondary"], fontSize: 12, letterSpacing: wide ? 4 : 1, textTransform: "uppercase", fontFamily: DISPLAY }}>{children}</Text>;
 }
 
 /** The last value each balance showed in this session: the count-up from zero happens once, later visits start there. */

@@ -9,8 +9,10 @@ Read-mostly API over the explorer index, version 1. The complete description is 
 | `GET /v1/status`, `/v1/network`, `/v1/network/history` | State of the chain and the network |
 | `GET /v1/blocks`, `/v1/blocks/{id}`, `/v1/tx/{id}` | Blocks and transactions |
 | `GET /v1/address/{address}` (`/txs`, `/rewards`) | An account |
+| `GET /v1/addresses` | Every address the chain has shown, with its balance |
 | `POST /v1/tx` | Submit a signed transaction |
 | `GET /v1/supply`, `/v1/tables`, `/v1/proofs`, `/v1/contribution`, `/v1/sponsorships` | Supply, tables, proofs, contributions |
+| `GET /v1/supply/{figure}` | One figure alone, in SWNM, as plain text: `circulating`, `total` or `max` |
 | `GET /v1/ai`, `/v1/ai/history`, `/v1/ai/{table_id}/weights` | Models: versions, scores, weights |
 | `POST /v1/graphql`, `GET /v1/stream` | GraphQL and the WebSocket block stream |
 

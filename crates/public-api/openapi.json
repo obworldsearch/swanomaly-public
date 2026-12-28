@@ -332,6 +332,42 @@
         }
       }
     },
+    "/v1/addresses": {
+      "get": {
+        "summary": "Every address the chain has shown, in the order they appeared, with its balance at the node's tip. An address is a payout or account string a block or transaction named: one person can use several. While the first scan of a long chain is not finished, complete is false and the list is exact through height only; 503 means the scan has not read its first block yet.",
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of addresses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/supply": {
       "get": {
         "summary": "Supply at the node's tip, in cygnets: cap, mined, created, total, circulating (ADR 0106), burned, vesting amounts and protocol pools",
@@ -345,6 +381,41 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/supply/{figure}": {
+      "get": {
+        "summary": "One supply figure alone, in SWNM with eight decimals, as plain text",
+        "parameters": [
+          {
+            "name": "figure",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "circulating",
+                "total",
+                "max"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The figure",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -974,6 +1045,10 @@
                 },
                 "fees": {
                   "type": "integer"
+                },
+                "listing_reward": {
+                  "type": "integer",
+                  "description": "Paid to the builder of the block for the shares it lists, on top of reward"
                 }
               },
               "required": [
@@ -982,7 +1057,8 @@
                 "timestamp",
                 "table_id",
                 "reward",
-                "fees"
+                "fees",
+                "listing_reward"
               ]
             }
           },
@@ -1287,6 +1363,75 @@
           "points",
           "latest"
         ]
+      },
+      "AddressPage": {
+        "type": "object",
+        "required": [
+          "height",
+          "complete",
+          "total",
+          "offset",
+          "addresses"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "address",
+                "balance",
+                "spendable",
+                "first_height",
+                "roles"
+              ],
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "balance": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "spendable": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "first_height": {
+                  "type": "integer"
+                },
+                "roles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "miner",
+                      "share_holder",
+                      "sender",
+                      "recipient"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
       },
       "Supply": {
         "type": "object",

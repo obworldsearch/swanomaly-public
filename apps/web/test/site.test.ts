@@ -262,7 +262,7 @@ test("the mainnet facts of the site are the ones of the node", async () => {
   assert.ok(DATA_CREDITS.length >= 3);
 });
 
-test("the network block is the mainnet's and the pre-genesis state of the site says the testnet is closed", async () => {
+test("the network block is the mainnet's, and the site says the testnet and its linking are closed", async () => {
   const site = await import("../lib/site.ts");
   assert.equal(site.NETWORK.chainId, 1);
   assert.equal(site.NETWORK.addressPrefix, "swnm1");
@@ -275,34 +275,50 @@ test("the network block is the mainnet's and the pre-genesis state of the site s
   assert.equal(site.TESTNET_FINAL.block, 6_138);
   assert.equal(site.TESTNET_FINAL.addresses, 41);
   assert.match(site.TESTNET_FINAL.merkleRoot, /^[0-9a-f]{64}$/);
-  assert.equal(site.LINK_DEADLINE, "25 December, 23:59 UTC");
+  assert.equal(site.LINK_DEADLINE, "25 December 2026, 23:59 UTC");
   const page = text("app/testnet/page.tsx").replace(/\s+/g, " ");
-  assert.ok(page.includes('id="link"') && page.includes("swanomaly-link sign --same-words --out claim.json") && page.includes("--index N"));
-  assert.ok(page.includes("A wrong mainnet address loses the payout") && page.includes("Never post your 24 words"));
+  assert.ok(page.includes('id="link" title="Linking is closed"') && page.includes("swanomaly-link verify claim.json"));
+  assert.ok(page.includes("Never post your 24 words"));
+  assert.ok(!/swanomaly-link sign/.test(page), "no instruction to sign a claim that can no longer be added");
   assert.ok(page.includes("20 tSWNM earned = 1 SWNM") && page.includes("131,400 blocks") && page.includes("at least 6 of the 9 periods"));
   const layout = text("app/layout.tsx").replace(/\s+/g, " ");
   // Until the mainnet works, the notice is the launch banner: the founder's words, held in one place for the three web applications.
   const { MAINNET_BANNER } = await import("@swanomaly/ui/phase");
-  assert.ok(layout.includes("<MainnetBanner initial={mainnet}") && layout.includes("/testnet#link"));
+  assert.ok(layout.includes("<MainnetBanner initial={mainnet}"));
   assert.ok(MAINNET_BANNER.linking.join(" ").includes("The public testnet has successfully concluded"));
   assert.ok(MAINNET_BANNER.closed.join(" ").includes("Address linking is now closed."));
   assert.ok(!/Start in four steps|Public testnet running/.test(text("app/testnet/page.tsx") + text("app/roadmap/page.tsx")));
 });
 
-test("linking is open up to the deadline and closed after it, and every page that invites to link asks which", async () => {
+test("linking stays closed: no page invites to link an address, and none says that the mainnet is still to come", async () => {
   const site = await import("../lib/site.ts");
   assert.equal(new Date(site.LINK_DEADLINE_AT).toISOString(), "2026-12-26T00:00:00.000Z");
-  assert.equal(site.linkingOpen(Date.UTC(2026, 11, 25, 23, 59, 59)), !site.MAINNET_LIVE);
-  assert.equal(site.linkingOpen(site.LINK_DEADLINE_AT), false);
-  for (const p of ["app/page.tsx", "app/testnet/page.tsx", "app/mine/page.tsx", "app/roadmap/page.tsx", "app/faq/page.tsx", "app/token/page.tsx", "app/wallet/page.tsx"]) {
-    assert.ok(text(p).includes("linkingOpen("), `${p}: an invitation to link must end with the deadline`);
+  assert.ok(!("linkingOpen" in site) && !("MAINNET_LIVE" in site));
+  for (const p of SITE_SOURCES.filter((x) => x.endsWith(".tsx") && x !== "lib/legal-content.tsx" && !x.startsWith("app/legal/"))) {
+    const src = text(p).replace(/\s+/g, " ");
+    assert.ok(!/link your (testnet )?address|How to link|before the deadline to receive your/i.test(src), `${p}: an invitation to link`);
+    assert.ok(!/mainnet (has not started|is not live|waits for)|when the mainnet (starts|opens|launches)|no date on this site/i.test(src), `${p}: the mainnet runs since 27 December 2026`);
   }
 });
 
-test("the sponsorship wording of the gallery is the one of the enterprise page and ADR 0171", () => {
-  const gallery = text("components/TableGallery.tsx");
-  assert.ok(!/Sponsored weight is closed/.test(gallery));
-  assert.ok(gallery.includes("at most 5 % of the draw to one table, and 40 % in total"));
+test("the simulations in the draw: a retired table is never shown as mined, and no page counts them by hand", async () => {
+  const site = await import("../lib/site.ts");
+  assert.deepEqual(site.LAUNCH_TABLES.filter((t) => t.retired).map((t) => t.code), ["ATM-03"]);
+  assert.deepEqual(site.MINED_TABLES.map((t) => t.code), ["ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"]);
+  assert.equal(site.MINED, "six");
+  for (const p of SITE_SOURCES.filter((x) => x.endsWith(".tsx") && x !== "lib/legal-content.tsx" && !x.startsWith("app/legal/")))
+    assert.ok(!/\b(seven|eight) (launch |mined |simulation )?(tables|simulations|models|training tasks)|benchmark --table 1003/i.test(text(p)), `${p}: an old count of the tables`);
+});
+
+test("the winning rule of the site is the open lottery: no page says that the rarest event wins", () => {
+  for (const p of SITE_SOURCES.filter((x) => x.endsWith(".tsx") && x !== "lib/legal-content.tsx" && !x.startsWith("app/legal/")))
+    assert.ok(!/rarest (event|run|scenario) wins|rarer than the difficulty|event is rare enough/i.test(text(p)), `${p}: the rule of before block 300`);
+});
+
+test("the sponsorship wording of the simulations page is the one of the enterprise page and ADR 0171", () => {
+  const page = text("app/domains/page.tsx");
+  assert.ok(!/Sponsored weight is closed/.test(page));
+  assert.ok(page.includes("at most 5 % of the draw to one table, and 40 % in total"));
   assert.ok(text("app/enterprise/page.tsx").includes("capped at 5 % of the draw, and all sponsorships together at 40 %"));
 });
 

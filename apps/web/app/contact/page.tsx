@@ -19,10 +19,9 @@ export default function Contact() {
   if (c.x) rows.push(["News", <a key="x" href={c.x} rel="noopener noreferrer">The project on X</a>]);
   return (
     <Page>
-      <PageHero eyebrow="Contact" title="Get in touch" lead="Questions, bug reports, security problems, privacy requests. Choose the channel that fits."
-        seed={21}
+      <PageHero title="Get in touch" lead="Questions, bug reports, security problems, privacy requests. Choose the channel that fits."
       />
-      <Section id="channels" eyebrow="Channels" title="Choose the channel that fits">
+      <Section id="channels" title="Choose the channel that fits">
         {rows.length > 0 ? (
           <Facts items={rows} />
         ) : (
@@ -44,11 +43,14 @@ export default function Contact() {
             first, and report privately.
           </li>
           <li>
-            <strong>Organisations</strong> that manage risk: see{" "}
+            <strong>Organizations</strong> that want to fund a research campaign: see{" "}
             <Link href="/enterprise">
               Enterprise
             </Link>
             .
+          </li>
+          <li>
+            <strong>Exchanges, data sites and press</strong>: the <Link href="/exchanges">page for exchanges</Link> and the <Link href="/brand">media kit</Link> have the facts and the logos.
           </li>
           <li>
             <strong>Quick answers</strong>: the{" "}

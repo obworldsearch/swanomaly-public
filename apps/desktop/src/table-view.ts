@@ -30,7 +30,7 @@ export interface TableInfo {
   launch: LaunchTable | null;
   /** "Extreme rainfall" for a launch table, else the family ("Hydrology and water"), else "Table 2011". */
   name: string;
-  /** The code and the table id: "ATM-03 · table 1003" for a launch table, "HYD · table 3011" for another. */
+  /** The code and the table id: "ATM-04 · table 1004" for a launch table, "HYD · table 3011" for another. */
   code: string;
 }
 

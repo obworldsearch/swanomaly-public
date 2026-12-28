@@ -1,4 +1,4 @@
-// The white paper (version 0.1). The text lives in docs/whitepaper/WHITEPAPER.md and is bundled through lib/whitepaper-text.ts.
+// The white paper (version 1.0). The text lives in docs/whitepaper/WHITEPAPER.md and is bundled through lib/whitepaper-text.ts.
 import type { Metadata } from "next";
 
 import { Markdown } from "@/components/Markdown";
@@ -18,7 +18,7 @@ const contents = body.flatMap((b) => (b.kind === "heading" && b.level === 2 ? [b
 export default function WhitePaper() {
   return (
     <article className="prose-page wp">
-      <p className="meta">White paper, version 0.1. A draft: read the disclaimer in section 13.</p>
+      <p className="meta">White paper, version 1.0, 28 December 2026. Read the risks in section 12 and the disclaimer in section 13.</p>
       <h1>{title && title.kind === "heading" ? title.inlines.map((r) => r.text).join("") : "White paper"}</h1>
       <nav aria-label="Contents">
         <ol className="wp-contents">

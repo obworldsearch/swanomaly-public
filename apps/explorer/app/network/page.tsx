@@ -7,7 +7,7 @@ import { Badge, EmptyState, StatTile } from "@swanomaly/ui/components";
 import { t } from "@swanomaly/i18n";
 
 import { Chart } from "@/components/Chart";
-import { Crumbs } from "@/components/Crumbs";
+import { PageHead } from "@/components/PageHead";
 import { NetAddresses } from "@/components/net-addresses";
 import { api, publicApiBase } from "@/lib/api";
 import { figure, utc } from "@/lib/format";
@@ -36,29 +36,18 @@ export default async function NetworkPage() {
   ]);
   const n = result.n;
   const net = (n?.node ? networkOfPrefix(n.node.network) : null) ?? networkOfAddress(history?.latest[0]?.address);
-  const lead = n ? (
-    <p className="t-lead">
-      {t("explorer.network.intro", { count: n.window_blocks })}
-      {net?.id === "testnet" ? " This is the testnet: its figures and its addresses (tswnm1) belong to the test network." : ""}
-    </p>
-  ) : null;
   const head = (
-    <div>
-      <Crumbs items={[{ label: "Overview", href: "/" }, { label: "Network" }]} />
-      <header className="ex-pagehead">
-        <div>
-          <h1 className="t-headline ex-eyebrow">
-            {t("explorer.network.title")} {net ? <Badge tone="neutral">{net.label}</Badge> : null}
-          </h1>
-          {lead}
-        </div>
-      </header>
-    </div>
+    <PageHead
+      crumbs={[{ label: "Overview", href: "/" }, { label: "Blocks", href: "/blocks" }, { label: "Network" }]}
+      title={<>{t("explorer.network.title")} {net && net.id !== "mainnet" ? <Badge tone="neutral">{net.label}</Badge> : null}</>}
+      lede={n ? `${t("explorer.network.intro", { count: n.window_blocks })}${net?.id === "testnet" ? " This is the testnet: its figures and its addresses (tswnm1) belong to the test network." : ""}` : undefined}
+    />
   );
   if (!n) {
     return (
-      <div className="ex-main ex-stack">
+      <>
         {head}
+        <div className="v-sec is-tight v-in">
         {"missing" in result && result.missing ? (
           <EmptyState title={t("explorer.network.empty")} icon="activity" headingLevel={2}>
             Statistics appear here once the chain has blocks.
@@ -68,7 +57,8 @@ export default async function NetworkPage() {
             The explorer could not reach the public API. Reload the page to try again.
           </LoadError>
         )}
-      </div>
+        </div>
+      </>
     );
   }
   const series = n.series;
@@ -80,8 +70,9 @@ export default async function NetworkPage() {
   const range = t("explorer.network.range", { from: first, to: n.height });
   const formatH = (h: number) => `#${figure(h)}`;
   return (
-    <div className="ex-main ex-stack">
+    <>
       {head}
+      <div className="v-sec is-tight v-in">
       <NetAddresses initial={history} fallbackTotal={n.addresses_seen} apiBase={publicApiBase()} network={net} variant="page" />
       <section className="ex-figures ex-figures--page" aria-label="Network figures">
         <StatTile size="lg" label={t("explorer.network.height")} value={figure(n.height)} />
@@ -134,6 +125,7 @@ export default async function NetworkPage() {
         </h2>
         <p className="card-note">{t("explorer.network.nodesBody")}</p>
       </section>
-    </div>
+      </div>
+    </>
   );
 }

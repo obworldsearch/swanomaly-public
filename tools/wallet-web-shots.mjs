@@ -7,6 +7,7 @@
 //
 //   node tools/wallet-web-shots.mjs <out dir> [--only <screen prefix>] [--widths 375,1280] [--themes ink,paper]
 //   node tools/wallet-web-shots.mjs <out dir> --overflow      # 320 px, every main screen, no horizontal overflow
+//   node tools/wallet-web-shots.mjs <out dir> --scenarios send,states   # only these; --3d draws the scenes in software (slow)
 //   node tools/wallet-web-shots.mjs <out dir> --keys          # keyboard-only walk of the send flow
 import { mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -21,7 +22,10 @@ const argv = process.argv.slice(2);
 const OUT = argv[0] && !argv[0].startsWith("--") ? argv[0] : "/tmp/wallet-shots";
 const flag = (n) => argv.includes(`--${n}`);
 const opt = (n, d) => (argv.includes(`--${n}`) ? argv[argv.indexOf(`--${n}`) + 1] : d);
+// Several runs at the same time: give each its own wallet and mock port.
+const SITE = `http://127.0.0.1:${process.env.WALLET_PORT ?? 3300}/`;
 const ONLY = opt("only", "");
+const SCENARIOS = opt("scenarios", "")?.split(",").filter(Boolean) ?? [];
 const THEMES = opt("themes", "ink,paper").split(",");
 const WIDTHS = opt("widths", "375,1280").split(",").map(Number);
 mkdirSync(OUT, { recursive: true });
@@ -29,7 +33,7 @@ mkdirSync(OUT, { recursive: true });
 import { OTHER, OTHER_CLASSICAL, PASSWORD, PHRASE, accounts, api, mock, reset } from "./wallet-mock-api.mjs";
 
 // ---- browser -----------------------------------------------------------------------------------------------------
-const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? "/usr/bin/chromium", args: ["--no-sandbox"] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? "/usr/bin/chromium", args: ["--no-sandbox", ...(flag("3d") ? ["--enable-unsafe-swiftshader", "--use-angle=swiftshader"] : ["--disable-3d-apis"])] });
 let failures = 0;
 const log = (s) => console.log(s);
 const fail = (s) => {
@@ -53,9 +57,9 @@ async function shoot(page, name, { axe = true, full = true } = {}) {
   if (ONLY && !name.startsWith(ONLY)) return;
   await page.waitForTimeout(450);
   // Fixed and sticky bars would land in the middle of a full-page capture: lay them out in the flow for the picture.
-  await page.evaluate(() => document.querySelectorAll(".w-header, .w-nav").forEach((e) => e.style.setProperty("position", "static", "important")));
+  await page.evaluate(() => document.querySelectorAll(".w-header").forEach((e) => e.style.setProperty("position", "relative", "important")));
   await page.screenshot({ path: join(OUT, `${slug(name)}-${tag}.png`), fullPage: full, animations: "disabled" });
-  await page.evaluate(() => document.querySelectorAll(".w-header, .w-nav").forEach((e) => e.style.removeProperty("position")));
+  await page.evaluate(() => document.querySelectorAll(".w-header").forEach((e) => e.style.removeProperty("position")));
   if (!axe) return;
   await page.addScriptTag({ content: AXE });
   const res = await page.evaluate(async () => {
@@ -79,7 +83,7 @@ async function hold(page, testId = "confirm-send", ms = 1_500) {
 }
 
 async function importWallet(page) {
-  await page.goto("http://127.0.0.1:3300/");
+  await page.goto(SITE);
   await page.getByRole("button", { name: "Import a recovery phrase", exact: true }).click();
   await page.locator("textarea").fill(PHRASE);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -96,7 +100,7 @@ const settled = async (page) => {
 // ---- scenarios ---------------------------------------------------------------------------------------------------
 async function onboarding(page) {
   reset();
-  await page.goto("http://127.0.0.1:3300/");
+  await page.goto(SITE);
   await page.getByRole("button", { name: "Create a new wallet" }).waitFor();
   await shoot(page, "onb-1-welcome");
   await page.getByRole("button", { name: "Create a new wallet" }).click();
@@ -127,7 +131,7 @@ async function onboarding(page) {
   await shoot(page, "onb-6-first-home");
   // Restore
   await page.evaluate(() => indexedDB.deleteDatabase("swanomaly-wallet"));
-  await page.goto("http://127.0.0.1:3300/");
+  await page.goto(SITE);
   await page.getByRole("button", { name: "Import a recovery phrase" }).click();
   await shoot(page, "onb-7-import");
   await page.locator("textarea").fill("abandon abandon abandon");
@@ -137,7 +141,7 @@ async function onboarding(page) {
 
 async function main(page) {
   reset({ delay: 1_500 });
-  await page.goto("http://127.0.0.1:3300/");
+  await page.goto(SITE);
   await importWallet(page);
   if (!ONLY || "home-loading".startsWith(ONLY) || ONLY === "home") await shoot(page, "home-loading", { axe: false });
   reset();
@@ -198,7 +202,7 @@ async function main(page) {
 
 async function send(page) {
   reset();
-  await page.goto("http://127.0.0.1:3300/");
+  await page.goto(SITE);
   await importWallet(page);
   await settled(page);
   await nav(page, "Send");
@@ -262,7 +266,7 @@ async function send(page) {
 
 async function states(page) {
   reset({ empty: true });
-  await page.goto("http://127.0.0.1:3300/");
+  await page.goto(SITE);
   await importWallet(page);
   await settled(page);
   await page.waitForTimeout(1_500);
@@ -307,7 +311,7 @@ async function states(page) {
 async function animation(page) {
   // The confirmation animation, with motion on: three frames of the ring closing.
   reset({ confirmDelay: 2_500 });
-  await page.goto("http://127.0.0.1:3300/");
+  await page.goto(SITE);
   await importWallet(page);
   await settled(page);
   await nav(page, "Send");
@@ -324,6 +328,7 @@ async function animation(page) {
 }
 
 async function run(name, fn, widths = WIDTHS) {
+  if (SCENARIOS.length && !SCENARIOS.includes(name)) return;
   for (const theme of THEMES)
     for (const width of widths) {
       tag = `${theme}-${width}`;
@@ -346,14 +351,14 @@ async function overflow() {
     tag = `${theme}-320`;
     const { ctx, page } = await context(theme, 320);
     reset();
-    await page.goto("http://127.0.0.1:3300/");
+    await page.goto(SITE);
     const check = async (name) => {
       await page.waitForTimeout(500);
       const r = await page.evaluate(() => {
         const vw = document.documentElement.clientWidth;
         const wide = [...document.querySelectorAll("body *")].filter((e) => {
           const b = e.getBoundingClientRect();
-          return b.width > 0 && (b.right > vw + 1 || b.left < -1) && !e.closest(".swn-sr, .w-skip, .w-hero__orbit");
+          return b.width > 0 && (b.right > vw + 1 || b.left < -1) && !e.closest(".swn-sr, .w-skip, .st-pin, .w-gate__stage");
         });
         return { sw: document.documentElement.scrollWidth, vw, wide: wide.slice(0, 3).map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`) };
       });
@@ -366,7 +371,7 @@ async function overflow() {
     await check("write-hidden");
     await page.getByRole("button", { name: "Show the 24 words" }).click();
     await check("write");
-    await page.goto("http://127.0.0.1:3300/");
+    await page.goto(SITE);
     await importWallet(page);
     await settled(page);
     await check("home");

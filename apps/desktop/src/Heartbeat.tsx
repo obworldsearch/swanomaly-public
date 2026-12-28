@@ -158,9 +158,14 @@ export function Heartbeat({ samples, running, rate, sharesTotal }: { samples: Sa
     };
 
     redraw.current = draw;
-    const frame = () => {
+    // Thirty pictures a second are enough for a trace: the rest of the machine belongs to the miner.
+    let drawn = 0;
+    const frame = (now = 0) => {
       if (stopped) return;
-      draw();
+      if (now - drawn > 30) {
+        drawn = now;
+        draw();
+      }
       raf = requestAnimationFrame(frame);
     };
 

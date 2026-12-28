@@ -9,6 +9,7 @@
 @import "@swanomaly/design-tokens/tailwind.css";
 @import "@swanomaly/ui/cinema.css";
 @import "@swanomaly/ui/components.css";
+@import "@swanomaly/ui/stage.css";
 @import "./desktop.css";
 @import "./wow.css";
 @source "../../../packages/ui/src";
@@ -16,7 +17,7 @@
 @custom-variant dark (&:where([data-theme="ink"], [data-theme="ink"] *));
 
 html {
-  background: var(--theme-bg);
+  background: var(--v-ink);
   color: var(--theme-text);
   font-family: var(--font-ui);
 }

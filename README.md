@@ -13,7 +13,7 @@ winning attempt is public and can be replayed by anyone. Coin: SWNM, 20,000,000 
 ## What this repository contains
 
 - `crates/`: the node, the miner, the consensus rules, the state and genesis, the networking, the wallet core, the public API and the indexer.
-- `tables/`: the simulators of the mining tables (the seven tables of the mainnet launch set, and ATM-11, the reference table of the miner and the tests), their engines (CPU and CUDA sources) and their golden test vectors.
+- `tables/`: the simulators of the mining tables (the seven tables of the genesis, and ATM-11, the reference table of the miner and the tests), their engines (CPU and CUDA sources) and their golden test vectors.
 - `packages/`, `apps/`: the TypeScript SDK and wallet libraries, and the desktop, mobile, web, explorer and wallet applications.
 - `spec-exec/`, `tla/`, `ml/`: the executable specification checks, the TLA+ models and the analysis code.
 
@@ -21,24 +21,16 @@ Design documents and operations material are not part of this repository.
 
 ## Status
 
-The mainnet opens on 27 December 2026; its first block can be produced from 11:00 UTC. Programs, the genesis file, the first peers, the data files of the models, `SHA256SUMS` and its signature are on https://swanomaly.org/download.
+The mainnet has been running since 27 December 2026. The programs, the genesis file, the data files of the models and their checksums are on https://swanomaly.org/download.
+Nodes and miners must run release 0.1.0-mainnet.6 or a later one: it carries the protocol upgrade of block 300. What each release changed is in
+[`docs/guides/release-notes.md`](docs/guides/release-notes.md).
 
-### Mine
+## The tables
 
-Download the miner for your system, check it against `SHA256SUMS`, then:
+The mainnet draws one of six tables for each block, at equal weight: ATM-04 (tropical cyclone intensity), SWX-01 (geomagnetic superstorm), SWX-04 (ionospheric blackout),
+SPA-06 (superflare), FIN-01 (market crash) and PHY-12 (dimuon bump search). The genesis had a seventh, ATM-03 (extreme rainfall), which was withdrawn from the draw at block 302.
 
-```
-swanomaly-miner --payout <your swnm1 address> --gpu
-```
-
-Leave out `--gpu` to mine with the processor only. With your own node (builds that include it): `swanomaly-miner --local-node --payout <address> --gpu`. For a pool: `--pool <pool address> --node <pool endpoint>`, and `--payout` is your worker address. The signed table packages are fetched from https://swanomaly.org/packages and checked before they are loaded.
-
-## The mainnet launch set
-
-The mainnet draws one of seven tables for each block, at equal weight: ATM-03 (extreme rainfall), ATM-04 (tropical cyclone intensity), SWX-01 (geomagnetic superstorm),
-SWX-04 (ionospheric blackout), SPA-06 (superflare), FIN-01 (market crash) and PHY-12 (dimuon bump search). The public testnet, now closed, ran a wider set of twelve tables.
-
-The chain has seven mined tables and eight AI training tasks. Each of the seven mined tables trains a small model on a file of real public data, fixed at the genesis and scored on held-out records. An eighth task, SPA-10
+The genesis wrote eight AI training tasks. Each mined table trains a small model on a file of real public data, fixed at the genesis and scored on held-out records; the model of ATM-03 is paused since that table left the draw. The eighth task, SPA-10
 (vetting of TESS light curves), has draw weight 0: it is never mined and takes one step with every block. Every block therefore advances two models by one step each,
 computed by every full node; the miner software computes none of it, and more miners do not train the models faster. Small open models learn modest, verified patterns on
 real public data, scored on held-out data, never a discovery. Three of the tasks are vetting tasks on public candidate lists; none is the physics of a table: SWX-04 carries a vetting
@@ -52,6 +44,17 @@ SPA-10: TESS light curves from the Mikulski Archive for Space Telescopes (MAST) 
 endorses Swanomaly or these tables.
 
 Some table READMEs and manifests mention the table conformance and calibration tools and the design documents they follow. Those are not part of this repository; the table sources, their golden vectors and the signed package hashes are.
+
+## Roadmap
+
+| Period | Step | What it covers |
+| --- | --- | --- |
+| December 2026 | Foundation (done) | Public testnet completed, mainnet launched, source code published |
+| January to February 2027 | Ecosystem | Network optimization, new mining pools, improved tools, community growth, and a first exchange listing as a priority |
+| March to April 2027 | Scientific intelligence | Measurable on-chain AI results, expansion of the Discovery Engine, validation of new research tables |
+| May to June 2027 | Sponsored scientific computing | Companies and research institutions sponsor scientific simulations directly in SWNM |
+
+These are targets, not promises. More on https://swanomaly.org/roadmap and in section 11 of the [white paper](docs/whitepaper/WHITEPAPER.md).
 
 ## Build and test
 

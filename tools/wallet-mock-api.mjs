@@ -97,7 +97,7 @@ export const api = createServer((rq, rs) => {
   };
   if (mock.delay) setTimeout(go, mock.delay);
   else go();
-}).listen(38550, "127.0.0.1");
+}).listen(Number(process.env.MOCK_PORT ?? 38550), "127.0.0.1");
 export const reset = (over = {}) => {
   Object.assign(mock, { down: false, empty: false, delay: 0, fail: false, confirmDelay: 3_000, tip: 820 }, over);
   data = fresh();

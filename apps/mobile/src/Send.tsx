@@ -35,7 +35,7 @@ import { outbox, pendingNonce } from "./outbox.ts";
 import { confirmWithBiometrics } from "./platform.ts";
 import { Scanner } from "./Scanner.tsx";
 import { StatusMark, StatusPill } from "./status.tsx";
-import { usePalette } from "./theme.ts";
+import { DISPLAY, usePalette } from "./theme.ts";
 import { NOT_CONFIRMED, recipientHint } from "./words.ts";
 import { BlockSeal } from "./wow.tsx";
 import { AddressChunks, Badge, Banner, Body, Button, Card, Details, Fact, Field, H1, Segmented, Stepper } from "./ui.tsx";
@@ -146,8 +146,7 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
 
   return (
     <Rise>
-      <Button kind="ghost" icon="left" label="Home" onPress={onClose} />
-      <H1 lead="Three short steps. You see the exact fee and the full address before anything is sent.">Send</H1>
+      <H1 scene="pay" back={{ label: "Home", onPress: onClose }} lead="Three short steps. You see the exact fee and the full address before anything is sent.">Send</H1>
       <Stepper steps={STEPS} current={current} label="Steps of the payment" />
 
       {step === "recipient" ? (
@@ -175,7 +174,7 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
           <Field label="Recipient address" mono value={to} onChangeText={(t) => { setTo(t); setPasteNote(null); }} onBlur={() => setToTouched(true)} hint={recipientHint(network)} error={recipientMessage} testID="send-to" multiline rows={3} />
           {pasteNote ? <Body muted small>{pasteNote}</Body> : null}
           {recipient.state === "ok" ? (
-            <View testID="recipient-kind" style={{ gap: 10, padding: 12, borderWidth: 1, borderColor: p.hairline, borderRadius: 6, backgroundColor: p.bg }}>
+            <View testID="recipient-kind" style={{ gap: 10, padding: 16, borderWidth: 1, borderColor: p.hairline, borderRadius: 14 }}>
               <Badge tone={recipient.kind === "hybrid" ? "success" : "neutral"} icon={recipient.kind === "hybrid" ? "shield" : "lock"}>{KIND_LABEL[recipient.kind]}</Badge>
               <Body muted small>{recipient.kind === "hybrid" ? "Valid. Funds sent here are protected by two keys, one of them quantum-resistant." : "Valid. This is a classical address: it can receive payments, and its Ed25519 key is not quantum-resistant."}</Body>
               <AddressChunks address={recipient.address} />
@@ -188,7 +187,7 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
 
       {step === "amount" && recipient.state === "ok" ? (
         <Card title="How much?">
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 12, borderWidth: 1, borderColor: p.hairline, borderRadius: 6, backgroundColor: p.bg }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, padding: 16, borderWidth: 1, borderColor: p.hairline, borderRadius: 14 }}>
             <Text style={{ color: p["text-secondary"], fontSize: 15 }}>To</Text>
             <Text style={{ flex: 1, color: p.text, fontFamily: undefined, fontSize: 14 }} numberOfLines={1}>{`${recipient.address.slice(0, 12)}…${recipient.address.slice(-6)}`}</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Change recipient" onPress={() => setStep("recipient")} style={{ minHeight: 44, justifyContent: "center" }}>
@@ -210,7 +209,7 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
             <Text testID="available" style={{ color: p["text-secondary"], fontSize: 14 }}>{acct ? `Available: ${swnm(acct.spendable)}` : "Reading your balance…"}</Text>
             <Button kind="ghost" label="Send the maximum" disabled={max === null} onPress={() => max !== null && setAmountText(plainSwnm(max))} testID="send-max" />
           </View>
-          <View testID="send-fee" style={{ gap: 6, padding: 12, borderWidth: 1, borderColor: p.hairline, borderRadius: 6, backgroundColor: p.bg }}>
+          <View testID="send-fee" style={{ gap: 6, padding: 16, borderWidth: 1, borderColor: p.hairline, borderRadius: 14 }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
               <Text style={{ color: p.text, fontWeight: "600", fontSize: 15 }}>Network fee</Text>
               <Text style={{ color: p.text, fontSize: 15, fontVariant: ["tabular-nums"] }}>{money(fee ?? cost.fee)}</Text>
@@ -245,10 +244,10 @@ export function Send({ ctx, onClose, onActivity }: { ctx: Ctx; onClose: () => vo
       {step === "review" && draft && recipient.state === "ok" && fee !== null && total !== null && spender ? (
         <Card title="Review and send">
           <View style={{ gap: 4 }}>
-            <Text style={{ color: p["text-secondary"], fontSize: 12, letterSpacing: 1.2, textTransform: "uppercase", fontWeight: "600" }}>You send</Text>
+            <Text style={{ color: p["text-secondary"], fontSize: 14, lineHeight: 20 }}>You send</Text>
             <ExactAmount testID="review-amount" cygnets={draft.amount} />
           </View>
-          <View style={{ gap: 10, padding: 12, borderWidth: 1, borderColor: p.hairline, borderRadius: 6, backgroundColor: p.bg }}>
+          <View style={{ gap: 10, padding: 16, borderWidth: 1, borderColor: p.hairline, borderRadius: 14 }}>
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
               <Text style={{ color: p.text, fontWeight: "600", fontSize: 16 }}>To</Text>
               <Badge tone={recipient.kind === "hybrid" ? "success" : "neutral"} icon={recipient.kind === "hybrid" ? "shield" : "lock"}>{KIND_LABEL[recipient.kind]}</Badge>
@@ -298,10 +297,10 @@ function SendResult({ ctx, result, onRetry, onEdit, onDone, onActivity }: { ctx:
   const heading = { sending: "Sending your payment", pending: "Payment sent to the network", confirmed: "Payment confirmed", failed: "Payment not sent" }[state];
   return (
     <Rise>
-      <H1>Send</H1>
+      <H1 scene="pay">Send</H1>
       <Card tone={state === "failed" ? "danger" : undefined}>
         <StatusMark state={state} />
-        <Text accessibilityRole="header" aria-level={2} style={{ color: p.text, fontSize: 24, fontWeight: "600", textAlign: "center", letterSpacing: -0.3 }}>{heading}</Text>
+        <Text accessibilityRole="header" aria-level={2} style={{ color: p.text, fontFamily: DISPLAY, fontSize: 28, lineHeight: 34, fontWeight: "500", textAlign: "center", letterSpacing: -0.8 }}>{heading}</Text>
         <View testID="payment-state" accessibilityLiveRegion="polite" style={{ alignItems: "center" }}>
           {state === "sending" ? <StatusPill status="pending" label="Signing and sending" /> : null}
           {state === "pending" ? <StatusPill status={slow ? "stale" : "pending"} label={slow ? "Taking longer than usual" : "Pending"} /> : null}

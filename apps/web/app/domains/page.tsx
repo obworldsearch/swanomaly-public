@@ -1,4 +1,4 @@
-// Domains and tables (§17.2): the eight science families, the seven launch tables in play, then the 29 domains of the catalogue.
+// Simulations and domains (§17.2): the simulations in the draw, what their models learn from, the eight science families and the 29 domains.
 // The registry on the public API decides what is active; when it does not answer, the page falls back to the launch list
 // and says so. A family is always named next to its colour.
 import type { Metadata } from "next";
@@ -6,17 +6,25 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 import { FAMILIES, GROUP_NAMES } from "@swanomaly/ui";
+import { SimTile } from "@swanomaly/ui/stage";
+import { simOf } from "@swanomaly/ui/stage/sims";
 
 import { Callout, Page, PageHero, Section } from "@/components/blocks";
-import { api } from "@/lib/api";
+import { inDraw, readTables } from "@/lib/chain";
 import { GROUP_ORDER, GROUP_SHORT, groupOfTable, type GroupKey } from "@/lib/scene";
-import { DATA_CREDITS, LAUNCH_TABLES } from "@/lib/site";
+import { DATA_CREDITS, MINED_TABLES, TRAINING_ONLY_TASKS, companion, inWords } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: "Domains and tables",
-  description: "The seven simulation tables of the Swanomaly mainnet launch set, the eight science families and the 29 research domains of the catalogue.",
+  title: "Simulations and domains",
+  description: "The simulations a Swanomaly block can be drawn from, what their models learn from, the eight science families and the 29 research domains of the catalogue.",
 };
 export const dynamic = "force-dynamic";
+
+const TOUR = MINED_TABLES.flatMap((t) => {
+  const s = simOf(t.id);
+  return s.kind === null ? [] : [{ sim: s.kind, group: s.group, name: s.name }];
+});
+const cap = (w: string) => w[0]!.toUpperCase() + w.slice(1);
 
 interface Row {
   table_id: number;
@@ -30,10 +38,9 @@ export default function Domains() {
   return (
     <Page>
       <PageHero
-        eyebrow="Domains and tables"
-        title="Seven launch tables, 29 domains in the catalogue"
-        lead="A table is one simulation scenario: a simulator, its engines and a rarity curve. Each block, the protocol draws one table, and every miner works on it."
-        seed={11}
+        title="The simulations, and the 29 domains behind them"
+        lead="A table is one simulation scenario, with its simulator and its engines. For each block the protocol draws one, and every miner works on it."
+        scene={{ kind: "tour", sims: TOUR }}
       />
       <Suspense fallback={<div className="domains-wait" role="status" aria-label="Reading the registry" />}>
         <Live />
@@ -43,23 +50,111 @@ export default function Domains() {
 }
 
 async function Live() {
-  const tables = await api()
-    .tables()
-    .catch(() => null);
+  const tables = await readTables();
   const inPlay: Row[] = tables
-    ? tables.filter((t) => t.status === "active").map((t) => ({ table_id: t.table_id, code: t.code, name: t.name, family: t.family }))
-    : LAUNCH_TABLES.map((t) => ({ table_id: t.id, code: t.code, name: t.name, family: t.code.slice(0, 3) }));
+    ? inDraw(tables).map((t) => ({ table_id: t.table_id, code: t.code, name: t.name, family: t.family }))
+    : MINED_TABLES.map((t) => ({ table_id: t.id, code: t.code, name: t.name, family: t.code.slice(0, 3) }));
   const activeIn = (code: string) => inPlay.filter((t) => t.family === code).length;
   const lit = FAMILIES.filter((f) => activeIn(f.code) > 0).length;
-  const extra = (code: string) => LAUNCH_TABLES.find((t) => t.code === code);
+  const extra = (code: string) => MINED_TABLES.find((t) => t.code === code);
   const byGroup = (g: GroupKey) => FAMILIES.filter((f) => f.group === g);
   return (
     <>
-      <Section id="families" eyebrow="The map" title="Eight science families">
-        <p className="fine">{`${lit} of the ${FAMILIES.length} domains have active tables ${tables ? "at the moment" : "at launch"}. The others would need a coordinated software upgrade, once each table is reviewed and signed.`}</p>
+      <section className="v-sec is-clear" data-theme="ink" aria-labelledby="tables">
+        <div className="v-hd">
+          <div>
+            <h2 className="v-h2" id="tables">
+              {cap(inWords(inPlay.length))} simulations, one drawn for every block
+            </h2>
+            <p className="v-lede">Each has the same base weight. A sponsor can add at most 5 % of the draw to one table, and 40 % in total.</p>
+          </div>
+          <a className="v-link" href={`${companion("explorer")}/tables`}>
+            Live registry <span aria-hidden="true">→</span>
+          </a>
+        </div>
+        {tables === null ? <p className="v-dim">The registry does not answer from here right now, so this is the list kept by the site, not a live reading.</p> : null}
+        <div className="v-tiles">
+          {inPlay.map((t) => {
+            const s = simOf(t.table_id, t);
+            return (
+              <a key={t.table_id} className="v-tile" href={`${companion("explorer")}/tables/${t.code}`}>
+                {s.kind === null ? null : <SimTile sim={s.kind} group={s.group} />}
+                <div className="v-tile__foot">
+                  <div>
+                    <h3 className="v-h3">{s.name}</h3>
+                    <p className="v-small v-faint">{t.code}</p>
+                  </div>
+                </div>
+              </a>
+            );
+          })}
+        </div>
+        <p className="v-small v-faint v-gap-s">Animated illustrations.</p>
+      </section>
+
+      <Section id="learning" title="What each one simulates, and what its model learns" wide>
+        <ul className="sims" role="list">
+          {inPlay.map((t) => {
+            const e = extra(t.code);
+            const fam = FAMILIES.find((f) => f.code === t.family);
+            const g = groupOfTable(t.table_id);
+            return (
+              <li key={t.table_id}>
+                <div>
+                  <h3 className="v-h3">{e?.name ?? t.name}</h3>
+                  <p>
+                    <span className={`fchip fam fam-${g ?? "none"}`}>{t.code}</span>
+                  </p>
+                  <p className="v-small">{fam ? <Link href={`/domains/${fam.code.toLowerCase()}`}>{fam.name}</Link> : t.family}</p>
+                </div>
+                <p>{e?.simulates ?? "A simulation of the registry."}</p>
+                <div>
+                  <p>{e ? `Its model learns ${e.learns}.` : null}</p>
+                  <p className="v-small v-faint">{e?.credit}</p>
+                </div>
+              </li>
+            );
+          })}
+          {TRAINING_ONLY_TASKS.map((t) => (
+            <li key={t.code}>
+              <div>
+                <h3 className="v-h3">{t.name}</h3>
+                <p>
+                  <span className="fchip">{t.code}</span>
+                </p>
+              </div>
+              <p>Never mined: no block is drawn on it. Every full node trains its model with every block.</p>
+              <div>
+                <p>Its model learns {t.learns}.</p>
+                <p className="v-small v-faint">{t.credit}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <p>
+          Small open models learn modest patterns on real public data, scored on records they never trained on, never a discovery. It changes nothing about which blocks are valid or who is paid. The two
+          vetting tasks (SWX-04 and SPA-06) are not the physics of their tables, and neither finds a planet or claims one. The Kepler task is not a prospective test: it says what the archive decided for
+          stars held out at random. The PHY-12 task is not a physics result.
+        </p>
+        <p>
+          No table helps anyone cause harm, and the catalogue keeps health, biology, chemistry and cyber subjects at population, system or aggregate level. Because winning attempts are public, each
+          table’s output is reviewed once more with that in mind, and a table that fails the review is not added.
+        </p>
+        <details className="v-fold">
+          <summary>Data credits</summary>
+          <div className="v-fold__body">
+            {DATA_CREDITS.map((c) => (
+              <p key={c}>{c}</p>
+            ))}
+          </div>
+        </details>
+      </Section>
+
+      <Section id="families" title="Eight science families" wide>
+        <p className="fine">{`${lit} of the ${FAMILIES.length} domains have a simulation in the draw. The others would need a coordinated software upgrade, once each table is reviewed and signed.`}</p>
         {tables === null ? (
           <Callout tone="info">
-            <p>The registry does not answer from here right now, so this is the launch list, not a live reading.</p>
+            <p>The registry does not answer from here right now, so this is the list kept by the site, not a live reading.</p>
           </Callout>
         ) : null}
         <ul className="family-map" role="list">
@@ -67,18 +162,11 @@ async function Live() {
             const domains = byGroup(g);
             const active = inPlay.filter((t) => groupOfTable(t.table_id) === g);
             return (
-              <li key={g} className={`fmap fam fam-${g} reveal`}>
-                <p className="fmap-name">
-                  <span className="fmap-swatch" aria-hidden="true" />
-                  <span>
-                    <span className="sr-only">Family: </span>
-                    {GROUP_SHORT[g]}
-                  </span>
-                </p>
+              <li key={g} className={`fmap fam fam-${g}`}>
                 <h3 className="fmap-title">{GROUP_NAMES[g]}</h3>
                 <p className="fmap-count">
-                  <strong>{active.length > 0 ? `${active.length} active ${active.length === 1 ? "table" : "tables"}` : "Prepared"}</strong>
-                  <span>{active.length > 0 ? active.map((t) => t.code).join(" · ") : "Not active yet"}</span>
+                  <strong>{active.length > 0 ? `${active.length} in the draw` : "Prepared"}</strong>
+                  <span>{active.length > 0 ? active.map((t) => t.code).join(" · ") : "No simulation yet"}</span>
                 </p>
                 <p className="fmap-domains">
                   {domains.map((d) => (
@@ -93,71 +181,7 @@ async function Live() {
         </ul>
       </Section>
 
-      <Section id="tables" eyebrow="In play" title={`${inPlay.length} tables, one drawn for every block`}>
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Tables in play">
-          <table className="ledger">
-            <caption className="sr-only">Simulation tables in play</caption>
-            <thead>
-              <tr>
-                <th scope="col">Table</th>
-                <th scope="col">Scenario</th>
-                <th scope="col">Family</th>
-                <th scope="col">Domain</th>
-                <th scope="col">Engines</th>
-              </tr>
-            </thead>
-            <tbody>
-              {inPlay.map((t) => {
-                const e = extra(t.code);
-                const fam = FAMILIES.find((f) => f.code === t.family);
-                const g = groupOfTable(t.table_id);
-                return (
-                  <tr key={t.table_id}>
-                    <th scope="row">{t.code}</th>
-                    <td className="wrap-cell">{t.name}</td>
-                    <td>
-                      <span className={`fchip fam fam-${g ?? "none"}`}>{g ? GROUP_SHORT[g] : "Unknown"}</span>
-                    </td>
-                    <td className="wrap-cell">{fam ? <Link href={`/domains/${fam.code.toLowerCase()}`}>{fam.name}</Link> : t.family}</td>
-                    <td>{e?.cuda ? "CPU, NVIDIA GPU" : "CPU"}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <p>
-          No table helps anyone cause harm, and the catalogue keeps health, biology, chemistry and cyber subjects at population, system or aggregate level. Because winning attempts are
-          public, each table’s output is reviewed once more with that in mind, and a table that fails the review is not part of launch.
-        </p>
-      </Section>
-
-      <Section id="learning" eyebrow="The models" title="What each launch table’s model learns from">
-        <p>
-          Small open models learn modest, verified patterns on real public data, scored on held-out data, never a discovery. Each of the seven launch tables trains one small model on a file of real public
-          records that is fixed when the network starts, and the model is scored on records it never trained on. It changes nothing about which blocks are valid or who is paid.
-          An eighth training task, SPA-10, belongs to no mined table: it is never drawn, and every full node trains it with every block.
-        </p>
-        <ul>
-          {LAUNCH_TABLES.map((t) => (
-            <li key={t.code}>
-              <strong>{t.code}</strong>, {t.name}: {t.learns}.
-            </li>
-          ))}
-        </ul>
-        <p>
-          The two vetting tasks (SWX-04 and SPA-06) are not the physics of their tables, and neither finds a planet or claims one. The Kepler task is not a prospective test: it says what the archive
-          decided for stars held out at random. The PHY-12 task is not a physics result.
-        </p>
-        <h3>Credits</h3>
-        <ul>
-          {DATA_CREDITS.map((c) => (
-            <li key={c}>{c}</li>
-          ))}
-        </ul>
-      </Section>
-
-      <Section id="domains" eyebrow="The catalogue" title="29 domains">
+      <Section id="domains" title="29 domains" wide>
         <div className="domain-groups">
           {GROUP_ORDER.map((g) => (
             <div key={g} className={`dgroup fam-${g}`}>
@@ -166,13 +190,13 @@ async function Live() {
               </h3>
               <ul className="cards domain-cards" role="list">
                 {byGroup(g).map((f) => {
-                  const count = tables ? activeIn(f.code) : LAUNCH_TABLES.filter((t) => t.code.startsWith(f.code)).length;
+                  const count = tables ? activeIn(f.code) : MINED_TABLES.filter((t) => t.code.startsWith(f.code)).length;
                   return (
-                    <li key={f.code} className="reveal">
+                    <li key={f.code}>
                       <Link href={`/domains/${f.code.toLowerCase()}`} className="card dcard">
                         <span className="dcard-code">{f.code}</span>
                         <span className="dcard-name">{f.name}</span>
-                        <span className="dcard-state">{count > 0 ? `${count} active ${count === 1 ? "table" : "tables"}` : "Not active yet"}</span>
+                        <span className="dcard-state">{count > 0 ? `${count} in the draw` : "Not active yet"}</span>
                       </Link>
                     </li>
                   );
