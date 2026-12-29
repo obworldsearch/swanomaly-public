@@ -33,6 +33,16 @@ TEMPLATE_LEN, LEAF_LEN, HEADER_LEN = 201, 297, 265
 BIT = 65536
 
 
+def share_level(l, b):
+    """Level of a network share: 2 bits easier than a block, and 4 more in the open lottery (b = 0, mainnet from block 300)."""
+    return l - b - (6 if b == 0 else 2) * BIT
+
+
+def pool_level(l, b, k):
+    """Level of a pool share. Never harder than a network share, so that no network share is refused."""
+    return min(share_level(l, b), l - b - (2 + k) * BIT)
+
+
 def tagged(tag, data):
     return blake3(data, derive_key_context=tag).digest()
 
@@ -136,10 +146,9 @@ class Pool(rpc.NodeServicer, rpc.PoolServicer):
             return pb.SubmitReply(status="stale")
         template_hash = tagged("swanomaly/v1/template", raw[:TEMPLATE_LEN])
         value = int.from_bytes(ticket, "big")
-        level = t.l - t.b - 2 * BIT
         if (t.miner != current.miner or t.version != current.version or t.flags != current.flags or t.chain_id != current.chain_id
                 or ticket != tagged("swanomaly/v1/ticket", digest + template_hash)
-                or value >= target(level - self.args.share_bits * BIT)):
+                or value >= target(pool_level(t.l, t.b, self.args.share_bits))):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "wrong share")
         seed = tagged("swanomaly/v1/seed", template_hash + nonce)
         with self.lock:
@@ -156,7 +165,7 @@ class Pool(rpc.NodeServicer, rpc.PoolServicer):
         with self.lock:
             self.counts[t.height][worker] += 1
             print("share counted: height", t.height, dict(self.counts[t.height]), flush=True)
-        if value < target(level):
+        if value < target(share_level(t.l, t.b)):
             try:
                 status = self.node.SubmitShare(pb.RawRequest(raw=raw), timeout=30).status
                 print("network share forwarded:", status, flush=True)
@@ -180,7 +189,7 @@ def main():
     p.add_argument("--node", required=True, help="host:port of the gRPC of your own node")
     p.add_argument("--pool-address", required=True)
     p.add_argument("--listen", default="127.0.0.1:28556")
-    p.add_argument("--share-bits", type=int, default=4)
+    p.add_argument("--share-bits", type=int, default=10)
     p.add_argument("--share-check", required=True, help="the share_check example binary")
     args = p.parse_args()
     pool = Pool(args)

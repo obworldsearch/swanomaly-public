@@ -1,9 +1,10 @@
 //! Pool shares: what they are and how the pool checks one.
 //!
-//! A pool share is a [`ShareLeaf`] of the open round whose template pays the pool address and whose ticket meets a threshold `k` bits
-//! easier than the network share threshold (`k` = `pool_share_bits`, 4 by default, so about 16 times more frequent). The rarity half of
-//! the condition (the score reaches `Cal(b - 4 bits)`) is the one of a network share. Every network share is therefore a pool share, and a
-//! pool share that is also a network share is forwarded to the node, which may pay it.
+//! A pool share is a [`ShareLeaf`] of the open round whose template pays the pool address and whose ticket meets the pool threshold:
+//! `2 + k` bits easier than a block (`k` = `pool_share_bits`, 10 by default). A network share is 6 bits easier than a block in the open
+//! lottery (`b` = 0, mainnet from block 300) and is taken whatever `k` is: with the default a pool share is 64 times more frequent. The
+//! other half of the condition (the replayed attempt counts) is the one of a network share. Every network share is therefore a pool share,
+//! and a pool share that is also a network share is forwarded to the node, which may pay it.
 //!
 //! The pool checks a share the way a node checks a paid one (`swanomaly_state::transition::check_share`): same round, same table and
 //! difficulty, the nonce replays to the trace digest the leaf names, the score reaches the share rarity, the ticket is the hash of the
@@ -218,6 +219,34 @@ pub(crate) mod tests {
         // The attempt key is the seed: distinct nonces, distinct keys; same attempt, same key.
         assert_ne!(precheck(&r, &pool_only).unwrap().0, precheck(&r, &network).unwrap().0);
         assert_eq!(precheck(&r, &pool_only).unwrap().0, precheck(&r, &pool_only).unwrap().0);
+    }
+
+    #[test]
+    fn in_the_open_lottery_a_network_share_is_taken_with_every_setting() {
+        let open = |bits| {
+            let mut r = round(bits);
+            (r.round.difficulty_bits, r.round.rarity_bits) = (14 * BIT_UNIT, 0);
+            r
+        };
+        for bits in 0..=miner_core::MAX_POOL_SHARE_BITS {
+            let r = open(bits);
+            // Shares the old threshold (2 bits, then `bits`) refused below 4 bits.
+            let t = template(&r);
+            let mut seen = 0;
+            for i in 0..3_000u32 {
+                let mut nonce = [0u8; 32];
+                nonce[..4].copy_from_slice(&i.to_le_bytes());
+                let leaf = leaf_with(&t, nonce);
+                if ticket_wins_share(&leaf.ticket, r.round.difficulty_bits, 0) {
+                    assert_eq!(verify(&r, &leaf, &Stand).map(|v| v.1), Ok(ShareClass::Network), "{bits} bits");
+                    seen += 1;
+                }
+            }
+            assert!(seen >= 4, "{seen} network shares tried");
+        }
+        // Above 4 bits there are pool shares that are not network shares; they count for the pool and are not sent to the node.
+        let r = open(crate::DEFAULT_POOL_SHARE_BITS);
+        assert_eq!(verify(&r, &find(&r, ShareClass::PoolOnly, 0), &Stand).unwrap().1, ShareClass::PoolOnly);
     }
 
     #[test]

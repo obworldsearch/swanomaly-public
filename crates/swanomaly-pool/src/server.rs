@@ -52,7 +52,7 @@ pub struct ServerConfig {
     pub pool: Address,
     /// The network.
     pub network: Network,
-    /// `pool_share_bits`: pool shares are 2^bits times more frequent than network shares.
+    /// `pool_share_bits`: a pool share is 2^(2 + bits) times easier than a block.
     pub bits: u32,
     /// The fee.
     pub fee: Fee,

@@ -36,8 +36,8 @@ service Node {
 // Pool-only service (docs/POOL-OPERATORS.md): served by swanomaly-pool next to the miner-facing subset of `Node`, never by a node.
 // Every call of a pool worker carries the metadata `x-swanomaly-worker: <payout address>`.
 service Pool {
-  // A pool share: borsh(ShareLeaf) of the pool round whose ticket meets the pool threshold, which is `pool_share_bits` easier than the
-  // network share threshold. The pool replays it; one that also meets the network threshold is forwarded to the node.
+  // A pool share: borsh(ShareLeaf) of the pool round whose ticket meets the pool threshold, 2 + `pool_share_bits` bits easier than a
+  // block, or the network share threshold. The pool replays it; one that meets the network threshold is forwarded to the node.
   // Status: `pool_share` (counted), `kept` (counted and kept by the node), `already_known`, `stale`.
   rpc SubmitPoolShare(RawRequest) returns (SubmitReply);
   // The terms of the pool, so a worker can check its settings against them.
@@ -46,7 +46,7 @@ service Pool {
 
 message PoolInfoReply {
   string pool_address = 1;    // the address every template of the pool pays
-  uint32 pool_share_bits = 2; // pool shares are 2^bits times more frequent than network shares
+  uint32 pool_share_bits = 2; // a pool share is 2^(2 + bits) times easier than a block (a network share: 64 times)
   uint32 fee_bps = 3;         // pool fee, basis points (at most 1000)
   uint64 min_payout = 4;      // smallest payout, cygnets
   string scheme = 5;          // accounting scheme name

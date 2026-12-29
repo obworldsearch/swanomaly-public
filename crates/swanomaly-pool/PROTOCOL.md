@@ -98,8 +98,19 @@ With `L` = `difficulty_bits`, `b` = `rarity_bits`, `k` = `pool_share_bits`:
 | Attempt | Ticket below | Score of the simulation |
 |---|---|---|
 | block | `T(L - b)` | at least the calibrated level of rarity `b` |
-| network share (paid by the chain) | `T(L - b - 2*65536)` | at least the level of `b - 4*65536` |
-| pool share | `T(L - b - 2*65536 - k*65536)` | the same as a network share |
+| network share (paid by the chain), `b = 0` | `T(L - 6*65536)` | above zero |
+| network share, `b > 0` | `T(L - b - 2*65536)` | at least the level of `b - 4*65536` |
+| pool share | `T(L - b - 2*65536 - k*65536)`, **or a network share** | the same as a network share |
+
+**On mainnet `b` is 0 from block 300 on** (the open lottery): only the ticket is compared, and an attempt counts when its replay says
+so (`wins_block`, `wins_share`). A network share is then 64 times easier than a block (6 bits), not 4 times (2 bits). Two rules follow:
+
+- forward to the node every share under `T(L - 6*65536)`. A pool that still compares with `T(L - 2*65536)` forwards one network share out
+  of 16, and the chain cannot pay the others;
+- accept every network share, whatever `k` is. The official miner sends them all.
+
+With `b = 0` a pool share is `2^(2+k)` times easier than a block: `k` from 0 to 4 gives the network shares alone, and each bit above 4
+doubles their number (`k = 10`: 64 times more shares than the network's). Read `b` from each template, never from a constant.
 
 A pool that only checks the ticket can be cheated for free: a `trace_digest` can be invented until its ticket is low enough. **Every
 share must be replayed**: run the simulation of the drawn table from `seed`, compare the digest, check the score. The simulation and

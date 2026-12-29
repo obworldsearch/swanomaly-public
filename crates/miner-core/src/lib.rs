@@ -57,10 +57,11 @@ pub struct Winning {
 /// Largest `pool_share_bits` a pool may use: 2^16 = 65,536 times more frequent than a network share is already far beyond any useful rate.
 pub const MAX_POOL_SHARE_BITS: u32 = 16;
 
-/// The ticket half of the pool-share condition (docs/POOL-OPERATORS.md): `ticket < T_hash(L - b - 2 bits - extra_bits)`, that is the
-/// network share target made `extra_bits` bits easier. With `extra_bits = 0` it is exactly [`ticket_wins_share`]. The rarity half
-/// (S >= Cal(b - 4 bits)) is the one of a network share, so every network share is also a pool share and a pool share is `2^extra_bits`
-/// times more frequent. Off-chain only: no consensus rule uses it.
+/// The ticket half of the pool-share condition (docs/POOL-OPERATORS.md): `ticket < T_hash(L - b - 2 bits - extra_bits)`, or a network
+/// share ([`ticket_wins_share`]). The rarity half is the one of a network share, so **every network share is a pool share**, whatever
+/// `extra_bits` is. In the open lottery (`rarity_bits` = 0) a network share is 6 bits easier than a block, not 2: `extra_bits` up to 4
+/// then gives the network shares alone, and above 4 a pool share is `2^(extra_bits - 4)` times more frequent. The base of 2 bits stays, so
+/// that the terms a pool already states keep their meaning. Off-chain only: no consensus rule uses it.
 #[must_use]
 pub fn ticket_wins_pool_share(ticket: &Hash, l: i64, rarity_bits: i64, extra_bits: u32) -> bool {
     let extra = i64::from(extra_bits.min(MAX_POOL_SHARE_BITS)) * swanomaly_primitives::params::BIT_UNIT;
@@ -68,7 +69,8 @@ pub fn ticket_wins_pool_share(ticket: &Hash, l: i64, rarity_bits: i64, extra_bit
         .saturating_sub(rarity_bits)
         .saturating_sub(swanomaly_primitives::params::SHARE_HASH_OFFSET)
         .saturating_sub(extra);
-    swanomaly_consensus::difficulty::meets(ticket, &swanomaly_consensus::difficulty::hash_target(level))
+    ticket_wins_share(ticket, l, rarity_bits)
+        || swanomaly_consensus::difficulty::meets(ticket, &swanomaly_consensus::difficulty::hash_target(level))
 }
 
 /// An attempt that met the share condition, with whether it also meets the network share condition (and so is paid by the chain).
@@ -413,6 +415,26 @@ mod pool_rule_tests {
         // Expected 15 network shares and 234 pool shares (16 times more).
         assert!(network > 3 && network < 40, "{network}");
         assert!(pool > 150 && pool < 330, "{pool}");
+    }
+
+    #[test]
+    fn in_the_open_lottery_every_network_share_is_a_pool_share_for_every_setting() {
+        let l = 14 * BIT_UNIT; // a network share is 6 bits easier: 8 hash bits
+        let mut network = 0u32;
+        let mut pool = [0u32; MAX_POOL_SHARE_BITS as usize + 1];
+        for t in tickets(60_000) {
+            let n = ticket_wins_share(&t, l, 0);
+            network += u32::from(n);
+            for bits in 0..=MAX_POOL_SHARE_BITS {
+                let p = ticket_wins_pool_share(&t, l, 0, bits);
+                assert!(!n || p, "{bits} bits refuse a network share");
+                pool[bits as usize] += u32::from(p);
+            }
+        }
+        // Expected 234 network shares. Up to 4 bits a pool share is a network share; 6 bits make it 4 times more frequent.
+        assert!(network > 150 && network < 330, "{network}");
+        assert!(pool[..=4].iter().all(|n| *n == network), "{pool:?}");
+        assert!(pool[6] > 3 * network && pool[6] < 5 * network, "{pool:?}");
     }
 
     #[test]

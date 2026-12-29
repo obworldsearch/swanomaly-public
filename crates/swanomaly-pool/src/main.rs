@@ -47,7 +47,8 @@ enum Command {
         /// Address to listen on. The pool speaks plain gRPC: keep it on a private network or behind a TLS proxy.
         #[arg(long, default_value = "127.0.0.1:28556")]
         listen: SocketAddr,
-        /// Pool shares are 2^bits times more frequent than network shares (at most 16).
+        /// A pool share is 2^(2 + bits) times easier than a block (at most 16). A network share is 64 times easier: up to 4 bits the
+        /// pool counts network shares only, and 10 bits make its shares 64 times more frequent.
         #[arg(long, default_value_t = DEFAULT_POOL_SHARE_BITS)]
         pool_share_bits: u32,
         /// Pool fee in basis points (100 = 1 %); the hard cap is 1000 (10 %).

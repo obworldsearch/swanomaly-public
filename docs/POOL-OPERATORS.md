@@ -50,7 +50,7 @@ swanomaly-pool keygen --out /secure/pool.key --network devnet --classical
 
 # 2. Run the pool (listens on 127.0.0.1:28556 by default).
 swanomaly-pool serve --upstream http://NODE_HOST:PORT --pool-address <POOL_ADDRESS> --data-dir /var/lib/swanomaly-pool \
-    --pool-share-bits 4 --fee-bps 0
+    --pool-share-bits 10 --fee-bps 0
 
 # 3. Workers (the worker address and the pool address may each be hybrid or classical)
 swanomaly-miner --node http://POOL_HOST:28556 --payout <WORKER_ADDRESS> --pool <POOL_ADDRESS>
@@ -132,10 +132,27 @@ it gets `UNAUTHENTICATED`; a worker may not claim to be the pool. There is a per
 
 ## 5. Pool shares
 
-A pool share is an attempt that meets the network share rule except for a threshold `k` bits easier, where
-`k = pool_share_bits` (default 4, miner-side maximum 16). Network rule: score at least the calibrated level for b-4 and
-ticket below `T_hash(L-b-2 bits)`. Pool rule: the same ticket threshold with `k` fewer bits. A pool share that also
-meets the network rule is a **network share**: the pool forwards it upstream (it may be paid by the chain) and also counts it.
+On mainnet the lottery is open from block 300 on (`rarity_bits` = 0): the ticket alone decides, and every attempt that counts has the
+same chance. A **network share**, which the chain may pay, is 64 times easier than a block: ticket below `T_hash(L-6 bits)`. A **pool
+share** is `2^(2+k)` times easier than a block, with `k = pool_share_bits` (default 10, maximum 16): ticket below `T_hash(L-2-k bits)`.
+Every network share is also a pool share, whatever `k` is: the pool counts it and forwards it upstream. The formulas, with those of
+a chain where `rarity_bits` is above 0, are in `crates/swanomaly-pool/PROTOCOL.md`, section 5.
+
+**Choosing `k`.** More bits give each worker more shares, so a steadier count of small machines, and give the pool more replays.
+With 120-second blocks a pool that holds a part `p` of the network receives about `p * 2^(2+k) / 120` shares a second:
+
+| `k` | Shares per block of a pool with 10 % of the network | Replays a second |
+|---|---|---|
+| 0 to 4 | 6 (the network shares alone) | 0.05 |
+| 8 | 102 | 0.9 |
+| 10 (default) | 410 | 3.4 |
+| 12 | 1,638 | 14 |
+
+One replay takes at most about 10 ms of one processor core. The setting changes how often work is counted, not what the chain pays.
+
+Changed on 29 December 2026: the default was 4, and a value under 4 refused some network shares since block 300. The
+meaning of `k` is the same as before, so a pool that states its own value keeps it. The reference pool is built from source: update
+the source, build `swanomaly-pool` again and restart it. The node and the miners need no update.
 
 The pool replays every share with the same reference simulator a node uses (`ReferenceReplay`) before it counts it:
 template fields (chain, height, previous hash, table, difficulty, rarity, flags), miner = pool address, ticket
