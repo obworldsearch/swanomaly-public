@@ -158,6 +158,11 @@ test("the network facts come from one module and agree with the chain's own cons
   const cmd = minerCommand();
   for (const v of [e.node, e.packages, NETWORK.packageKey, NETWORK.addressPrefix]) assert.ok(cmd.includes(v), `the miner command lacks ${v}`);
   assert.ok(!cmd.includes("--gpu") && minerCommand({ gpu: true }).endsWith("--gpu"));
+  // PowerShell: one line, no backslash continuation, no "<".
+  const windows = minerCommand({ gpu: true, windows: true });
+  assert.ok(windows.startsWith(".\\swanomaly-miner.exe --node ") && windows.endsWith(" --gpu"), windows);
+  assert.ok(!/[\n<>]| \\/.test(windows), `PowerShell cannot read this command: ${windows}`);
+  assert.ok(windows.includes(`--release-key ${NETWORK.packageKey} --payout YOUR_SWNM1_ADDRESS`), windows);
   // No page repeats a network value by hand: the package key and the node host live in lib/site.ts only.
   for (const p of SITE_SOURCES.filter((x) => x !== "lib/site.ts" && !x.endsWith(".css") && !x.startsWith("app/legal/") && x !== "lib/legal-content.tsx"))
     assert.ok(!text(p).includes(NETWORK.packageKey) && !text(p).includes(NETWORK.nodeHost), `${p} hard-codes a network value`);

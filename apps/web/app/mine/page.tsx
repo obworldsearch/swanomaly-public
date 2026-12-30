@@ -42,7 +42,7 @@ export default async function Mine() {
   const detected = platformOf(ua);
   const first: OsId = detected === "windows" ? "windows" : "linux";
   const command = minerCommand({ gpu: true });
-  const windowsCommand = command.replace("swanomaly-miner", ".\\swanomaly-miner.exe");
+  const windowsCommand = minerCommand({ gpu: true, windows: true });
 
   const windows = (
     <div className="os-panel">
@@ -75,7 +75,7 @@ export default async function Mine() {
             "Run it",
             <>
               <p>
-                Give the miner the entry points of the network and your payout address. Press Ctrl+C to stop. Leave out <code>--gpu</code> to mine on the processor.
+                Replace <code>YOUR_SWNM1_ADDRESS</code> with your payout address, then run the line. Press Ctrl+C to stop. Leave out <code>--gpu</code> to mine on the processor.
               </p>
               <Code label="PowerShell" copyLabel="the miner command">{windowsCommand}</Code>
             </>,

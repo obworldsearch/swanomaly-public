@@ -237,18 +237,22 @@ export function endpoints() {
   };
 }
 
-/** The miner command with the network's entry points, as printed on the mining page. */
-export function minerCommand(opts: { gpu?: boolean } = {}): string {
+/**
+ * The miner command with the network's entry points, as printed on the mining page. PowerShell does not continue
+ * a line after a backslash and reserves "<", so the Windows command is one line with a placeholder it can read.
+ */
+export function minerCommand(opts: { gpu?: boolean; windows?: boolean } = {}): string {
   const e = endpoints();
-  const lines = [
-    "swanomaly-miner \\",
-    `  --node ${e.node} \\`,
-    `  --package-source ${e.packages} \\`,
-    `  --release-key ${NETWORK.packageKey} \\`,
-    `  --payout <your ${NETWORK.addressPrefix} address>${opts.gpu ? " \\" : ""}`,
+  const address = opts.windows ? `YOUR_${NETWORK.addressPrefix.toUpperCase()}_ADDRESS` : `<your ${NETWORK.addressPrefix} address>`;
+  const parts = [
+    opts.windows ? ".\\swanomaly-miner.exe" : "swanomaly-miner",
+    `--node ${e.node}`,
+    `--package-source ${e.packages}`,
+    `--release-key ${NETWORK.packageKey}`,
+    `--payout ${address}`,
   ];
-  if (opts.gpu) lines.push("  --gpu");
-  return lines.join("\n");
+  if (opts.gpu) parts.push("--gpu");
+  return parts.join(opts.windows ? " " : " \\\n  ");
 }
 
 /** The kind of real-data task a launch table carries. */
