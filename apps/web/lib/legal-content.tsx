@@ -320,7 +320,6 @@ const RISK = (): ReactNode => (
       <li>Every full node replays each winning attempt and each paid share. A bug that makes two nodes disagree on a result can split the network, and replaying costs every node computing time. The replay rules are new and have not had an external review.</li>
       <li>The consensus rules can change after the launch by announced protocol upgrades. An upgrade is meant to keep the history and the balances, but a new rule can contain a bug, and if some operators do not install it the network can split into two chains.</li>
       <li>An ordinary upgrade is meant to be announced at least 30 days ahead. A critical security flaw may be fixed on much shorter notice, leaving little time to check the fix or to react.</li>
-      <li>Today the founder holds all the keys of the Table Council and of the Development Fund. This is control by one person. Bringing in independent holders is an intention, not a feature.</li>
       <li>With two Council keys, table weights can be changed so that one table is drawn almost every time, and every table but one can be switched off for good without a software upgrade. The code does not let these keys remove the last table that can be drawn, nor add or upgrade a table.</li>
       <li>The project commits not to change the monetary rules (supply cap, emission, split, burns, balances) by an upgrade. That is a commitment backed by the code, not a technical impossibility.</li>
       <li>Cryptography ages. Accounts can add post-quantum signatures, a recent feature that is not widely tried.</li>

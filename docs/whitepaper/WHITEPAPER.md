@@ -180,7 +180,7 @@ that must match the sender's next nonce, a fee and one of six bodies:
 
 - a **transfer** of SWNM with an optional memo of at most 64 bytes;
 - creation of a **multisig** account (an M-of-N account) and an update of its policy;
-- a **replacement of the policy** of a founder account, with a proof from every new key (section 9);
+- a **replacement of the policy** of the Table Council or Development Fund account, with a proof from every new key (section 9);
 - **table sponsorship** (section 6.7);
 - a **Table Registry** change, which only the Table Council account may send (section 9).
 
@@ -198,7 +198,7 @@ keep the Ed25519 account as an explicit classical choice. From one recovery phra
 
 What this protects, and what it does not:
 
-- It protects the spending authority of any hybrid account, including the founder accounts (section 9), as far as ML-DSA-65
+- It protects the spending authority of any hybrid account, including the Table Council and Development Fund accounts (section 9), as far as ML-DSA-65
   and its implementation hold. If a flaw is found in ML-DSA-65 alone, the Ed25519 half still stands; a flaw in both would
   require a protocol upgrade (section 9).
 - It does not protect an Ed25519-only account that has already signed, because its public key is then on the chain.
@@ -456,11 +456,6 @@ by default. All discoveries belong to the founder, not to the protocol.
 
 ## 9. Governance
 
-Governance is deliberately simple and is, today, one person.
-
-- **The founder decides.** The founder is the sole decision-maker of the project. There is no on-chain vote, no token-holder
-  governance and no foundation that decides in the founder's place. Every consensus change, tokenomics change or signed design document needs a
-  recorded decision of the founder.
 - **Protocol upgrades.** Consensus rules can change after the genesis by an announced protocol upgrade: a published software release that applies new rules
   from a stated block height. It keeps the genesis, every block already produced and every balance, and a new node must still be able to check the
   chain from the genesis. An ordinary upgrade is announced at least 30 days ahead, and each operator of a node chooses whether to install it; there is no on-chain vote. Upgrades are how the
@@ -476,9 +471,7 @@ Governance is deliberately simple and is, today, one person.
   the burns, the testnet program or existing balances. This is a written commitment, backed by constants and genesis values that no transaction writes and by
   tests. It is not a technical impossibility: a new release could change them if operators installed it.
 - **Table Council.** The Table Registry changes only through a registry transaction sent by the Table Council account, a 2-of-3
-  multisig whose three keys are hybrid keys (section 5.2). **Today the founder holds all three.** Two signatures out of three is not
-  decentralisation when one person holds all three: it protects against the loss or theft of one key, not against him. He intends to bring
-  in independent holders progressively; this is an intention, with no date, and not a feature of the software.
+  multisig whose three keys are hybrid keys (section 5.2).
 - **Three things the code refuses**, to the Council as to anyone:
   1. *The last table that can be drawn stays.* A deprecation that would leave no active table with a draw weight is invalid. A delayed
      deprecation is checked again when it takes effect, and is skipped if by then it would leave none.
@@ -496,17 +489,12 @@ Governance is deliberately simple and is, today, one person.
 - **What the Council cannot do:** change a consensus rule, the emission, the split, the cap or an account balance, add or replace a model or a dataset,
   or activate a software upgrade. The three refusals keep at least one table that can produce a block; they do not stop two keys from switching
   off every other table for good.
-- **Replacing a lost founder key.** The policy of the Table Council, of the Development Fund and of its vesting account is replaced only with a
+- **Replacing a lost key.** The policy of the Table Council, of the Development Fund and of its vesting account is replaced only with a
   signature of every new key, so that a mistyped or unusable key is never installed; a policy with a threshold of 1, with no spare key, with a key
   used twice or going back from hybrid keys is refused. Two lost keys of three freeze the account for good: there is no other way to take it.
-- **Development Fund.** The operations account and the vesting account are controlled by a 2-of-3 policy of hybrid keys, all three also held by the founder.
-  The vesting coins are limited as described in section 6.4. The address the fund pays was written at the genesis, is one more key of the founder, and no transaction changes it.
+- **Development Fund.** The operations account and the vesting account are controlled by a 2-of-3 policy of hybrid keys.
+  The vesting coins are limited as described in section 6.4. The address the fund pays was written at the genesis and no transaction changes it.
 - **Discoveries.** Only the founder confirms a discovery; the protocol never announces one and never pays for one (section 8).
-
-What this means, plainly: the Table Council and the Development Fund are the founder alone, and the protocol offers no way for
-holders or miners to outvote the founder. The checks on the founder's powers are that a change to the consensus rules takes a release that each node
-operator chooses to install, that the code refuses the three registry changes above, that registry changes are public and mostly delayed, and that the project has
-committed not to change the monetary rules. The first check is weak while few people other than the project run a node. That is a concentration of trust, and it is listed among the risks.
 
 ## 10. The testnet
 
@@ -571,8 +559,7 @@ This section is as important as the rest. Please read it before you take part in
    a score is a measurement and never a discovery.
 7. **Public results.** Because attempts are public, a table must pass a safety review for that reason; one that fails is not
    mined. That the present tables passed does not mean every future one will.
-8. **Concentration of governance.** The founder is the sole decision-maker, holds all the Table Council and Development Fund keys, and
-   alone confirms discoveries. With two Council keys, the draw can be concentrated on one table, and every table but one can be switched off
+8. **Concentration of governance.** With two Council keys, the draw can be concentrated on one table, and every table but one can be switched off
    for good (section 9). Ten per cent of every subsidy goes to the Development Fund.
 9. **Cryptographic risk.** Hybrid keys protect against a break of one scheme, not both. Ed25519-only accounts that have signed are
    exposed to a future quantum computer. Peer authentication and the network transport are outside the hybrid scheme. Hybrid

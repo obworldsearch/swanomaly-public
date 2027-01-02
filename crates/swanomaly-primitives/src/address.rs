@@ -233,7 +233,7 @@ pub mod protocol_accounts {
     pub const DEV_FUND: &str = "DEV_FUND";
     /// The vesting part of the founder's share (40% of each Development Fund credit), unlocked
     /// linearly over 262,800 blocks from the block that earned it and spendable earlier only in
-    /// `SponsorTable` transactions (brief C.2, C.3, ADR 0087). Same 2-of-3 founder policy as
+    /// `SponsorTable` transactions (brief C.2, C.3, ADR 0087). Same 2-of-3 policy as
     /// `DEV_FUND`. Not one of the four accounts of §6.3.
     pub const DEV_FUND_VESTING: &str = "DEV_FUND_VESTING";
     /// Holds the non-burned half of sponsorships until released to round pools.
@@ -242,7 +242,7 @@ pub mod protocol_accounts {
     pub const BURN: &str = "BURN";
     /// All protocol accounts.
     pub const ALL: [&str; 3] = [DEV_FUND, SPONSORSHIP_POOL, BURN];
-    /// The Table Council: the founder's 2-of-3 multisig that signs registry, committee and
+    /// The Table Council: the 2-of-3 multisig that signs registry, committee and
     /// sealing-epoch transactions (§6.16, ADR 0013). Not one of the four accounts of §6.3.
     pub const TABLE_COUNCIL: &str = "TABLE_COUNCIL";
 }

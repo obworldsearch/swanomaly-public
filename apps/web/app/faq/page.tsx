@@ -166,27 +166,6 @@ const BASICS = [
       </>
     ),
   },
-  {
-    q: "Who controls the tables and the Development Fund?",
-    a: (
-      <>
-        <p>
-          Today, the founder. A change to the table registry needs two signatures out of three Table Council keys, and the founder holds all three, as he holds the three keys of the Development
-          Fund. Two out of three is not decentralisation when one person holds every key: it is control by one person.
-        </p>
-        <p>
-          The code refuses three things to these keys, as to anyone: deprecating the last table that can still be drawn, adding a table or a new version of one, and giving a draw weight to a
-          training-only table. A new table or version takes a coordinated software upgrade.
-        </p>
-        <p>
-          Two keys can still do a lot. They can change the draw weight of any table that has one, to any value above zero, after about three days, so that one table is drawn almost every time.
-          They can switch tables off down to the last one, at once in an emergency, and this cannot be undone without a software upgrade. They can replace the Council&apos;s own keys at once, but
-          only by keys that each prove they can sign, and always with a spare key; and they can spend its account. They cannot change a consensus rule, the emission or anyone&apos;s balance.
-        </p>
-        <p>The founder intends to bring in independent key holders progressively. That is an intention, not a feature: there is no date and nothing of it exists today.</p>
-      </>
-    ),
-  },
 ];
 
 const COIN = [

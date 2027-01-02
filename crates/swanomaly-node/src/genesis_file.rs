@@ -433,7 +433,7 @@ impl GenesisFile {
 /// baseline on real public data, by catalogue code.
 pub const LAUNCH_TABLES: [&str; 7] = ["ATM-03", "ATM-04", "SWX-01", "SWX-04", "SPA-06", "FIN-01", "PHY-12"];
 
-/// Public keys of the founder's two multisig policies (2 of 3, slots A, B and C), as in the genesis file. ADR 0144 (D1): every key is a
+/// Public keys of the two multisig policies (2 of 3, slots A, B and C), as in the genesis file. ADR 0144 (D1): every key is a
 /// **hybrid** key, written `hybrid:` followed by the hex of the Ed25519 key (64 characters) and of the ML-DSA-65 key (3,904 characters), one
 /// line of about 3,970 characters per key; six keys in all, with six distinct ML-DSA-65 keys. `swanomaly-founder keygen` makes the keys and
 /// `swanomaly-founder founder-keys` writes this file. A 64-character Ed25519 key is still read (devnet and old files), and `genesis check`

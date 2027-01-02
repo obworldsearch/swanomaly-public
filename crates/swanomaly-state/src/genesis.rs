@@ -42,9 +42,9 @@ pub struct GenesisConfig {
     pub initial_difficulty_bits: i64,
     /// The full registry.
     pub tables: Vec<TableEntry>,
-    /// `DEV_FUND` policy (founder 2-of-3).
+    /// `DEV_FUND` policy (2-of-3).
     pub dev_fund_policy: MultisigPolicy,
-    /// Table Council policy (founder 2-of-3).
+    /// Table Council policy (2-of-3).
     pub table_council_policy: MultisigPolicy,
     /// Testnet-program payouts after conversion and scale-down: (linked mainnet address,
     /// cygnets). Each pays 10% at genesis with the normal maturity and vests 90% over 131,400
@@ -420,7 +420,7 @@ pub fn build(config: &GenesisConfig) -> Result<Genesis, GenesisError> {
     }
     for (name, policy) in [
         (DEV_FUND, &config.dev_fund_policy),
-        // The vesting account answers to the same founder 2-of-3 policy (brief C.6).
+        // The vesting account answers to the same 2-of-3 policy (brief C.6).
         (DEV_FUND_VESTING, &config.dev_fund_policy),
         (TABLE_COUNCIL, &config.table_council_policy),
     ] {

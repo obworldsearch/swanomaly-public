@@ -36,7 +36,7 @@ pub const DEVNET_CAL_BITS: (i64, i64) = (8, 40);
 
 /// Deterministic devnet keys.
 pub struct DevnetKeys {
-    /// The founder's three keys (2-of-3 policies).
+    /// The three policy keys (2-of-3 policies).
     pub founders: Vec<KeyPair>,
     /// A funded account for experiments (2,000 SWNM, liquid devnet faucet, ADR 0087).
     pub faucet: KeyPair,

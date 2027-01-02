@@ -844,7 +844,7 @@ fn founder_vesting_coins_fund_sponsorships_only() {
     assert_eq!(d.balance(&vesting), 60_000_000 - spend);
     let fv = Overlay::new(&d.store).founder_vesting().unwrap();
     assert_eq!(fv.sponsored, spend, "the sponsorship consumed locked coins first");
-    // The founder's three keys never receive testnet payouts (brief F.6).
+    // The three policy keys never receive testnet payouts (brief F.6).
     let mut c = config(&d.founders);
     c.allocations.push((d.founders[2].address(), SWNM));
     assert_eq!(genesis::build(&c).unwrap_err(), GenesisError::BadAllocation);

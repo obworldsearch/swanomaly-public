@@ -417,7 +417,7 @@ impl Sim {
         txs
     }
 
-    /// Replacements of a founder policy (ADR 0176), valid and not: the founder's three keys stay at indexes 0 to 2, so the other
+    /// Replacements of a founder policy (ADR 0176), valid and not: the three policy keys stay at indexes 0 to 2, so the other
     /// transactions of the corpus keep signing.
     fn founder_rotation(
         &mut self,

@@ -85,8 +85,7 @@ export default function Security() {
           <li>Wallets are non-custodial: keys never leave your device. Accounts can move to hybrid signatures that add a post-quantum signature.</li>
           <li>Consensus rules change only by an announced protocol upgrade, which each node operator chooses to install. It is meant to keep the history and the balances; nodes that do not install it can end up on a separate chain.</li>
           <li>An ordinary upgrade is announced at least 30 days ahead. A critical security flaw may be fixed on shorter notice under a strictly limited emergency procedure: the smallest fix only, never a change to the monetary rules or to balances, and a public report afterwards. The code does not enforce this procedure.</li>
-          <li>Today the founder holds all the Table Council keys: the two-out-of-three rule is control by one person, not decentralised governance. Bringing in independent holders is an intention, not a feature.</li>
-          <li>The code refuses the Council three things: deprecating the last table that can be drawn, adding a table or a version by transaction, and giving a draw weight to a training-only table. With two keys it can still change the weights and switch off every other table for good.</li>
+          <li>The code refuses the Table Council three things: deprecating the last table that can be drawn, adding a table or a version by transaction, and giving a draw weight to a training-only table. With two keys it can still change the weights and switch off every other table for good.</li>
         </ul>
       </Section>
 

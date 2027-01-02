@@ -1639,7 +1639,7 @@ fn the_launch_template_is_refused_until_it_is_filled_in() {
     assert!(GenesisFile::launch_template(Network::Mainnet, &two).is_err());
 }
 
-/// ADR 0134 and the PQC completion plan: the founder's two policies can hold hybrid Ed25519 + ML-DSA-65 keys from block 0. The
+/// ADR 0134 and the PQC completion plan: the two policies can hold hybrid Ed25519 + ML-DSA-65 keys from block 0. The
 /// genesis file writes such a key as `hybrid:` and the hex of both halves; the file, the template and the genesis check accept it,
 /// and the rebuilt genesis has the same hash. (A change of genesis content only: no consensus rule is involved.)
 #[test]
